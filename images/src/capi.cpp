@@ -18,6 +18,7 @@
 #include "van/images/install.hpp"
 #include "van/images/prepare.hpp"
 #include "van/images/profile.hpp"
+#include "van/images/snapshot.hpp"
 #include "van/images/store.hpp"
 
 using namespace van::images;
@@ -40,6 +41,11 @@ struct van_img_catalog {
     };
     std::map<const Package *, Info> infos;
     std::deque<std::string> skipped;   // formatted Catalog::skipped()
+};
+
+struct van_img_snapshots {
+    std::vector<Snapshot> list;
+    std::vector<std::string> problems;
 };
 
 struct van_img_store {
@@ -80,6 +86,18 @@ template <class Fn> int guarded(van_img_error *err, Fn &&fn)
     } catch (const Cancelled &) {
         set_error(err, VAN_IMG_ERR_CANCELLED, "cancelled");
         return VAN_IMG_ERR_CANCELLED;
+    } catch (const InUse &e) {
+        set_error(err, VAN_IMG_ERR_IN_USE, e.what());
+        return VAN_IMG_ERR_IN_USE;
+    } catch (const OtherImage &e) {
+        set_error(err, VAN_IMG_ERR_OTHER_IMAGE, e.what());
+        return VAN_IMG_ERR_OTHER_IMAGE;
+    } catch (const DiskFull &e) {
+        set_error(err, VAN_IMG_ERR_DISK_FULL, e.what());
+        return VAN_IMG_ERR_DISK_FULL;
+    } catch (const NoSuchSnapshot &e) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, e.what());
+        return VAN_IMG_ERR_ARGUMENT;
     } catch (const std::bad_alloc &) {
         set_error(err, VAN_IMG_ERR_FAILED, "out of memory");
         return VAN_IMG_ERR_FAILED;
@@ -661,6 +679,140 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
         return VAN_IMG_ERR_SPACE;
     }
     return boot_json ? copy_out(path, boot_json, boot_json_len, err) : VAN_IMG_OK;
+}
+
+van_img_snapshots *van_img_snapshots_open(const char *instance_dir, van_img_error *err)
+{
+    if (!instance_dir) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "no instance directory");
+        return nullptr;
+    }
+    van_img_snapshots *out = nullptr;
+    guarded(err, [&] {
+        auto l = std::make_unique<van_img_snapshots>();
+        l->list = list_snapshots(instance_dir, &l->problems);
+        out = l.release();
+    });
+    return out;
+}
+
+void van_img_snapshots_free(van_img_snapshots *list) { delete list; }
+
+size_t van_img_snapshots_count(const van_img_snapshots *list) { return list ? list->list.size() : 0; }
+
+bool van_img_snapshots_get(const van_img_snapshots *list, size_t i, van_img_snapshot_info *out)
+{
+    if (!list || !out || i >= list->list.size())
+        return false;
+    const Snapshot &s = list->list[i];
+    std::memset(out, 0, sizeof *out);
+    out->id = s.id.c_str();
+    out->name = s.name.c_str();
+    out->store_id = s.store_id.c_str();
+    out->package_path = s.package.c_str();
+    out->serial = s.serial.c_str();
+    out->creator = s.creator.c_str();
+    out->created = s.created;
+    out->revision = s.revision;
+    out->cloned = s.cloned;
+    out->size = s.size();
+    out->allocated = s.allocated();
+    out->file_count = s.files.size();
+    return true;
+}
+
+bool van_img_snapshots_file(const van_img_snapshots *list, size_t i, size_t j, const char **name,
+                            uint64_t *size)
+{
+    if (!list || i >= list->list.size() || j >= list->list[i].files.size())
+        return false;
+    const SnapshotFile &f = list->list[i].files[j];
+    if (name)
+        *name = f.name.c_str();
+    if (size)
+        *size = f.size;
+    return true;
+}
+
+size_t van_img_snapshots_problem_count(const van_img_snapshots *list)
+{
+    return list ? list->problems.size() : 0;
+}
+
+const char *van_img_snapshots_problem(const van_img_snapshots *list, size_t i)
+{
+    return list && i < list->problems.size() ? list->problems[i].c_str() : nullptr;
+}
+
+int van_img_snapshot_create(const char *instance_dir, const char *name, const char *creator,
+                            van_img_progress_fn progress, void *ctx, char *id_out, size_t id_out_len,
+                            van_img_error *err)
+{
+    if (!instance_dir) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "no instance directory");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    // an id has at most 64 characters
+    if (id_out && id_out_len < 65) {
+        set_error(err, VAN_IMG_ERR_SPACE, "id_out is too small (65 bytes are needed)");
+        return VAN_IMG_ERR_SPACE;
+    }
+    std::string id;
+    int rc = guarded(err, [&] {
+        SnapshotOptions o;
+        if (name)
+            o.name = name;
+        if (creator)
+            o.creator = creator;
+        id = create_snapshot(instance_dir, o, wrap(progress, ctx)).id;
+    });
+    if (rc != VAN_IMG_OK)
+        return rc;
+    return id_out ? copy_out(id, id_out, id_out_len, err) : VAN_IMG_OK;
+}
+
+int van_img_snapshot_restore(const char *instance_dir, const char *id, van_img_progress_fn progress,
+                             void *ctx, van_img_error *err)
+{
+    if (!instance_dir || !id) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "instance_dir and id are required");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] { restore_snapshot(instance_dir, id, wrap(progress, ctx)); });
+}
+
+int van_img_snapshot_rename(const char *instance_dir, const char *id, const char *name, van_img_error *err)
+{
+    if (!instance_dir || !id || !name) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "instance_dir, id and name are required");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] { rename_snapshot(instance_dir, id, name); });
+}
+
+int van_img_snapshot_delete(const char *instance_dir, const char *id, van_img_error *err)
+{
+    if (!instance_dir || !id) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "instance_dir and id are required");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] { delete_snapshot(instance_dir, id); });
+}
+
+int van_img_snapshot_usage(const char *instance_dir, const char *id, uint64_t *allocated,
+                           int64_t *private_bytes, van_img_error *err)
+{
+    if (!instance_dir || !id) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "instance_dir and id are required");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] {
+        SnapshotUsage u = snapshot_usage(instance_dir, id);
+        if (allocated)
+            *allocated = u.allocated;
+        if (private_bytes)
+            *private_bytes = u.private_bytes;
+    });
 }
 
 int van_img_mkext4(const char *path, uint64_t size_bytes, const char *label, van_img_error *err)

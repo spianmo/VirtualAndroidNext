@@ -9,9 +9,9 @@ offers every arm64-v8a image and defaults to Android 17
 
 | Path | Contents |
 |---|---|
-| `include/van/images.h` | C API for Swift (version 4): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`), catalog, filters, default, licences, verify + install, image store, prepare, mkext4 |
+| `include/van/images.h` | C API for Swift (version 5): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`), catalog, filters, default, licences, verify + install, image store, prepare, snapshots of an instance's storage (`van_img_snapshot*`), mkext4 |
 | `include/van/images/*.hpp` | C++ API of the same functions, plus `BootInputs` (the boot.json reader for the runtime) |
-| `src/` | `van_images`: XML reader, catalog, profiles, zip reader, SHA-1/CRC32C, installer, image store, ext4 writer, cpio/bootconfig writers, boot.json, JSON |
+| `src/` | `van_images`: XML reader, catalog, profiles, zip reader, SHA-1/CRC32C, installer, image store, ext4 writer, cpio/bootconfig writers, boot.json, JSON, snapshots (`snapshot.cpp`; the restore's swap and the sparse copy in `snapshot_swap.hpp`) |
 | `profiles/` | one `api<level>.profile` per API level 28..37.0, plus the `*.inc` files they include |
 | `tools/vanimg.cpp` | `vanimg`, the command-line front end (macOS, Linux) |
 | `fixtures/` | synthetic SDK indexes in Google's schema, written for the tests |
@@ -273,7 +273,10 @@ data (userdata, cache, metadata) is kept across runs unless `reset_data` is
 set; the serial number (`instance.json`) is always kept, so a moved instance
 directory keeps its `androidboot.serialno`, and `settings.serial` overrides it
 for one run. The runtime adds its own console and memory arguments to the
-command line, which must stay below 4096 bytes.
+command line, which must stay below 4096 bytes. `reset_data` leaves the
+instance's snapshots; `snapshots/` and `instance.lock` belong to Snapshots
+(below), and prepare first completes a snapshot restore that a crash
+interrupted (refusing while a restore holds the instance's lock).
 
 Launch options (`PrepareSettings`, `van_img_prepare_args`, `vanimg prepare`),
 applied in this order; they are not stored, so each prepare delivers only the
@@ -373,6 +376,83 @@ Differences from the stock emulator 37.2.13 on the same image
 | `no_timer_check`, `ndns=2` | absent | not an arm64 option; no consumer of `ndns` in the image |
 | `cgroup_disable=pressure` (built in) | on the command line | our kernel has no built-in command line |
 
+## Snapshots
+
+`snapshot.hpp` (`van_img_snapshot*`, `vanimg snapshot`): a snapshot is the
+instance's own storage as its guest left it at a stop (a cold snapshot:
+restored, the device boots Android from it as from any stop). It holds:
+
+| File | Contents |
+|---|---|
+| `userdata.img`, `cache.img`, `metadata.img` | the writable disks (boot.json's `userdata`, `cache` and `metadata` roles); `metadata` holds the keys of userdata's metadata encryption, so the three go together |
+| `instance.json` | the serial number |
+
+Not in a snapshot: what prepare writes again before every launch
+(`initrd.img`, `cmdline.txt`, `bootconfig.txt`, `boot.json`,
+`vendor-placeholder.img`), the runtime's `working-set` (a read-ahead hint of
+the read-only disks and of RAM), its `guest-cutout` (the overlays in effect
+for a userdata, by the disk file's device and inode: a restore removes it,
+and the runtime checks the overlays again at the next boot), the lock, and
+the image's read-only disks in the store. The guest's RAM and the state of
+the kernel, the engine and the device models are not saved
+(docs/roadmap.md).
+
+```text
+<instance>/
+  instance.lock                 the instance's lock
+  snapshots/
+    <id>/                       20261126-093012-345-1a2b: UTC time, milliseconds, 4 random hex digits
+      manifest.json             written last
+      userdata.img cache.img metadata.img instance.json
+    .partial-<id>/              a snapshot being taken
+    .restore-<id>/              a restore: the clones, journal.json, then the instance's old files
+    .deleting-<id>-<n>/         a snapshot being deleted
+```
+
+`manifest.json` (format 1): `id`, `name` (1-200 bytes of UTF-8 without
+control characters; the id when none is given), `created` (seconds since
+the epoch), `image` (`store_id`, `revision`, `package`: boot.json's),
+`serial`, `creator` (the caller's text: the application and its version;
+vanimg's is `vanimg`), `images_api` (`VAN_IMG_API_VERSION`), `cloned`
+(every file a clone) and `files` (`name`, `size`, `allocated`: the bytes
+allocated when taken, the disks being sparse).
+
+- The lock: `flock(2)` of `<instance>/instance.lock`, exclusive and never
+  waiting; two holders in one process exclude each other too. The runtime
+  holds it while a start's runs last (runtime/README.md, The instance's
+  lock); create and restore hold it while they work and refuse
+  (`InUse`, `VAN_IMG_ERR_IN_USE`, vanimg exit 4) while it is held. Rename,
+  delete, list and usage take no lock: they work while the guest runs.
+- Create needs boot.json (the image's identity) and `userdata.img`. Each
+  file is cloned (APFS `clonefile`, Linux `FICLONE`) or, where the file
+  system cannot clone, copied sparsely (only the data regions `SEEK_DATA`
+  reports, all-zero 4 KiB blocks left as holes) into `.partial-<id>/`; the
+  manifest follows and the directory is renamed to `<id>`. A clone shares
+  its blocks with the instance's file until either is written: `usage`
+  (`van_img_snapshot_usage`) gives the snapshot's allocated bytes and the
+  bytes only it holds, what deleting it frees (APFS,
+  `ATTR_CMNEXT_PRIVATESIZE`: 0 right after it is taken, then growing as
+  the device writes; a copy: its allocated bytes; a clone elsewhere: -1,
+  unknown). Progress: stage `snapshot`; a cancel or a failure leaves
+  nothing (a full volume: `DiskFull`, `VAN_IMG_ERR_DISK_FULL`).
+- Restore refuses a snapshot of another store id or revision than the
+  instance's boot.json (`OtherImage`, `VAN_IMG_ERR_OTHER_IMAGE`, vanimg exit
+  5) and a damaged one (a file missing or of another length than its
+  manifest's). It clones the snapshot's files into `.restore-<id>/`
+  (progress stage `restore`; until its last progress call a cancel or a
+  failure removes the staging and leaves the instance unchanged), writes
+  `journal.json` (each clone's device and inode, the names to remove:
+  `guest-cutout` and any snapshot file the snapshot lacks) and then
+  renames: each instance file to `<name>.old` in the staging, the clone
+  into its place, `guest-cutout` to `removed-guest-cutout`. A rename that
+  fails undoes the swap (the instance unchanged); a crash leaves the
+  journal, and the next prepare or create or restore completes the swap
+  (a file with the journal's identity is in place). Then the journal and
+  the staging with the old files are removed. The snapshot stays.
+- Delete renames `<id>` to `.deleting-<id>-<n>` and removes it.
+- The next create or restore removes what interrupted operations left
+  (`.partial-*`, `.deleting-*`, a `.restore-*` without a journal).
+
 ## vanimg
 
 ```text
@@ -388,6 +468,10 @@ vanimg prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB] [--se
                [--skin WxH] [--density DPI] [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
                [--selinux enforcing|permissive] [--no-boot-anim] [--hw-timeout-multiplier N]
                [--debug-prop k=v]... [--prop k=v]... [--reset-data]
+vanimg snapshot create <instance> [--name N] [--creator TEXT]
+vanimg snapshot list <instance> [--json]
+vanimg snapshot restore|delete|usage <instance> <id>
+vanimg snapshot rename <instance> <id> <name>
 vanimg mkext4 <file> <size>
 vanimg profiles [--check]
 ```

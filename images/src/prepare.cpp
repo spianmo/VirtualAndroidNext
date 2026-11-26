@@ -3,7 +3,8 @@
 // Boot inputs of one instance: <out>/initrd.img, cmdline.txt, bootconfig.txt,
 // userdata.img, cache.img, metadata.img, instance.json and boot.json.
 // Instance data (userdata, cache, metadata, the serial number) is kept across
-// runs unless reset_data is set (the serial number is always kept).
+// runs unless reset_data is set (the serial number is always kept); a
+// snapshot restore a crash interrupted is completed first.
 #include "van/images/prepare.hpp"
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include "van/images/hash.hpp"
 #include "van/images/install.hpp"
 #include "van/images/profile.hpp"
+#include "van/images/snapshot.hpp"
 #include "xml.hpp"
 
 namespace van::images {
@@ -223,6 +225,9 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     fs::create_directories(out_dir, ec);
     if (ec)
         throw Error("cannot create " + out_dir.string() + ": " + ec.message());
+    // a snapshot restore a crash interrupted is completed before the
+    // instance's files are read (snapshot.hpp)
+    finish_interrupted_restore(out_dir);
 
     PrepareResult r;
     r.out_dir = out_dir;

@@ -30,6 +30,7 @@
 #include "van/images/install.hpp"
 #include "van/images/prepare.hpp"
 #include "van/images/profile.hpp"
+#include "van/images/snapshot.hpp"
 #include "van/images/store.hpp"
 
 extern char **environ;
@@ -41,6 +42,8 @@ namespace {
 
 constexpr int kExitUsage = 2;
 constexpr int kExitLicense = 3;
+constexpr int kExitInUse = 4;
+constexpr int kExitOtherImage = 5;
 
 const char kUsage[] = R"(usage: vanimg <command> [options]
 
@@ -73,6 +76,15 @@ commands:
                               boot inputs of an instance; --hw-timeout-multiplier
                               and --debug-prop add the debug ramdisk (adb_debug.prop,
                               androidboot.verifiedbootstate=orange)
+  snapshot create <instance> [--name N] [--creator TEXT]
+  snapshot list <instance> [--json]
+  snapshot restore <instance> <id>
+  snapshot rename <instance> <id> <name>
+  snapshot delete <instance> <id>
+  snapshot usage <instance> <id>
+                              snapshots of an instance's storage (its guest
+                              stopped); exit 4: the instance is in use, 5: the
+                              snapshot is of another image or revision
   mkext4 <file> <size> [--label L]
                               empty ext4 (size with K, M or G suffix)
   profiles [--check]          list (and validate) the profiles
@@ -106,7 +118,7 @@ const std::vector<std::string> kValueOptions = {
     "--cache", "--mirror", "--profiles", "--api", "--tag", "--store", "--downloads",
     "--package", "--revision", "--sha1", "--out", "--ram", "--userdata-size", "--serial",
     "--skin", "--density", "--adb-pubkey", "--avd-name", "--timezone", "--selinux",
-    "--hw-timeout-multiplier", "--debug-prop", "--prop", "--label", "--max-time"};
+    "--hw-timeout-multiplier", "--debug-prop", "--prop", "--label", "--max-time", "--name", "--creator"};
 
 Args parse_args(int argc, char **argv)
 {
@@ -817,6 +829,91 @@ int cmd_prepare(const Args &a)
     return 0;
 }
 
+std::string utc_time(std::int64_t t)
+{
+    std::time_t tt = static_cast<std::time_t>(t);
+    std::tm tm{};
+    gmtime_r(&tt, &tm);
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
+    return buf;
+}
+
+int cmd_snapshot(const Args &a)
+{
+    const auto &p = a.positional;
+    if (p.size() < 2)
+        throw std::invalid_argument("snapshot needs a subcommand (create, list, restore, rename, delete, usage) "
+                                    "and an instance directory");
+    const std::string &sub = p[0];
+    const fs::path instance = p[1];
+    if (sub == "create" && p.size() == 2) {
+        SnapshotOptions o;
+        o.name = a.get("--name");
+        o.creator = a.flag("--creator") ? a.get("--creator") : "vanimg";
+        Snapshot s = create_snapshot(instance, o, make_progress(a));
+        std::printf("snapshot %s (%s): %zu files, %llu bytes, %s\n", s.id.c_str(), s.name.c_str(), s.files.size(),
+                    static_cast<unsigned long long>(s.size()), s.cloned ? "cloned" : "copied");
+        return 0;
+    }
+    if (sub == "list" && p.size() == 2) {
+        std::vector<std::string> problems;
+        std::vector<Snapshot> list = list_snapshots(instance, &problems);
+        if (a.flag("--json")) {
+            json::Value arr = json::Value::array();
+            for (const auto &s : list) {
+                json::Value o = json::Value::object();
+                o.set("id", s.id);
+                o.set("name", s.name);
+                o.set("created", static_cast<long long>(s.created));
+                o.set("store_id", s.store_id);
+                o.set("revision", s.revision);
+                o.set("serial", s.serial);
+                o.set("creator", s.creator);
+                o.set("cloned", s.cloned);
+                o.set("size", static_cast<unsigned long long>(s.size()));
+                o.set("allocated", static_cast<unsigned long long>(s.allocated()));
+                json::Value files = json::Value::array();
+                for (const auto &f : s.files)
+                    files.push(f.name);
+                o.set("files", std::move(files));
+                arr.push(std::move(o));
+            }
+            std::fputs((arr.dump(2) + "\n").c_str(), stdout);
+        } else {
+            std::printf("%-22s %-20s %-14s %s\n", "ID", "CREATED", "SIZE", "NAME");
+            for (const auto &s : list)
+                std::printf("%-22s %-20s %-14llu %s\n", s.id.c_str(), utc_time(s.created).c_str(),
+                            static_cast<unsigned long long>(s.size()), s.name.c_str());
+        }
+        for (const auto &problem : problems)
+            std::fprintf(stderr, "vanimg: warning: %s\n", problem.c_str());
+        return 0;
+    }
+    if (sub == "restore" && p.size() == 3) {
+        restore_snapshot(instance, p[2], make_progress(a));
+        std::printf("restored %s\n", p[2].c_str());
+        return 0;
+    }
+    if (sub == "rename" && p.size() == 4) {
+        rename_snapshot(instance, p[2], p[3]);
+        std::printf("renamed %s\n", p[2].c_str());
+        return 0;
+    }
+    if (sub == "delete" && p.size() == 3) {
+        delete_snapshot(instance, p[2]);
+        std::printf("deleted %s\n", p[2].c_str());
+        return 0;
+    }
+    if (sub == "usage" && p.size() == 3) {
+        SnapshotUsage u = snapshot_usage(instance, p[2]);
+        std::printf("allocated %llu private %lld\n", static_cast<unsigned long long>(u.allocated),
+                    static_cast<long long>(u.private_bytes));
+        return 0;
+    }
+    throw std::invalid_argument("snapshot " + sub + ": wrong arguments");
+}
+
 int cmd_mkext4(const Args &a)
 {
     if (a.positional.size() != 2)
@@ -879,6 +976,8 @@ int main(int argc, char **argv)
             return cmd_clean(a);
         if (a.command == "prepare")
             return cmd_prepare(a);
+        if (a.command == "snapshot")
+            return cmd_snapshot(a);
         if (a.command == "mkext4")
             return cmd_mkext4(a);
         if (a.command == "profiles")
@@ -892,6 +991,12 @@ int main(int argc, char **argv)
     } catch (const std::invalid_argument &e) {
         std::fprintf(stderr, "vanimg: %s\n", e.what());
         return kExitUsage;
+    } catch (const InUse &e) {
+        std::fprintf(stderr, "\nvanimg: error: %s\n", e.what());
+        return kExitInUse;
+    } catch (const OtherImage &e) {
+        std::fprintf(stderr, "\nvanimg: error: %s\n", e.what());
+        return kExitOtherImage;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "\nvanimg: error: %s\n", e.what());
         return 1;
