@@ -10,7 +10,10 @@
 // barometer from Android. Face ID automatically is named after the
 // device's biometrics (Touch ID's devices: Touch ID automatically); its
 // state line says when iOS's Settings refuse them to the app, when they
-// are not set up and when the device has none. Under the switches the
+// are not set up and when the device has none. Notifications to iPhone
+// (last; off by default) applies at once: turning it on asks iOS for the
+// notification permission then, and its state line also says when the
+// user turned Android's helper off in Android's Settings. Under the switches the
 // Keyboard row (DeviceFeatures.keyboard): the iOS keyboard or Android's
 // own (the default), taken at once (AppModel.setKeyboard). The features
 // without a switch are the rows of the card under it (statusRows).
@@ -26,6 +29,8 @@ struct DeviceFeature: Identifiable {
         case camera, microphone, location
         /// Face ID or Touch ID set up and allowed for the app
         case biometrics
+        /// The app's notifications
+        case notifications
     }
 
     /// The row's accessibility identifiers: device.peripheral.<id>
@@ -99,6 +104,18 @@ struct DeviceFeature: Identifiable {
                                   screen's fingerprint button touches it.
                                   """),
                           permission: .biometrics, inUse: { $0.fingerprintRequests }),
+            DeviceFeature(id: .notifications, systemImage: "bell.badge.fill",
+                          title: Text("Notifications to \(host)", comment: "Device features; the host device's model"),
+                          footnote: Text("""
+                              Android's notifications appear in this \(host)'s Notification Centre while Android's \
+                              screen is not open, grouped by app; tapping one opens it in Android. For this, a \
+                              helper app, VirtualAndroid notifications, is installed in Android and allowed to read \
+                              its notifications: it has no icon on Android's home screen, but Android's Settings \
+                              list it under Apps and Notification access. They arrive only while Android runs: \
+                              iOS suspends this app in the background, and Android pauses soon after you leave \
+                              it. Off: the helper is removed. Applies at once.
+                              """, comment: "Device features; the host device's model"),
+                          permission: .notifications, inUse: { $0.notifications }),
         ]
     }
 }
@@ -121,6 +138,9 @@ struct DeviceFeaturesCard: View {
     /// (GuestFingerprint), read in refresh(): an LAContext's query is a
     /// call to the system, too slow for every redraw
     @State private var fingerprint: (state: GuestBiometrics, type: LABiometryType) = (.none, .none)
+    /// iOS's answer for the app's notifications (read in refresh(), and
+    /// asked when the Notifications switch is turned on)
+    @State private var notificationPermission = GuestPermission.undecided
 
     private var host: String { UIDevice.current.localizedModel }
 
@@ -165,6 +185,19 @@ struct DeviceFeaturesCard: View {
         let device = GuestFingerprintAuto.biometrics()
         biometryType = device.type == .touchID ? .touchID : .faceID
         fingerprint = device
+        Task { notificationPermission = await GuestNotificationPermission.current() }
+    }
+
+    /// The Notifications switch: iOS's permission asked when it is turned
+    /// on, then applied at once (AppModel.setNotifications)
+    private func setNotifications(_ on: Bool) {
+        let image = image
+        Task {
+            var p = await GuestNotificationPermission.current()
+            if on, p == .undecided { p = await GuestNotificationPermission.request() }
+            notificationPermission = p
+            model.setNotifications(on, authorized: p == .granted, for: image, session: guest)
+        }
     }
 
     @ViewBuilder
@@ -174,6 +207,10 @@ struct DeviceFeaturesCard: View {
             ToggleRow(systemImage: feature.systemImage, title: feature.title,
                       isOn: Binding(get: { model.peripherals(for: image)[keyPath: key] },
                                     set: { on in
+                                        if feature.id == .notifications {
+                                            setNotifications(on)
+                                            return
+                                        }
                                         var s = model.peripherals(for: image)
                                         s[keyPath: key] = on
                                         model.setPeripherals(s, for: image)
@@ -198,6 +235,23 @@ struct DeviceFeaturesCard: View {
         let state = feature.permission == .biometrics
             ? DeviceFeatures.state(on: on, biometrics: capabilities?.biometrics ?? .available, inUse: inUse)
             : DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission), inUse: inUse)
+        let android = feature.id == .notifications
+            ? DeviceFeatures.notificationsLine(on: on, inUse: inUse, link: guest.notificationsLink) : nil
+        switch android {
+        case .offInAndroidSettings?:
+            StatusLine("Turned off in Android Settings", systemImage: "exclamationmark.triangle.fill",
+                       tint: Theme.warning)
+                .accessibilityIdentifier(id)
+        case .unavailable?:
+            StatusLine("Not available in this Android", systemImage: "info.circle", tint: .secondary)
+                .accessibilityIdentifier(id)
+        case nil:
+            line(state, id: id)
+        }
+    }
+
+    @ViewBuilder
+    private func line(_ state: DeviceFeatures.State, id: String) -> some View {
         switch state {
         case .none:
             EmptyView()
@@ -254,6 +308,7 @@ struct DeviceFeaturesCard: View {
         case .location: return capabilities.hasLocation ? permissions.location : nil
         // the device's biometrics' own states (DeviceFeatures.state(on:biometrics:inUse:))
         case .biometrics: return nil
+        case .notifications: return capabilities.notifications ? notificationPermission : nil
         }
     }
 

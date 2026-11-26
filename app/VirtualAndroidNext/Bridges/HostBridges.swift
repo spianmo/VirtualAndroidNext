@@ -9,7 +9,8 @@
 // vibrations (vibrate, host version 2) go to GuestHaptics, its
 // fingerprint requests (fingerprint_request, host version 3) to
 // GuestFingerprintAuto; the start's keyboard is host version 4's
-// (keyboard).
+// (keyboard); Android's notifications (notifications and notification,
+// host version 8) go to GuestNotifications.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The
@@ -36,6 +37,7 @@ final class GuestBridges: @unchecked Sendable {
     let audio: AudioBridge
     let haptics = GuestHaptics()
     let fingerprint: GuestFingerprintAuto
+    let notifications = GuestNotifications()
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -59,7 +61,8 @@ final class GuestBridges: @unchecked Sendable {
         GuestHostCapabilities(cameras: camera.available, sensors: motion.offered,
                               pressureNeedsPermission: motion.pressureNeedsPermission, hasMicrophone: true,
                               microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true,
-                              biometrics: GuestFingerprintAuto.biometrics().state)
+                              biometrics: GuestFingerprintAuto.biometrics().state,
+                              notifications: Self.notificationsOffered)
     }
 
     /// The plan of the runs of the next start (before van_vm_start())
@@ -100,6 +103,16 @@ final class GuestBridges: @unchecked Sendable {
         let c = camera.state
         let cam = c.active.map { "camera \($0.index) \($0.width)x\($0.height) frames=\(c.pushed)" } ?? "camera idle"
         return [motion.status, location.status, battery.status, cam, audio.status]
+    }
+
+    /// Android's notifications can reach this host's notification centre:
+    /// the iOS app (the macOS viewer has none)
+    static var notificationsOffered: Bool {
+#if os(iOS)
+        true
+#else
+        false
+#endif
     }
 
     static func from(_ opaque: UnsafeMutableRawPointer?) -> GuestBridges {
@@ -175,6 +188,18 @@ final class GuestBridges: @unchecked Sendable {
         if plan.fingerprintRequests {
             h.fingerprint_request = { opaque, kind in
                 GuestBridges.from(opaque).fingerprint.guestRequested(kind)
+            }
+        }
+        // Android's notifications: ON with the callback where the plan has
+        // them, else OFF, which removes the helper a start with them made
+        // (van_vm_set_notifications() turns them on later in the run: the
+        // callback is there whenever this host offers them)
+        h.notifications = plan.notifications ? UInt32(VAN_VM_NOTIFICATIONS_ON.rawValue)
+            : UInt32(VAN_VM_NOTIFICATIONS_OFF.rawValue)
+        if Self.notificationsOffered {
+            h.notification = { opaque, n in
+                guard let n, let e = GuestNotificationEvent.from(n.pointee) else { return }
+                GuestBridges.from(opaque).notifications.guestNotified(e)
             }
         }
         return h

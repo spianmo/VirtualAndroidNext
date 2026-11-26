@@ -16,6 +16,11 @@ struct VirtualAndroidNextApp: App {
 #if os(iOS) && DEBUG
         EmbeddedRuntimeCheck.runIfAsked()
 #endif
+        // taps of Android's notifications (before the launch ends, so a tap
+        // that launched the app reaches it); an earlier process's copies
+        // are stale (its Android is gone)
+        GuestNotificationTaps.install()
+        GuestSystemNotificationCenter.removeAll()
     }
 
     var body: some Scene {
@@ -78,6 +83,15 @@ struct RootView: View {
             // the opening tab as soon as the store is listed, while the
             // catalog is still fetched
             await model.start(opened: opened)
+        }
+        .onAppear {
+            // a tap of one of Android's notifications: Android's screen, and
+            // the notification opened in Android
+            GuestNotificationTaps.shared.onOpen = { key in
+                tab = .device
+                if guest.isActive { showGuest = true }
+                guest.openNotification(key)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             // no frames presented in the background (iOS refuses a

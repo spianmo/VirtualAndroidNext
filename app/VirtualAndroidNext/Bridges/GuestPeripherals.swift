@@ -3,7 +3,7 @@
 // What the app's host bridges (README.md, Host bridges) offer one start of
 // a guest through van/vm.h's van_vm_host: the per-instance switches
 // (Camera, Microphone, Speaker, Location, Motion, Network, Vibration, Face ID
-// automatically) and keyboard (the iOS keyboard or the image's own Android
+// automatically, Notifications to iPhone) and keyboard (the iOS keyboard or the image's own Android
 // keyboard, the default), the permissions settled before the boot (the
 // guest lists its cameras and sensors once per boot, so a later answer
 // could not reach it), and the plan they make. Also the
@@ -103,9 +103,20 @@ protocol GuestPeripheralSink: AnyObject, Sendable {
     func fingerprint(_ finger: Int32)
     /// The guest's keyboard from now on (van_vm_set_keyboard())
     func keyboard(_ choice: GuestKeyboardChoice)
+    /// Android's notifications to the host from now on
+    /// (van_vm_set_notifications(): on, or off and the helper removed)
+    func notifications(_ on: Bool)
+    /// A tap of the host's copy of Android's notification key
+    /// (van_vm_notification_open()); false when it did not reach Android
+    func notificationOpen(_ key: String) -> Bool
     /// The frames moved (the stream's channels each)
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int
+}
+
+extension GuestPeripheralSink {
+    func notifications(_ on: Bool) {}
+    func notificationOpen(_ key: String) -> Bool { false }
 }
 
 /// The sink of the bridges, replaced when the guest is made anew
@@ -130,7 +141,8 @@ final class GuestSinkBox: @unchecked Sendable {
 /// The user's per-instance switches (the Device tab's Device features card,
 /// kept in DeviceSettings.peripherals); each takes effect at the next start,
 /// each is on by default (also when settings.json has no value for it, as
-/// those of the app before it had the switch). The battery always reaches
+/// those of the app before it had the switch), but notifications, which is
+/// off until the user turns it on and applies at once. The battery always reaches
 /// the guest. A switch this build does not know is kept as it was read
 /// (SettingsPassthrough.swift).
 struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
@@ -161,6 +173,13 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// finger (van_vm_host.fingerprint_request; GuestFingerprintRequests);
     /// off: only the guest screen's fingerprint button touches the sensor
     var autoFingerprint = true
+    /// Android's notifications in the iPhone's Notification Centre
+    /// (van_vm_host.notifications; GuestNotifications): on, the runtime
+    /// installs and allows Android's notification helper; off, it removes
+    /// it. Off by default (also for a device saved before the switch);
+    /// turning it on asks iOS for the notification permission, and a change
+    /// applies at once (AppModel.setNotifications)
+    var notifications = false
     /// The keys of the switches' object this build does not know, written
     /// back as they were read
     var unknown = UnknownKeys()
@@ -169,6 +188,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
         case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
+        case notifications
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -185,6 +205,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
         vibration = (try? c.decodeIfPresent(Bool.self, forKey: .vibration)) ?? true
         autoFingerprint = (try? c.decodeIfPresent(Bool.self, forKey: .autoFingerprint)) ?? true
+        notifications = (try? c.decodeIfPresent(Bool.self, forKey: .notifications)) ?? false
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -198,6 +219,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         try c.encode(network, forKey: .network)
         try c.encode(vibration, forKey: .vibration)
         try c.encode(autoFingerprint, forKey: .autoFingerprint)
+        try c.encode(notifications, forKey: .notifications)
         try unknown.encode(to: encoder)
     }
 }
@@ -294,6 +316,9 @@ struct GuestPermissionSnapshot: Equatable, Sendable {
     var location: GuestPermission
     /// Motion & Fitness: the barometer's (CMAltimeter)
     var motion: GuestPermission = .undecided
+    /// The app's notifications (UNUserNotificationCenter): Android's
+    /// notifications in Notification Centre
+    var notifications: GuestPermission = .undecided
 }
 
 /// What this host has, whatever the user allows
@@ -311,6 +336,9 @@ struct GuestHostCapabilities: Equatable, Sendable {
     var hasLocation = true
     /// Face ID's or Touch ID's state for a prompt
     var biometrics = GuestBiometrics.none
+    /// Android's notifications can reach this host's notification centre
+    /// (the iOS app; not the macOS viewer)
+    var notifications = false
 
     var camerasNeedPermission: Bool { cameras.contains { !$0.synthetic } }
 }
@@ -322,6 +350,7 @@ struct GuestPermissionRequests: OptionSet, Sendable {
     static let microphone = GuestPermissionRequests(rawValue: 2)
     static let location = GuestPermissionRequests(rawValue: 4)
     static let motion = GuestPermissionRequests(rawValue: 8)
+    static let notifications = GuestPermissionRequests(rawValue: 16)
 }
 
 /// What one start offers the guest (van_vm_host), and why something the
@@ -339,6 +368,9 @@ struct GuestPeripheralPlan: Equatable, Sendable {
     /// The guest's fingerprint requests answered with Face ID or Touch ID
     /// (van_vm_host.fingerprint_request set)
     var fingerprintRequests = false
+    /// Android's notifications to the host (van_vm_host.notifications ON,
+    /// else OFF: the helper removed)
+    var notifications = false
     var notes: [String] = []
 
     /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
@@ -356,6 +388,7 @@ struct GuestPeripheralPlan: Equatable, Sendable {
         parts.append(network ? "network" : "no network")
         parts.append(vibration ? "vibration" : "no vibration")
         if fingerprintRequests { parts.append("fingerprint requests") }
+        if notifications { parts.append("notifications") }
         return parts.joined(separator: ", ")
     }
 }
@@ -366,7 +399,8 @@ struct GuestPeripheralPlan: Equatable, Sendable {
 /// Motion & Fitness with Motion on), and once asked, the plan (on only with
 /// the permission; a denied camera lists none, so the guest keeps its own
 /// test camera; without Motion & Fitness no barometer; Motion off no
-/// sensors; the speaker and the vibration as switched, they need none).
+/// sensors; the speaker and the vibration as switched, they need none;
+/// Android's notifications with iOS's notification permission).
 enum GuestPeripheralDecision {
     static func requests(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
                          _ host: GuestHostCapabilities) -> GuestPermissionRequests {
@@ -379,6 +413,9 @@ enum GuestPeripheralDecision {
         if switches.motion, host.pressureNeedsPermission, host.sensors & GuestSensor.pressure.bit != 0,
            permissions.motion == .undecided {
             r.insert(.motion)
+        }
+        if switches.notifications, host.notifications, permissions.notifications == .undecided {
+            r.insert(.notifications)
         }
         return r
     }
@@ -397,6 +434,13 @@ enum GuestPeripheralDecision {
         }
         p.network = switches.network
         p.fingerprintRequests = switches.autoFingerprint && host.biometrics.prompts
+        // without iOS's permission nothing could show: off (the helper removed)
+        p.notifications = switches.notifications && host.notifications && permissions.notifications == .granted
+        if switches.notifications, host.notifications, permissions.notifications != .granted {
+            p.notes.append(permissions.notifications == .denied
+                           ? "notifications: not allowed (Settings > Notifications); Android's helper removed"
+                           : "notifications: not answered; Android's helper removed")
+        }
         if switches.camera, !host.cameras.isEmpty {
             if !host.camerasNeedPermission || permissions.camera == .granted {
                 p.cameras = Array(host.cameras.prefix(2))

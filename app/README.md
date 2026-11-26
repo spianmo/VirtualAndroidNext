@@ -24,7 +24,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `GuestNotifications.swift` (Android's notifications in iOS's Notification Centre: the decisions, pure, `GuestNotificationModel`; the bridge; iOS's centre, its permission and the taps' delegate), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers and share sheets (`GuestSheetPresenter`), the browser and the document picker (`UI/GuestFiles/`) |
@@ -151,7 +151,15 @@ last, with the vibration in the plan and in the foreground, a vibration still pl
 runs' end and in the background, the session log's lines with each
 vibration's kind, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
-`GuestFingerprintTests` (Face ID automatically's state machine: one
+`GuestNotificationsTests` (Android's notifications without a guest: one
+thread per app, the key replaced, the same content once, removals, the
+channel's list and the helper off, turned off in Android's Settings or
+the run's end removing every copy, nothing while Android's screen shows
+or iOS refuses nor of what was there before the channel connected, the
+rate limit, a tap's key, `van_vm_notification`'s fields, the bridge to
+a fake centre from another thread, the switch off by default with its
+plan only with iOS's permission, the `van_vm_host` of a plan and the
+card's line), `GuestFingerprintTests` (Face ID automatically's state machine: one
 prompt per request, only with the guest screen up and the app active, a
 request from the background asked once on the return, passed finger 1,
 not matched finger 2, else none, the guest's end of its request and
@@ -822,7 +830,11 @@ to the run in progress.
   guest's haptics changes, `vibrate_input_devices` and the keyboard
   haptics overlay: runtime/README.md, Guest settings),
   `autoFingerprint` no Face ID automatically (below: the guest's
-  requests are not read; the panel's key still touches the sensor). The card
+  requests are not read; the panel's key still touches the sensor),
+  `notifications` (the one switch off by default, also for a device
+  saved before it, and the one that applies at once) no copies of
+  Android's notifications in iOS's Notification Centre and Android's
+  notification helper removed (Notifications, below). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera and front camera,
@@ -1019,6 +1031,53 @@ to the run in progress.
 - Keyboard: the instance's keyboard reaches the guest as
   `van_vm_host.keyboard` at each start and through
   `van_vm_set_keyboard()` at each change (Keyboard, below).
+- Notifications (`GuestNotifications`, the switch Notifications to
+  iPhone, off by default): turning the switch on asks iOS for the app's
+  notification permission at that moment (alerts, sounds, badges; a
+  start with the switch on and no answer yet asks before the boot, as the
+  other permissions); the plan has them only with the permission (else a
+  note, and `VAN_VM_NOTIFICATIONS_OFF`). Every plan gives
+  `van_vm_host.notifications` (van_vm_host version 8): `ON` with the
+  plan's notifications, else `OFF`, so the runtime installs and allows
+  Android's notification helper, "VirtualAndroid notifications", or
+  removes it (runtime/README.md, Guest settings: a guest change the user
+  approved; no icon on Android's home screen, listed in Android's
+  Settings under Apps and Notification access); a change of the switch
+  while Android runs applies at once (`van_vm_set_notifications()`). The
+  runtime's `notification` calls (its thread) hop to the main queue,
+  where `GuestNotificationModel` decides: a copy only while Android's
+  screen does not show (the guest screen not up, or the app not active:
+  another tab, or the brief time in the background before iOS suspends
+  the app and Android pauses), with iOS's permission, and not of what
+  Android showed already when the helper's channel connected (after a
+  boot those are old); one thread per Android app (`threadIdentifier`
+  the package), the app's name the title, the notification's title the
+  subtitle, its text the body; the same key replaced (its identifier
+  `van.notification.<key>`), the same content once; per Android app and
+  minute at most 5 alerting copies (a banner and a sound), the rest of
+  its first 20 quiet (`interruptionLevel` passive: into the list only),
+  any more dropped; Android's silent ones (low importance, Do Not
+  Disturb) and an update of an alert-once one quiet. Android's removal
+  removes the copy; the helper's list at a (re)connection removes the
+  copies of notifications no longer in it; the helper off or turned off
+  in Android's Settings, the run's end and the app's launch (an earlier
+  process's copies) remove every copy. In the foreground on another tab
+  a copy shows as a banner (`GuestNotificationTaps`, the app's
+  notification delegate, installed in the app's `init`). A tap on a copy
+  opens the Device tab and Android's screen and passes the key to the
+  runtime (`van_vm_notification_open()`, retried for 30 s while the
+  helper's channel is not up, as Android resumes): Android wakes and fires
+  the notification's content intent as a tap in its shade does (a locked
+  Android asks for its PIN first). The Device features card's state line
+  says when the helper's access was turned off in Android's Settings
+  (`Turned off in Android Settings`: the runtime does not turn it on
+  again; Android's Settings > Notifications > Device & app notifications
+  turns it back on) or Android cannot take the helper (`Not available in
+  this Android`); the session log has the helper's state, each of the
+  first 10 notifications (package and flags, no content), the count in
+  iOS's centre after each copy (its delivered list), taps and their
+  outcomes. Notifications arrive only while Android runs: iOS suspends
+  the app in the background, and with it Android.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays; when a run ends (the guest stops, fails or
@@ -1329,6 +1388,16 @@ is cards (`UI/Device/`, one file each):
   each start), Cellular (no SIM: the modem answers, no carrier) and
   Bluetooth (on, without a radio; no switch: without its controller
   Android's Bluetooth HAL aborts again and again).
+  Notifications to iPhone (`DeviceFeatures.ID.notifications`, after Face
+  ID automatically; Host bridges, Notifications): off by default; turned
+  on it asks iOS for the notification permission, and unlike the other
+  switches it applies at once, to the running Android too
+  (`AppModel.setNotifications`); its footnote says that Android's
+  Settings list the helper under Apps and Notification access, and that
+  notifications arrive only while Android runs; besides the usual state
+  lines (off in iOS's Settings, in use) it says `Turned off in Android
+  Settings` or `Not available in this Android` from the running
+  Android's helper (`DeviceFeatures.notificationsLine`).
 - Backup (`BackupCard`): the device's data in this iPhone's iCloud and
   computer backups (off by default; Data).
 - Erase (`EraseCard`): after a confirmation, the device's data made anew
@@ -1388,7 +1457,7 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.systemSummary`, `device.editSystem`, `device.resolution`,
 `device.changeResolution`, `device.storage`, `device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
-network, vibration, autoFingerprint>` (the switches; `.state` their state lines,
+network, vibration, autoFingerprint, notifications>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.keyboard` (its
 choices in GuestKeyboardChoice's order: the iOS keyboard, the Android
 keyboard), `device.feature.<battery, fingerprint, clipboard,

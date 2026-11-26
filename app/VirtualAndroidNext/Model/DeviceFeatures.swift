@@ -13,6 +13,7 @@ enum DeviceFeatures {
     /// device.peripheral.<rawValue>
     enum ID: String, CaseIterable, Sendable {
         case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
+        case notifications
     }
 
     /// The rows' switches: a row's is the one of its name
@@ -26,6 +27,7 @@ enum DeviceFeatures {
         .network: \.network,
         .vibration: \.vibration,
         .autoFingerprint: \.autoFingerprint,
+        .notifications: \.notifications,
     ]
 
     /// What a row's state line says
@@ -69,6 +71,25 @@ enum DeviceFeatures {
         }
         if on, permission == .undecided { return .askedAtNextStart }
         return .none
+    }
+
+    /// The Notifications row's line for the running Android's helper while
+    /// the switch is on and Android has them (inUse): its access turned off
+    /// in Android's Settings (the runtime does not turn it on again), or not
+    /// available in this Android; nil for the row's usual state line
+    enum AndroidNotifications: Equatable, Sendable {
+        case offInAndroidSettings
+        case unavailable
+    }
+
+    static func notificationsLine(on: Bool, inUse: Bool?, link: GuestNotificationsLink)
+        -> AndroidNotifications? {
+        guard on, inUse == true else { return nil }
+        switch link {
+        case .revoked: return .offInAndroidSettings
+        case .unavailable: return .unavailable
+        case .none, .connected, .connecting: return nil
+        }
     }
 
     /// Face ID automatically's state: the device's biometrics first while

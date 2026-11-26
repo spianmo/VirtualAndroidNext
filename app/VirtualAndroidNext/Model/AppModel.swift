@@ -383,6 +383,19 @@ final class AppModel: ObservableObject {
 
     /// A choice of the instance's keyboard: kept in its device's settings,
     /// and the running guest of that instance gets it at once
+    /// The Device features card's Notifications switch: kept in the
+    /// device's switches and applied at once to the device's running
+    /// Android (GuestSession.setNotifications); `authorized` is iOS's answer
+    /// (the caller asks it when the switch is turned on)
+    func setNotifications(_ on: Bool, authorized: Bool, for image: InstalledImage, session: GuestSession) {
+        var s = peripherals(for: image)
+        s.notifications = on
+        setPeripherals(s, for: image)
+        if session.configuration?.image == image.dir.lastPathComponent {
+            session.setNotifications(on, authorized: authorized)
+        }
+    }
+
     func setKeyboard(_ choice: GuestKeyboardChoice, for instance: String, session: GuestSession) {
         var d = settings.device(instance)
         d.keyboard = choice
