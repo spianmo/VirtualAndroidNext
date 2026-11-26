@@ -796,8 +796,8 @@ to the run in progress.
   silence), the location with When In Use (else no fix), the motion
   sensors as switched and among them the barometer with Motion & Fitness
   (asked with Motion on where the device has an altimeter; else the
-  guest's barometer stays at rest), the speaker, the network and the
-  vibration as switched (they need no permission).
+  guest's barometer stays at rest), the speaker, the network, the
+  virtual SIM and the vibration as switched (they need no permission).
   While the guest runs nothing asks but iOS's local network prompt, which
   iOS shows at the guest's first connection to a local device and no API
   asks for ahead (Network, below). A build without the guest asks

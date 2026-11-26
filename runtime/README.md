@@ -1549,6 +1549,9 @@ only the display cutout's overlays, at a later boot that no longer names
 them, and the keyboard's `show_ime_with_hard_keyboard`, which the host's
 keyboard sets back to 0 where the 1 is the shell's (its row); only the
 cutout's overlays have a record on the host (`<instance>/guest-cutout`).
+The virtual SIM (Host bridges, cellular) is no guest change: Android
+keeps the SIM's subscription in its own data, as for a SIM card put in,
+and its data APN is the image's own (the stock emulator's network).
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|
