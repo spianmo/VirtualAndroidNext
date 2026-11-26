@@ -423,7 +423,8 @@ int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, v
  * disk yet, not larger, over 1 TiB, or the image encrypts the whole disk
  * or has no root access; VAN_IMG_ERR_BUSY: a run holds the disk, or another
  * holder has the instance's lock (a start, a prepare, a snapshot operation;
- * _grow_retry and _grow_cancel too);
+ * _grow_retry and _grow_cancel too, which like the grow first complete a
+ * snapshot restore a crash interrupted);
  * VAN_IMG_ERR_NO_SPACE: the volume would keep less than the margin free
  * once the guest wrote the whole disk. */
 int van_img_userdata_grow(const char *instance_dir, uint64_t new_size, uint32_t flags, uint64_t *out_size,

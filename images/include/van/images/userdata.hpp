@@ -6,7 +6,8 @@
 // recorded in <instance>/userdata-grow.json, which the runtime updates and
 // removes; a copy-on-write clone of the disk from before the grow is kept
 // until the filesystem grew. Grow, retry and cancel hold the instance's lock
-// (snapshot.hpp) while they work; snapshots refuse while a grow is pending.
+// (snapshot.hpp) while they work and first complete a snapshot restore a
+// crash interrupted; snapshots refuse while a grow is pending.
 #pragma once
 
 #include <cstdint>

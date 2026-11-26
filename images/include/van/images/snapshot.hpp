@@ -61,12 +61,13 @@ const std::vector<std::string> &snapshot_file_names();
 // other too). Whoever uses the instance's disks or changes its files holds
 // it: the runtime while a start's runs last, prepare(), the snapshot
 // operations that change files (create, restore) and the userdata disk's
-// grow, retry and cancel (userdata.hpp).
-class InstanceLock {
+// grow, retry and cancel (userdata.hpp). [[nodiscard]]: a lock not kept in
+// a variable is let go at once, which the warning-clean build refuses.
+class [[nodiscard]] InstanceLock {
 public:
     // The lock, or nullopt when another holder has it; throws Error when the
     // lock file cannot be opened (no instance directory)
-    static std::optional<InstanceLock> try_lock(const std::filesystem::path &instance);
+    [[nodiscard]] static std::optional<InstanceLock> try_lock(const std::filesystem::path &instance);
 
     InstanceLock(InstanceLock &&o) noexcept;
     InstanceLock &operator=(InstanceLock &&o) noexcept;
@@ -140,8 +141,8 @@ std::vector<Snapshot> list_snapshots(const std::filesystem::path &instance,
 // instance's guest-cutout (the record of the replaced userdata). The clones
 // go into snapshots/.restore-<id>/ first; a failure or a cancel before the
 // swap leaves the instance unchanged, a failure in the swap undoes it, and a
-// swap a crash interrupted is completed by the next prepare or snapshot
-// operation (the journal). Progress: stage "restore", bytes of the files.
+// swap a crash interrupted is completed by the next prepare, snapshot
+// operation or grow, retry or cancel of the userdata disk (the journal). Progress: stage "restore", bytes of the files.
 void restore_snapshot(const std::filesystem::path &instance, std::string_view id,
                       const Progress &progress = {});
 
@@ -161,8 +162,9 @@ void delete_snapshot(const std::filesystem::path &instance, std::string_view id)
 
 SnapshotUsage snapshot_usage(const std::filesystem::path &instance, std::string_view id);
 
-// Completes a restore a crash interrupted (prepare() does so too, under its
-// lock); does nothing without one. Throws InUse when one is there and the
+// Completes a restore a crash interrupted (prepare(), create, restore and
+// the userdata disk's grow, retry and cancel do so too, under the lock);
+// does nothing without one. Throws InUse when one is there and the
 // lock is held.
 void finish_interrupted_restore(const std::filesystem::path &instance);
 

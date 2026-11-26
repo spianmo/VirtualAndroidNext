@@ -563,15 +563,25 @@ void refuse_pending_grow(const fs::path &instance, const char *what)
 {
     if (present(instance / kUserdataGrowName))
         throw Refused(std::string("cannot ") + what +
-                      ": a storage resize is pending: start Android to finish it, or cancel it first");
+                      ": a storage resize is pending: try again once it has applied (at a start, after a retry "
+                      "where the runtime gave up on it) or has been cancelled");
+}
+
+// The lock of a create or a restore, then the refusal of a pending grow,
+// in this order: a grow holds the lock while it writes its record, so
+// under the lock none starts between the check and the work
+InstanceLock lock_unless_growing(const fs::path &instance, const char *what)
+{
+    InstanceLock lock = lock_or_refuse(instance, what);
+    refuse_pending_grow(instance, what);
+    return lock;
 }
 
 Snapshot create_impl(const fs::path &instance_in, const SnapshotOptions &options, const Progress &progress)
 {
     const fs::path instance = fs::absolute(instance_in);
     std::string name = options.name.empty() ? std::string() : checked_name(options.name);
-    InstanceLock lock = lock_or_refuse(instance, "take a snapshot");
-    refuse_pending_grow(instance, "take a snapshot");
+    const InstanceLock lock = lock_unless_growing(instance, "take a snapshot");
     recover_locked(instance);
     Identity identity = instance_identity(instance);
     if (!is_file(instance / "userdata.img"))
@@ -633,8 +643,7 @@ Snapshot create_impl(const fs::path &instance_in, const SnapshotOptions &options
 void restore_impl(const fs::path &instance_in, std::string_view id, const Progress &progress, const Renamer &mv)
 {
     const fs::path instance = fs::absolute(instance_in);
-    InstanceLock lock = lock_or_refuse(instance, "restore a snapshot");
-    refuse_pending_grow(instance, "restore a snapshot");
+    const InstanceLock lock = lock_unless_growing(instance, "restore a snapshot");
     recover_locked(instance);
     Snapshot s = restorable(instance, id);
     const std::uint64_t total = s.size();

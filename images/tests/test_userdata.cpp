@@ -525,9 +525,10 @@ TEST(userdata, instance_lock)
             CHECK(std::string(e.what()).find("in use") != std::string::npos);
         }
         CHECK_EQ(van_img_userdata_grow(dir.c_str(), 80 * kMiB, flags, nullptr, &err), VAN_IMG_ERR_BUSY);
-        // a run holds both (the runtime's start): Android is running
+        // a run holds both (the runtime's start): the instance's lock,
+        // taken first, says so
         RunLock run(disk);
-        CHECK_THROWS_WITH(grow_userdata(vm, 80 * kMiB, o), "running");
+        CHECK_THROWS_WITH(grow_userdata(vm, 80 * kMiB, o), "Android is running or starting");
     }
     CHECK_EQ(fs::file_size(disk), 64 * kMiB);
     CHECK(!read_userdata_grow(vm).has_value());

@@ -4,7 +4,8 @@
 // runtime holds while a run has the disk open: an exclusive flock() on
 // userdata.img (runtime/README.md, Disks); the instance's lock
 // (snapshot.hpp) is the one a start, prepare and the snapshot operations
-// hold. Grow, retry and cancel take both, the disk's first, never waiting.
+// hold. Grow, retry and cancel take both, the instance's first, never
+// waiting.
 #include "van/images/userdata.hpp"
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include "errors.hpp"
 #include "fileio.hpp"
 #include "json.hpp"
+#include "snapshot_swap.hpp"
 #include "van/images/prepare.hpp"
 #include "van/images/snapshot.hpp"
 
@@ -126,16 +128,32 @@ private:
     int fd_ = -1;
 };
 
-// The instance's lock, taken after the disk's: Busy while a start (before
-// and between its runs), prepare or a snapshot operation holds it
+// The instance's lock, taken before the disk's (no restore, data reset or
+// start replaces userdata.img while it is held): Busy while a start (also
+// before and between its runs), prepare or a snapshot operation holds it.
+// Then a snapshot restore a crash interrupted is completed, as prepare and
+// the snapshot operations do: the disk is the one the restore put in place,
+// which a record made now is about.
 InstanceLock lock_instance(const fs::path &instance)
 {
+    std::error_code ec;
+    if (!fs::is_directory(instance, ec))
+        throw Refused("the device has no storage yet: it is made at the first start");
     std::optional<InstanceLock> lock = InstanceLock::try_lock(instance);
     if (!lock)
-        throw Busy("the device is in use: Android is starting on it, it is being prepared, or a snapshot of it "
-                   "is taken or restored");
+        throw Busy("the device is in use: Android is running or starting on it, it is being prepared, or a "
+                   "snapshot of it is taken or restored");
+    snapshot_detail::recover_locked(instance);
     return std::move(*lock);
 }
+
+// What grow, retry and cancel hold while they work: the instance's lock,
+// then the disk's (the members' order, which -Wreorder keeps)
+struct [[nodiscard]] Locked {
+    explicit Locked(const fs::path &instance) : lock(lock_instance(instance)), disk(instance / kUserdataImageName) {}
+    InstanceLock lock;
+    LockedDisk disk;
+};
 
 // The volume's bytes free for this user
 std::uint64_t available_bytes(const fs::path &dir)
@@ -313,9 +331,9 @@ UserdataState state_impl(const fs::path &instance)
 
 std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const GrowOptions &options)
 {
+    Locked locked(instance);
+    LockedDisk &disk = locked.disk;
     const fs::path disk_path = instance / kUserdataImageName;
-    LockedDisk disk(disk_path);
-    const InstanceLock lock = lock_instance(instance);
     const std::optional<BootInputs> boot = boot_inputs(instance);
     if (whole_disk_encryption(boot))
         throw Refused("this image encrypts its whole data disk, whose size cannot change");
@@ -382,8 +400,7 @@ std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const 
 
 void retry_impl(const fs::path &instance)
 {
-    LockedDisk disk(instance / kUserdataImageName);
-    const InstanceLock lock = lock_instance(instance);
+    const Locked locked(instance);
     std::optional<UserdataGrow> g = read_userdata_grow(instance);
     if (!g)
         throw Refused("no grow of the storage is pending");
@@ -396,9 +413,9 @@ void retry_impl(const fs::path &instance)
 
 void cancel_impl(const fs::path &instance, bool restore)
 {
+    Locked locked(instance);
+    LockedDisk &disk = locked.disk;
     const fs::path disk_path = instance / kUserdataImageName;
-    LockedDisk disk(disk_path);
-    const InstanceLock lock = lock_instance(instance);
     std::optional<UserdataGrow> g = read_userdata_grow(instance);
     if (!g)
         return;
