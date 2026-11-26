@@ -908,8 +908,9 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
     operations off the paths of its running and queued transfers and the
     folders they are in. A push writes a hidden `.van-partial-*` file in
     its target's folder and renames it over the target at its end
-    (`mv -f`): a rename or removal of that folder while it runs fails the
-    push and leaves the partial file in the moved folder, and an entry
+    (`mv -f`): a rename of that folder (or of one above it) while it runs
+    fails the push and leaves the partial file in the moved folder (a
+    folder's removal is a transfer and waits for it), and an entry
     made at the target before its end is replaced (a folder there fails
     the push). The application refuses such operations while its queue
     holds the transfer (`app/README.md`, Guest screen: Transfers).

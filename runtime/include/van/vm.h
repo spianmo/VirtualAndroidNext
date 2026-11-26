@@ -502,10 +502,10 @@ int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
  *    as the ones ahead of it run, or until the run's stop.
  *  - The lanes are not ordered with each other: the caller keeps its quick
  *    operations off the paths of its running and queued transfers and the
- *    folders they are in. A rename or removal of a push's folder while it
- *    runs fails the push and leaves its hidden .van-partial-* file in the
- *    moved folder; an entry made at a push's target before its end is
- *    replaced by it (a folder there fails it).
+ *    folders they are in. A rename of a push's folder (or of one above
+ *    it) while it runs fails the push and leaves its hidden
+ *    .van-partial-* file in the moved folder; an entry made at a push's
+ *    target before its end is replaced by it (a folder there fails it).
  *  - Each wait for the guest is bounded: 30 s without progress (bytes or an
  *    answer; a long removal reports its progress), 30 minutes for pm
  *    install and for an install's copy of a guest file.
