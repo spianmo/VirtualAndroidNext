@@ -393,13 +393,16 @@ final class GuestSessionTests: XCTestCase {
             try await Task.sleep(nanoseconds: 300_000_000)
         }
         XCTAssertEqual(session.phase, .starting)
+        XCTAssertEqual(session.status, .preparing)
         XCTAssertTrue(session.isActive, "Stop is offered while the instance is prepared")
         session.stop()
+        XCTAssertEqual(session.status, .stopping)
         let deadline = Date().addingTimeInterval(10)
         while session.phase == .starting || session.phase == .stopping, Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(session.phase, .stopped, "\(session.detail)")
+        XCTAssertEqual(session.phase, .stopped, "\(session.status.logText)")
+        XCTAssertEqual(session.status, .stopped)
         XCTAssertFalse(session.isActive)
         let log = try String(contentsOf: config.logs.appendingPathComponent("session.log"), encoding: .utf8)
         XCTAssertFalse(log.contains("failed"), log)
@@ -409,7 +412,40 @@ final class GuestSessionTests: XCTestCase {
         while session.phase == .starting, Date() < deadline.addingTimeInterval(10) {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        XCTAssertEqual(session.phase, .failed, "this build has no guest: \(session.detail)")
+        XCTAssertEqual(session.phase, .failed, "this build has no guest: \(session.status.logText)")
+        XCTAssertEqual(session.status, .failed(GuestFailure(.noGuest)))
+    }
+
+    /// A prepare's failure: its message (the user's language) under the
+    /// app's title, its English words in the session log; the app's own
+    /// failure from a prepare as it is
+    @MainActor
+    func testAPreparesFailureIsShownAndLoggedInEnglish() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("van-session-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let config = configuration(dir, "first")
+        let session = GuestSession()
+        session.start(config) {
+            throw GuestPrepareError(shown: "镜像库报告了错误。\nprofile api37 is invalid", english: "profile api37 is invalid")
+        }
+        try await waitWhile { session.isActive }
+        let failure = try XCTUnwrap(session.status.failure)
+        XCTAssertEqual(failure.kind, .prepare)
+        XCTAssertEqual(failure.reason, "profile api37 is invalid")
+        XCTAssertEqual(failure.detail, "镜像库报告了错误。\nprofile api37 is invalid", "the prepare's message as shown")
+        let log = try String(contentsOf: config.logs.appendingPathComponent("session.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("failed: prepare: profile api37 is invalid"), log)
+        XCTAssertNil(log.range(of: "\\p{Han}", options: .regularExpression), "the session log stays English: \(log)")
+
+        session.start(config) { throw GuestFailure(.closing) }
+        try await waitWhile { session.isActive }
+        XCTAssertEqual(session.status, .failed(GuestFailure(.closing)))
+        // any other error: its description, as its own words too
+        session.start(config) { throw CocoaError(.fileReadNoPermission) }
+        try await waitWhile { session.isActive }
+        XCTAssertEqual(session.status.failure?.kind, .prepare)
+        XCTAssertEqual(session.status.failure?.detail, CocoaError(.fileReadNoPermission).localizedDescription)
     }
 
     /// The keyboard: the start's (none chosen by default), then each change
@@ -504,7 +540,7 @@ final class GuestSessionTests: XCTestCase {
         try await waitWhile { session.configuration?.image != "second" || session.isActive }
         XCTAssertEqual(restarts, 1)
         XCTAssertEqual(record.all, ["prepare first", "prepare second"])
-        XCTAssertEqual(session.phase, .failed, "this build has no guest: \(session.detail)")
+        XCTAssertEqual(session.phase, .failed, "this build has no guest: \(session.status.logText)")
         let log = try String(contentsOf: first.logs.appendingPathComponent("session.log"), encoding: .utf8)
         XCTAssertTrue(log.contains("stopped before the boot") && !log.contains("failed"), log)
 
@@ -532,7 +568,7 @@ final class GuestSessionTests: XCTestCase {
         }
         var restarts = 0
         session.restart { restarts += 1 }
-        session.fail("the stop failed")
+        session.fail(GuestFailure(runtime: "the stop failed"))
         try await waitWhile { session.phase != .stopped }
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(restarts, 0)

@@ -8,9 +8,9 @@
 // Chinese, the device's language). scripts/test.sh grants them in the
 // Simulator beforehand (simctl privacy; it has no barometer), so none
 // shows there; on an iPhone the first start asks. The guest screen's
-// elements are found by identifier (the app is localized); the states
-// before the boot by the guest's state details shown over the display,
-// which stay English (GuestSession.detail). The Device features card's
+// elements are found by identifier (the app is localized), the states
+// before the boot too (the state shown over the display,
+// guest.state.<GuestStatus.id>). The Device features card's
 // Keyboard row (README.md, Keyboard) is found on the Device tab's page
 // scrolled until it is clear of the floating bar, its choices by their
 // order (iOS, then Android), each tapped once the page stopped scrolling
@@ -20,8 +20,9 @@ import Foundation
 import XCTest
 
 enum GuestStart {
-    /// The guest's states before the boot (GuestSession.detail)
-    static let beforeBoot = ["Preparing the instance", "Settling the host's peripherals"]
+    /// The guest's states before the boot (the identifiers of the state
+    /// shown over the display: guest.state.<GuestStatus.id>)
+    static let beforeBoot = ["guest.state.preparing", "guest.state.settlingPeripherals"]
 
     /// A permission prompt's button that allows, in the languages of the
     /// devices the tests run on (English; Simplified Chinese: the prompts
@@ -54,7 +55,7 @@ enum GuestStart {
     @MainActor
     static func allowPrompts(_ app: XCUIApplication, timeout: TimeInterval) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let state = app.staticTexts.matching(NSPredicate(format: "label IN %@", beforeBoot)).firstMatch
+        let state = app.staticTexts.matching(NSPredicate(format: "identifier IN %@", beforeBoot)).firstMatch
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             let alert = springboard.alerts.firstMatch

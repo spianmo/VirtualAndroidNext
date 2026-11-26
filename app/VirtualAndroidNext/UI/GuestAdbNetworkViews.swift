@@ -167,7 +167,17 @@ private struct DeveloperSectionContent: View {
         case .tooManyComputers:
             StatusLine("Cannot listen: too many allowed computers; revoke one", systemImage: icon, tint: Theme.danger)
         case .other:
-            StatusLine("Cannot listen on the network", systemImage: icon, tint: Theme.danger)
+            // the runtime's words under the app's
+            VStack(alignment: .leading, spacing: 2) {
+                StatusLine("Cannot listen on the network", systemImage: icon, tint: Theme.danger)
+                if let reason = network.failureReason {
+                    Text(verbatim: reason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 

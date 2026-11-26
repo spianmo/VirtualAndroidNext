@@ -56,8 +56,9 @@ targetTemplates:
   # compiled into a logic-test bundle (no host app; GuestVM without VanVM;
   # the bridges' van_vm_host from van/vm.h's types alone, module VanVMTypes
   # of Tests/VanVMTypes), with the images profiles, the synthetic SDK
-  # repository of images/fixtures and a synthetic image archive as
-  # resources.
+  # repository of images/fixtures, a synthetic image archive and the app's
+  # String Catalog (its en and zh-Hans .lproj, for the tests of the words
+  # in each language) as resources.
   ModelTests:
     templates: [Core]
     type: bundle.unit-test
@@ -68,6 +69,8 @@ targetTemplates:
       - path: VirtualAndroidNext/Guest
       - path: VirtualAndroidNext/GuestVM
       - path: VirtualAndroidNext/Bridges
+      - path: VirtualAndroidNext/Support/Localizable.xcstrings
+        buildPhase: resources
       - path: ../images/profiles
         type: folder
         buildPhase: resources

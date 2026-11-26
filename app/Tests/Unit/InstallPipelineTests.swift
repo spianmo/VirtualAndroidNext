@@ -524,7 +524,12 @@ final class InstallPipelineTests: XCTestCase {
         guard case .failed(let message, let retry) = model.downloads.jobs[s.image.id]?.phase else {
             return XCTFail("no failure")
         }
-        XCTAssertTrue(message.hasPrefix("Verification failed"), message)
+        // the app's line, the kind's words (ImagesError.kind), the library's own
+        let lines = message.components(separatedBy: "\n")
+        XCTAssertEqual(lines.first, "Verification failed; the download was deleted.", message)
+        XCTAssertEqual(lines.dropFirst().first, "The file is damaged. Download it again.", message)
+        XCTAssertTrue(lines.last?.contains("SHA-1") ?? false, message)
+        XCTAssertEqual(lines.count, 3, message)
         XCTAssertEqual(retry, .download)
         XCTAssertFalse(FileManager.default.fileExists(atPath: model.downloads.archiveURL(for: s.image).path))
         XCTAssertTrue(model.installed.isEmpty)

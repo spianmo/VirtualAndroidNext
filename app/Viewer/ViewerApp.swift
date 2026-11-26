@@ -71,7 +71,7 @@ struct ViewerView: View {
                     .truncationMode(.middle)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text(session.detail)
+                Text(verbatim: session.status.text())
                     .lineLimit(1)
                     .accessibilityIdentifier("state")
                 if session.isActive {
@@ -111,7 +111,7 @@ struct ViewerView: View {
         guard let image else { return }
         guard let runtime = GuestConfiguration.bundledRuntime(),
               let profiles = Bundle.main.url(forResource: "profiles", withExtension: nil) else {
-            session.fail("The kernel package, the renderer or the profiles are not in the application")
+            session.fail(GuestFailure(.noGuest, "the kernel package, the renderer or the profiles are not in the application"))
             return
         }
         let name = image.lastPathComponent

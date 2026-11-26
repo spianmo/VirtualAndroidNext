@@ -156,10 +156,34 @@ struct GuestConfiguration: Equatable, Sendable {
     }
 }
 
+/// A guest session's own error: its words in the user's language, and in
+/// English for the session log
 struct GuestError: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let english: String
+    init(_ message: String, english: String) {
+        self.message = message
+        self.english = english
+    }
     var errorDescription: String? { message }
+
+    // the readback's (made in every build, so every build's extracted
+    // keys have their words, the guest's own code or not)
+    static var noDisplay: GuestError {
+        GuestError(String(localized: "Android shows no screen yet."), english: "no guest display")
+    }
+    static var noFrame: GuestError {
+        GuestError(String(localized: "Android has drawn no screen yet."), english: "the renderer has no frame to read back")
+    }
+    static var notEncoded: GuestError {
+        GuestError(String(localized: "The screenshot cannot be made."), english: "cannot encode the screen")
+    }
+    static func notWritten(_ name: String) -> GuestError {
+        GuestError(String(localized: "The screenshot cannot be saved."), english: "cannot write \(name)")
+    }
+    static var noGuest: GuestError {
+        GuestError(String(localized: "This build cannot run Android."), english: "this build has no guest")
+    }
 }
 
 @MainActor
@@ -184,7 +208,9 @@ final class GuestSession: ObservableObject {
             restartIfStopped()
         }
     }
-    @Published private(set) var detail = "Not started"
+    /// What the session does, as values (GuestStatus: the UI words it in
+    /// the user's language, the session log in English)
+    @Published private(set) var status: GuestStatus = .notStarted
     @Published private(set) var frames: UInt64 = 0
     @Published private(set) var renderer = ""
     /// vCPUs of the guest's runs (van_vm_info), 0 before the first
@@ -284,7 +310,7 @@ final class GuestSession: ObservableObject {
 #if os(macOS)
         if on, activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(
-                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "An Android guest runs")
+                options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "An Android guest runs")  // i18n-verbatim: macOS's activity reason
         } else if !on, let a = activity {
             ProcessInfo.processInfo.endActivity(a)
             activity = nil
@@ -307,7 +333,7 @@ final class GuestSession: ObservableObject {
         soundBase = bridges.audio.soundSeconds
         soundSeconds = 0
         phase = .starting
-        detail = "Preparing the instance"
+        status = .preparing
         preparing = true
         stopWhilePreparing = false
         Task {
@@ -325,14 +351,14 @@ final class GuestSession: ObservableObject {
                 // guest asks for nothing
                 var plan = GuestPeripheralPlan()
                 if Self.hasGuest, !stopWhilePreparing {
-                    detail = "Settling the host's peripherals"
+                    status = .settlingPeripherals
                     plan = await bridges.settle(config.peripherals)
                 }
                 if endIfStopped() { return }
                 boot(config, plan)
             } catch {
                 if endIfStopped() { return }
-                fail("Prepare: \(error.localizedDescription)")
+                fail(Self.prepareFailure(error))
             }
         }
     }
@@ -344,7 +370,7 @@ final class GuestSession: ObservableObject {
         guard stopWhilePreparing else { return false }
         stopWhilePreparing = false
         phase = .stopped
-        detail = "Stopped"
+        status = .stopped
         log("stopped before the boot")
         return true
     }
@@ -398,7 +424,7 @@ final class GuestSession: ObservableObject {
                 }
             }
             if rc != 0 {
-                fail(Self.text(error))
+                fail(GuestFailure(runtime: Self.text(error)))
                 return
             }
             vmConfiguration = config
@@ -415,7 +441,7 @@ final class GuestSession: ObservableObject {
         // prepared included)
         var host = bridges.makeHost(plan, keyboard: keyboard)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
-            fail("The host's peripherals: \(Self.text(error))")
+            fail(GuestFailure(.peripherals, Self.text(error)))
             return
         }
         if sink == nil {
@@ -426,14 +452,14 @@ final class GuestSession: ObservableObject {
         bridges.battery.start()
         peripheralPlan = plan
         log("host peripherals: \(plan.summary)" + (plan.notes.isEmpty ? "" : "; " + plan.notes.joined(separator: "; ")))
-        log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))
+        log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))  // i18n-verbatim: the session log
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
-            fail(Self.text(error))
+            fail(GuestFailure(runtime: Self.text(error)))
         }
 #else
         _ = plan
-        fail("This build has no guest (a core without the guest's frameworks)")
+        fail(GuestFailure(.noGuest))
 #endif
     }
 
@@ -494,13 +520,13 @@ final class GuestSession: ObservableObject {
             // no boot yet: the start ends once the prepare is over
             stopWhilePreparing = true
             phase = .stopping
-            detail = "Stopping"
+            status = .stopping
             log("stop asked while the instance is prepared")
             return
         }
         guard let handle = vm else { return }
         phase = .stopping
-        detail = "Stopping"
+        status = .stopping
         log("stop asked")
 #if canImport(VanVM)
         Task.detached {
@@ -553,33 +579,42 @@ final class GuestSession: ObservableObject {
     }
 
     /// The guest cannot start (the caller's reason)
-    func fail(_ message: String) {
+    func fail(_ failure: GuestFailure) {
         phase = .failed
-        detail = message
-        log("failed: \(message)")
+        status = .failed(failure)
+        log("failed: \(failure.logText)")
+    }
+
+    /// A prepare's error as the failure: the app's own as it is, else the
+    /// prepare's message (in the user's language) under the app's title,
+    /// with its English words (GuestPrepareError) in the session log
+    nonisolated static func prepareFailure(_ error: Error) -> GuestFailure {
+        if let failure = error as? GuestFailure { return failure }
+        let shown = error.localizedDescription
+        return GuestFailure(.prepare, (error as? GuestPrepareError)?.english ?? shown, shown: shown)
     }
 
     fileprivate func stateChanged(_ state: Int32, _ value: Int64) {
 #if canImport(VanVM)
         switch Int(state) {
-        case Int(VAN_VM_STARTING.rawValue): phase = .starting; detail = "Loading the kernel"
-        case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); detail = value > 1 ? "Booting (run \(value))" : "Booting"
-        case Int(VAN_VM_RUNNING.rawValue): phase = .running; detail = "Running"
+        case Int(VAN_VM_STARTING.rawValue): phase = .starting; status = .loadingKernel
+        case Int(VAN_VM_BOOTING.rawValue): phase = .booting(run: value); status = .booting(run: value)
+        case Int(VAN_VM_RUNNING.rawValue): phase = .running; status = .running
         case Int(VAN_VM_REBOOTING.rawValue):
             // what the guest turned on is off already (CallbackBox.state();
             // vm.h: a run's end may come without the runtime's offs); the
             // haptics stay open for the next run
             phase = .rebooting
-            detail = "Rebooting in this process"
-        case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; detail = "Stopping"
+            status = .rebooting
+        case Int(VAN_VM_STOPPING.rawValue): phase = .stopping; status = .stopping
         case Int(VAN_VM_FAILED.rawValue):
             phase = .failed
-            detail = "Failed: \(info()?.error ?? "")"
+            status = .failed(GuestFailure(runtime: info()?.error ?? ""))
             keep(nil)
             runEnded()
         default:
             phase = .stopped
-            detail = value == 257 ? "Stopped" : "Halted (\(value))"
+            status = value == 257 ? .stopped : .halted(status: value)
             clearDisplay()
             runEnded()
         }
@@ -591,15 +626,15 @@ final class GuestSession: ObservableObject {
             displaySize = CGSize(width: max(1, i.width), height: max(1, i.height))
         }
         framesShown = 0
-        var line = "state \(detail)"
+        var line = "state \(status.logText)"  // i18n-verbatim: the session log
         if let startedAt { line += String(format: " at %.1f s", Date().timeIntervalSince(startedAt)) }
         if let i, phase != .stopped, phase != .failed {
-            line += ", vCPUs \(i.vcpusStarted)/\(i.vcpus), adb 127.0.0.1:\(i.adbPort)"
+            line += ", vCPUs \(i.vcpusStarted)/\(i.vcpus), adb 127.0.0.1:\(i.adbPort)"  // i18n-verbatim: the session log
         }
         log(line)
         if phase == .running, bootSeconds == nil, let startedAt {
             bootSeconds = Date().timeIntervalSince(startedAt)
-            log(String(format: "boot completed in %.1f s (from the start); %@, %@", bootSeconds ?? 0, Self.memory(),
+            log(String(format: "boot completed in %.1f s (from the start); %@, %@", bootSeconds ?? 0, Self.memory(),  // i18n-verbatim: the session log
                        Self.thermal()))
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
@@ -709,10 +744,10 @@ final class GuestSession: ObservableObject {
             }
         }
         var text = kr == KERN_SUCCESS
-            ? "footprint \(info.phys_footprint >> 20) MiB, peak \(info.ledger_phys_footprint_peak >> 20) MiB"
-            : "footprint unknown"
+            ? "footprint \(info.phys_footprint >> 20) MiB, peak \(info.ledger_phys_footprint_peak >> 20) MiB"  // i18n-verbatim: the session log
+            : "footprint unknown"  // i18n-verbatim: the session log
 #if os(iOS) && !targetEnvironment(simulator)
-        text += ", available \(os_proc_available_memory() >> 20) MiB"
+        text += ", available \(os_proc_available_memory() >> 20) MiB"  // i18n-verbatim: the session log
 #endif
         return text
     }
@@ -813,14 +848,16 @@ final class GuestSession: ObservableObject {
     /// The last posted frame read back now, as a PNG file
     func saveScreen(to url: URL) throws {
 #if canImport(VanVM)
-        guard let vm, let i = info(), i.width > 0, i.height > 0 else { throw GuestError("No guest display") }
+        guard let vm, let i = info(), i.width > 0, i.height > 0 else {
+            throw GuestError.noDisplay
+        }
         var w: UInt32 = 0, h: UInt32 = 0
         var pixels = [UInt8](repeating: 0, count: i.width * i.height * 4)
         let rc = pixels.withUnsafeMutableBufferPointer {
             van_vm_read_screen(vm.pointer, $0.baseAddress, $0.count, &w, &h)
         }
         guard rc == 0, w > 0, h > 0, Int(w) * Int(h) * 4 <= pixels.count else {
-            throw GuestError("The renderer has no frame to read back")
+            throw GuestError.noFrame
         }
         let data = Data(pixels.prefix(Int(w) * Int(h) * 4))
         guard let provider = CGDataProvider(data: data as CFData),
@@ -829,11 +866,13 @@ final class GuestSession: ObservableObject {
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
               let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
-        else { throw GuestError("Cannot encode the screen") }
+        else { throw GuestError.notEncoded }
         CGImageDestinationAddImage(dest, image, nil)
-        guard CGImageDestinationFinalize(dest) else { throw GuestError("Cannot write \(url.lastPathComponent)") }
+        guard CGImageDestinationFinalize(dest) else {
+            throw GuestError.notWritten(url.lastPathComponent)
+        }
 #else
-        throw GuestError("This build has no guest")
+        throw GuestError.noGuest
 #endif
     }
 
@@ -848,7 +887,7 @@ final class GuestSession: ObservableObject {
                 do {
                     try self.saveScreen(to: config.logs.appendingPathComponent("screen.png"))
                 } catch {
-                    self.log("readback: \(error.localizedDescription)")
+                    self.log("readback: \((error as? GuestError)?.english ?? error.localizedDescription)")
                 }
             }
         }
@@ -989,9 +1028,12 @@ final class GuestSession: ObservableObject {
     // ---- the log bundle ----
 
     func exportLogs(to url: URL) throws {
-        guard let config = configuration else { throw GuestError("No guest has run") }
-        var versions = LogBundle.Versions.current(renderer: renderer.isEmpty ? "(not started)" : renderer,
-                                                  image: config.image)
+        guard let config = configuration else {
+            throw GuestError(String(localized: "Android has not run yet: there are no logs."), english: "no guest has run")
+        }
+        // the bundle's versions.txt (English, as the logs are)
+        let renderer = renderer.isEmpty ? "(not started)" : renderer  // i18n-verbatim: the log bundle
+        var versions = LogBundle.Versions.current(renderer: renderer, image: config.image)
         if let bootSeconds { versions.extra.append(("boot", String(format: "%.1f s", bootSeconds))) }
         versions.extra.append(("memory", Self.memory()))
         try LogBundle.write(logs: config.logs, bootJSON: config.instance.appendingPathComponent("boot.json"),

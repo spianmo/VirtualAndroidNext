@@ -35,6 +35,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var storage: StorageUsage?
     @Published private(set) var bootPlan: BootPlanState = .none
     @Published private(set) var bootPlanImage: InstalledImage.ID?
+    /// The last failed prepare's words in English (the images library's;
+    /// the session log), nil after one that did not fail
+    private(set) var bootPlanReason: String?
     @Published var settings: AppSettings {
         didSet {
             if settings != oldValue {
@@ -406,6 +409,7 @@ final class AppModel: ObservableObject {
             let reason = profilesError ?? String(localized: "unknown error", comment: "An error without a reason")
             bootPlan = .failed(String(localized: "No profiles: \(reason)",
                                       comment: "Prepare error; the reason"))
+            bootPlanReason = "no profiles: \(profilesError ?? "unknown error")"  // i18n-verbatim: the session log
             return
         }
         let id = image.id
@@ -417,6 +421,7 @@ final class AppModel: ObservableObject {
         preparing.insert(id)
         defer { preparing.remove(id) }
         bootPlan = .preparing(0)
+        bootPlanReason = nil
         let instance = paths.instance(for: image)
         let current = self.settings
         let device = current.device(image.dir.lastPathComponent)
@@ -449,6 +454,7 @@ final class AppModel: ObservableObject {
         case .success(let (plan, json)):
             bootPlan = .ready(plan, bootJSON: json)
         case .failure(let error):
+            bootPlanReason = (error as? ImagesError)?.message ?? error.localizedDescription
             bootPlan = .failed(LaunchOptionNotes.failure(error.localizedDescription, settings: current,
                                                          apiMajor: image.apiMajor))
         }

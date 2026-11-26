@@ -134,11 +134,15 @@ struct VirtualMachineCard: View {
                     .accessibilityIdentifier("device.launchConflict")
             }
             if guest.phase == .failed {
-                // the session's detail (the runtime's or the prepare's
-                // message, in English) under the app's own line
+                // what went wrong (GuestFailure: the app's words, the
+                // runtime's or the prepare's own under them) under the
+                // app's own line
                 VStack(alignment: .leading, spacing: 2) {
                     Footnote("Android failed. Show Android has the details and the log bundle.", color: Theme.destructive)
-                    Footnote(verbatim: guest.detail)
+                    if let failure = guest.status.failure {
+                        Footnote(verbatim: failure.title())
+                        if let detail = failure.detail { Footnote(verbatim: detail) }
+                    }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("device.failure")

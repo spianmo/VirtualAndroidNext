@@ -12,12 +12,18 @@ catalog lacks, and a catalog entry no source has (stale), also one of the
 guest screen's files, also when an earlier build's .stringsdata of a
 removed source still has it; a usage string of Info.plist that
 InfoPlist.xcstrings lacks, an InfoPlist.xcstrings entry Info.plist does not
-have, and an English value of InfoPlist.xcstrings other than Info.plist's.
-A literal on a line marked i18n-verbatim, one to an app function that
-takes a LocalizedStringKey, one to a struct's memberwise initialiser of a
-LocalizedStringKey property, a localized function's or property's case
-arms, the words a text is matched against (hasPrefix, contains, ==, a case
-pattern), an error's english: words, a literal of the bridges' or the guest screen's
+have, and an English value of InfoPlist.xcstrings other than Info.plist's;
+in the files the user sees (the guest screen's and the guest session's
+among them): a state's English text set in GuestSession.swift, an alert's
+English assigned in the guest screen's file, a verbatim text with an
+interpolation and English words, a verbatim accessibility label,
+String(describing:) in a Text, a literal of a String property of the
+guest screen's. A literal on a line marked i18n-verbatim, one to an app
+function that takes a LocalizedStringKey, one to a struct's memberwise
+initialiser of a LocalizedStringKey property, a localized function's or
+property's case arms, the words a text is matched against (hasPrefix,
+contains, ==, a case pattern), an error's english: words, a verbatim text
+of units, symbols, names, paths and numbers, a literal of the bridges'
 files (left to them: the session log's lines), a missing key of a test
 target's source, a technical key's English value in zh-Hans and an
 Info.plist value naming a build setting pass. Bad arguments exit 2.
@@ -185,7 +191,7 @@ def main():
     check("a literal in a ternary fails", *problems(
         "ternary", "in a ternary", extra_swift='func t(_ f: Bool) -> Text { Text(f ? "Yes please" : "No thanks") }\n'))
     check("a verbatim literal without the mark fails", *problems(
-        "verbatim", "in Text(verbatim:", extra_swift='let v = Text(verbatim: "Words shown as they are")\n'))
+        "verbatim", "shows English words verbatim (Words", extra_swift='let v = Text(verbatim: "Words shown as they are")\n'))
     check("a literal in no localizing call fails", *problems(
         "plain", "is not localized", extra_swift='func p() { show("Some words to show") }\nfunc show(_ s: String) {}\n'))
 
@@ -217,9 +223,37 @@ def main():
                                                   ("/elsewhere/Tests/UI/HomeUITests.swift", ["Not the app's"])])
     check("a missing key of a test's source passes", ok, out)
     log_line = 'func l(_ on: Bool) -> String { on ? "The speaker is on" : "The speaker is off" }\n'
-    ok, out = problems("left", None, files={"Bridges/Probe.swift": log_line, "UI/GuestScreen.swift": log_line})
-    check("a literal of the bridges' or the guest screen's files passes", ok, out)
+    ok, out = problems("left", None, files={"Bridges/Probe.swift": log_line,
+                                            "GuestVM/GuestAdbNetwork.swift": log_line})
+    check("a literal of the bridges' files passes", ok, out)
     check("the same literal elsewhere fails", *problems("not-left", "is not localized", extra_swift=log_line))
+    check("the same literal in the guest screen's file fails", *problems(
+        "guest-screen", "UI/GuestScreen.swift:1: 'The speaker is on' is not localized",
+        files={"UI/GuestScreen.swift": log_line}))
+
+    # the files the user sees: the guest session's states, the guest
+    # screen's alerts and texts
+    session = ('final class GuestSession {\n    var detail = ""\n'
+               '    func boot() { detail = "Loading the kernel" }\n}\n')
+    check("a state's English text in GuestSession.swift fails", *problems(
+        "session-state", "GuestVM/GuestSession.swift:3: 'Loading the kernel' is not localized",
+        files={"GuestVM/GuestSession.swift": session}))
+    alert = ('extension AppModel {\n    func start() {\n'
+             '        alert = "This build has no guest: its core has no frameworks"\n    }\n}\n')
+    check("an alert's English assigned in the guest screen's file fails", *problems(
+        "guest-alert", "UI/GuestScreen.swift:3: 'This build has no guest", files={"UI/GuestScreen.swift": alert}))
+    check("a verbatim text with an interpolation and English words fails", *problems(
+        "verbatim-words", "shows English words verbatim (frames)",
+        extra_swift='func f(_ n: Int) -> Text { Text(verbatim: "\\(n) frames") }\n'))
+    check("a verbatim accessibility label fails", *problems(
+        "verbatim-label", "shows English words verbatim (Power)",
+        extra_swift='let a = EmptyView().accessibilityLabel(Text(verbatim: "Power"))\n'))
+    check("String(describing:) in a Text fails", *problems(
+        "describing", "String(describing:) shows a value's English description",
+        extra_swift='func d(_ e: Error) -> Text { Text(verbatim: String(describing: e)) }\n'))
+    check("a literal of a String property of the guest screen's file fails", *problems(
+        "guest-title", "UI/GuestScreen.swift:1: 'Rebooting in this process' is not localized",
+        files={"UI/GuestScreen.swift": 'enum S { static var title: String { "Rebooting in this process" } }\n'}))
     passing = (
         '// a memberwise initialiser of a localized property\n'
         'struct PanelAction {\n    var label: LocalizedStringKey\n    var action: () -> Void\n}\n'
@@ -236,12 +270,15 @@ def main():
         '    if r == "no such image" { return 2 }\n'
         '    switch r {\n    case "the guest runs", "a guest exists": return 3\n    default: return 0\n    }\n}\n'
         'struct E: Error { var english: String }\n'
-        'let e = E(english: "the renderer has no frame to read back")\n')
-    ok, out = problems("arms", None, extra_swift=passing)
-    check("memberwise and localized arms, matched words and an error's English pass", ok, out)
-    check("a String property's literal fails", *problems(
-        "string-arm", "'Rebooting in this process' is not localized",
-        extra_swift='enum S { static var title: String { "Rebooting in this process" } }\n'))
+        'let e = E(english: "the renderer has no frame to read back")\n'
+        '// verbatim units, symbols, names, paths and numbers\n'
+        'func v(_ n: Int, _ w: Int) -> some View {\n'
+        '    VStack {\n        Text(verbatim: "\\(w) × \\(n) · API \\(n) · \\(n) MiB")\n'
+        '        Text(verbatim: "\\(n) (/dev/goldfish_pipe) 0x1f")\n'
+        '        Text(verbatim: "https://mirror.example.org/AndroidSDK/")\n    }\n}\n')
+    ok, out = problems("visible-pass", None, files={"UI/GuestScreen.swift": passing})
+    check("localized arms, matched words, an error's English and verbatim units in the guest screen's file pass",
+          ok, out)
 
     rc, out = run("--source", os.path.join(work, "none"))
     check("a checkout without the app exits 2", rc == 2, out)

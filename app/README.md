@@ -175,7 +175,8 @@ Face ID automatically until it is answered or ends), `GuestInputLanesTests` (tou
 text before it and no longer than its bound, commits joined while a paste
 runs but not across a key, a paste or a tap), `GuestSessionTests`
 (`GuestSession` without VanVM: a stop while the instance is prepared ends
-the start, a restart's start run only once the guest stopped (at once
+the start, its states as values, a prepare's failure with its message as
+the detail and its English in the session log, a restart's start run only once the guest stopped (at once
 when it is stopped or failed; a failure drops it, a Stop meanwhile
 cancels it), a frame's surface in
 use until it was shown, frames held in
@@ -195,9 +196,13 @@ never under VoiceOver; its track clamped above the keyboard and the
 composition, its position kept; its icons' angle;
 `-VANPanelIdleSeconds`, `-VANSafeAreaValue`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
-locale's numbers, this process sampled); the model tests compile `Core`,
+locale's numbers, this process sampled), `GuestStatusTests` (the guest's
+states, the runtime's reasons in their kinds, the app's own failures, a
+prepare's, and the images library's errors in their kinds, each in
+English and Simplified Chinese from the catalog the bundle carries, with
+the locale's numbers; the session log's English); the model tests compile `Core`,
 `Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s types through
-`Tests/VanVMTypes`, no guest).
+`Tests/VanVMTypes`, no guest) and carry `Support/Localizable.xcstrings`.
 
 The live-repository tests are skipped unless a repository is named:
 
@@ -1459,13 +1464,52 @@ variations. The images library's reasons why an image is not supported
 are said in the app's words (`Model/SupportReason.swift`, by the start of
 the library's text: ABI, page size, API level, no profile, form factor,
 a profile that marks its API unsupported; another reason, a profile's
-own note, as the library has it). Not translated: data (image tags,
-paths, sizes, the images library's other and the runtime's messages,
-the licences), marked
-`// i18n-verbatim` where a literal is data, and the session log's lines
-(`GuestSession`, the host bridges). Sizes are formatted for the
-locale (`ByteFormat`: decimal units for files, binary units for RAM and
-disks).
+own note, as the library has it).
+
+The guest's state is a value (`GuestSession.status`, a `GuestStatus` in
+`GuestVM/GuestStatus.swift`: not started, preparing, checking the
+permissions, loading the kernel, booting with the boot's number, running,
+rebooting, stopping, stopped, halted with the kernel's status, failed with
+a `GuestFailure`) that the app words from the catalog in the user's
+language with the locale's numbers (`text()`; the guest screen over the
+display while it boots, `guest.state.<id>` for the UI tests); the session
+log says it in English (`logText`). Text that comes in English from below
+the app is sorted into kinds the app words itself, the English kept as a
+detail line under them (smaller, selectable), and text of no known kind is
+shown under a general title of its kind's family:
+
+- the runtime's reasons (van_vm_create, van_vm_set_host, van_vm_start,
+  `van_vm_info.error`; `GuestFailure`, by the start or the words of the
+  runtime's text): memory, the display, a guest already running, vCPUs,
+  the instance's boot.json, the kernel package, the kernel's panic, its
+  fatal end, a vCPU that did not stop, no network, the host's
+  peripherals; another one "Android ran into an error."; the app's own
+  failures (no guest in this build, the app closing, the last start's
+  image removed) without a detail, and a prepare's failure under "The
+  virtual device could not be prepared." with the prepare's message as the
+  Device tab shows it (its English words in the session log): the guest
+  screen's failure and the Device tab's virtual machine card show the
+  title and the detail;
+- the images library's errors (`ImagesError.kind`, by its code and the
+  words of its text, `Core/ImagesErrorKind.swift`): cancelled, a damaged
+  file (checksum, size, CRC), not an image archive, no free storage, an
+  unsupported image, installed already, a missing file, the app's profile,
+  a setting the image does not take, the app's files, memory; another one
+  "The images library reported an error."; `localizedDescription` is the
+  title and the library's words on the next line, under the download's
+  "Install failed." or "Verification failed; the download was deleted."
+  and in the prepare's failure;
+- the installer's (`GuestInstallResult`), the guest's files'
+  (`GuestFileError`) and ADB over the network's listener (`AdbListenFailure`;
+  for one of no known kind its words under "Cannot listen on the network")
+  likewise.
+
+Not translated: data (image tags, paths, sizes, the licences' texts; the
+chrome around them is), marked `// i18n-verbatim` where a literal is data,
+the runtime's and the library's words in a detail line, and the session
+log's lines (`GuestSession`, the host bridges). Sizes are formatted for
+the locale (`ByteFormat`: decimal units for files, binary units for RAM
+and disks).
 
 `scripts/check-localization.py --source <checkout> [--stringsdata
 <objroot>]` checks that every catalog entry has a translated `zh-Hans`
@@ -1476,13 +1520,25 @@ that `InfoPlist.xcstrings` has exactly the localizable keys of
 `Info.plist` (the usage strings and the bundle's names) with the plist's
 English (iOS shows the catalog's: a usage string is changed in
 `Info.plist` and `InfoPlist.xcstrings` together), that no natural-language
-literal of the app's Swift files misses the localizing calls (the guest
-screen's, the guest session's and the host bridges' files left out: their
-literals are mostly the session log's), and, with one configuration's
-object directory, that every key the compiler extracted from the app's
-sources is in the catalog and no entry is stale (a .stringsdata of a
-removed source is left out). `test.sh` runs it on the Simulator build;
-`app-localization` is its tooling test.
+literal of the app's Swift files misses the localizing calls (a localized
+call's argument, a memberwise initialiser's localized property, a case
+arm or a return of a function or property of a localized type; the host
+bridges', the guest's models' and the guest session's helpers' files left
+out: their literals are mostly the session log's; the words a text is
+matched against, an error's `english:` words and log calls are not
+shown), that in the files the user sees (`UI/`, `App/`,
+`GuestVM/GuestSession.swift`, `GuestVM/GuestStatus.swift`) no
+`verbatim:` literal has an English word outside a short list of units,
+symbols and names (paths, URLs and hexadecimal numbers are data) and no
+`String(describing:)` is shown, and, with one configuration's object
+directory, that every key the compiler extracted from the app's sources
+is in the catalog and no entry is stale (a .stringsdata of a removed
+source is left out; a key in code of the guest's own builds only, `#if
+canImport(VanVM)`, is extracted only from those, so their words are made
+outside it). `test.sh` runs it on the Simulator build; `app-localization`
+is its tooling test. The model tests carry the catalog (its `en.lproj`
+and `zh-Hans.lproj`) and say the states, the failures and the library's
+errors in both languages (`GuestStatusTests`).
 
 ### Guest screen
 
@@ -1777,11 +1833,12 @@ tabs), as on a phone whose whole screen is Android's:
   fingerprint check's reasons (the panel's key and Face ID
   automatically's), is a catalog key; accessibility labels are
   localized, accessibility identifiers are not, and the UI tests find
-  elements by identifier only. The guest's state details
-  (`GuestSession.detail`) stay English, as the macOS viewer shows them;
-  the runtime's errors on the guest's files are shown in the user's
-  words, their English text only as a detail line, and its other errors
-  stay English.
+  elements by identifier only (the state over the display while Android
+  boots: `guest.state.<GuestStatus.id>`). The guest's state
+  (`GuestSession.status`) and its failures are shown in the user's
+  words, the runtime's and the prepare's English only as a detail line
+  (Localization); the macOS viewer shows them from the same words (in
+  English, as it has no catalog).
 
 ### Launch arguments (Debug builds only)
 

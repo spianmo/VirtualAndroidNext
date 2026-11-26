@@ -89,17 +89,6 @@
         }
       }
     },
-    "%@ is not an installed image" : {
-      "comment" : "Error; a directory",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 不是已安装的镜像"
-          }
-        }
-      }
-    },
     "%@ is off for this app in iOS Settings: the fingerprint button touches nothing" : {
       "comment" : "Face ID or Touch ID",
       "localizations" : {
@@ -391,6 +380,35 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld fps"
+          }
+        }
+      }
+    },
+    "%lld frames presented" : {
+      "comment" : "The guest display's accessibility value",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld frame presented"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld frames presented"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已呈现 %lld 帧"
           }
         }
       }
@@ -729,6 +747,17 @@
         }
       }
     },
+    "A setting does not suit this image." : {
+      "comment" : "Images library error (prepare); its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "某项设置不适用于此镜像。"
+          }
+        }
+      }
+    },
     "ABI" : {
       "localizations" : {
         "zh-Hans" : {
@@ -993,6 +1022,17 @@
         }
       }
     },
+    "Android cannot start with this resolution. Choose another one in Resolution." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 无法以此分辨率启动。请在“分辨率”中选择其他分辨率。"
+          }
+        }
+      }
+    },
     "Android could not compile it in time: it starts slowly until Android compiles it later." : {
       "comment" : "APK install",
       "localizations" : {
@@ -1033,6 +1073,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 未安装此应用。"
+          }
+        }
+      }
+    },
+    "Android did not stop. Close the app and open it again before the next start." : {
+      "comment" : "Android failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未能停止。请先关闭 App 并重新打开，再进行下次启动。"
           }
         }
       }
@@ -1098,6 +1149,16 @@
         }
       }
     },
+    "Android has drawn no screen yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 尚未绘制画面。"
+          }
+        }
+      }
+    },
     "Android has not enough free space for this app." : {
       "comment" : "APK install",
       "localizations" : {
@@ -1109,12 +1170,33 @@
         }
       }
     },
+    "Android has not run yet: there are no logs." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 尚未运行，没有日志。"
+          }
+        }
+      }
+    },
     "Android images" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 镜像"
+          }
+        }
+      }
+    },
+    "Android is already running in this app." : {
+      "comment" : "Android's start failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 已在此 App 中运行。"
           }
         }
       }
@@ -1173,6 +1255,17 @@
         }
       }
     },
+    "Android ran into an error." : {
+      "comment" : "Android failed; the runtime's reason (English) follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 出错了。"
+          }
+        }
+      }
+    },
     "Android refused to install the app." : {
       "comment" : "APK install",
       "localizations" : {
@@ -1180,6 +1273,27 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 拒绝安装此应用。"
+          }
+        }
+      }
+    },
+    "Android shows no screen yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 尚未显示画面。"
+          }
+        }
+      }
+    },
+    "Android stopped (status %lld)" : {
+      "comment" : "Android's state; the kernel's exit status",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 已停止（状态 %lld）"
           }
         }
       }
@@ -1845,6 +1959,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "渠道"
+          }
+        }
+      }
+    },
+    "Checking the permissions…" : {
+      "comment" : "Android's state before the boot: the camera's, the microphone's, the location's",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查权限…"
           }
         }
       }
@@ -2929,13 +3054,13 @@
         }
       }
     },
-    "Install failed: %@" : {
-      "comment" : "Install error; the library's reason",
+    "Install failed." : {
+      "comment" : "Install error; the library's reason follows",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "安装失败：%@"
+            "value" : "安装失败。"
           }
         }
       }
@@ -3125,6 +3250,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在从 %@ 载入目录…"
+          }
+        }
+      }
+    },
+    "Loading the kernel…" : {
+      "comment" : "Android's state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载内核…"
           }
         }
       }
@@ -3368,6 +3504,39 @@
         }
       }
     },
+    "Not enough free storage on this device." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备的可用存储空间不足。"
+          }
+        }
+      }
+    },
+    "Not enough memory to start Android. Close other apps or choose less RAM in System, then start again." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存不足，无法启动 Android。请关闭其他 App，或在“系统”中选择较小的 RAM，然后重新启动。"
+          }
+        }
+      }
+    },
+    "Not enough memory." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存不足。"
+          }
+        }
+      }
+    },
     "Not in this run: from the next start" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3417,6 +3586,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未准备"
+          }
+        }
+      }
+    },
+    "Not started" : {
+      "comment" : "Android's state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未启动"
           }
         }
       }
@@ -3811,6 +3991,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备启动文件…"
+          }
+        }
+      }
+    },
+    "Preparing the virtual device…" : {
+      "comment" : "Android's state before the boot",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备虚拟设备…"
           }
         }
       }
@@ -4816,6 +5007,39 @@
         }
       }
     },
+    "The Android kernel could not be loaded." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载 Android 内核。"
+          }
+        }
+      }
+    },
+    "The Android kernel crashed." : {
+      "comment" : "Android failed; the kernel's panic message follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 内核崩溃了。"
+          }
+        }
+      }
+    },
+    "The Android kernel stopped with an error." : {
+      "comment" : "Android failed; the kernel's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 内核因错误而停止。"
+          }
+        }
+      }
+    },
     "The app has no code for this Android's processor (arm64)." : {
       "comment" : "APK install",
       "localizations" : {
@@ -4823,6 +5047,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此应用没有适用于此 Android 处理器（arm64）的代码。"
+          }
+        }
+      }
+    },
+    "The app is closing." : {
+      "comment" : "Android's start ended",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 正在关闭。"
           }
         }
       }
@@ -4904,12 +5139,55 @@
         }
       }
     },
+    "The app's files could not be read or written." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读写 App 的文件。"
+          }
+        }
+      }
+    },
+    "The app's profile for this image is missing or not valid." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App 中此镜像的配置缺失或无效。"
+          }
+        }
+      }
+    },
     "The app's profiles are missing." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "App 缺少配置。"
+          }
+        }
+      }
+    },
+    "The boot inputs were not prepared." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动文件未准备好。"
+          }
+        }
+      }
+    },
+    "The camera, microphone, sensors or network could not be given to Android." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法将摄像头、麦克风、传感器或网络提供给 Android。"
           }
         }
       }
@@ -5043,6 +5321,28 @@
         }
       }
     },
+    "The file is damaged. Download it again." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件已损坏，请重新下载。"
+          }
+        }
+      }
+    },
+    "The file is no longer there." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件已不存在。"
+          }
+        }
+      }
+    },
     "The file is not a valid Android app (APK)." : {
       "comment" : "APK install",
       "localizations" : {
@@ -5050,6 +5350,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此文件不是有效的 Android 应用（APK）。"
+          }
+        }
+      }
+    },
+    "The file is not an Android system image." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件不是 Android 系统镜像。"
           }
         }
       }
@@ -5158,6 +5469,17 @@
         }
       }
     },
+    "The images library reported an error." : {
+      "comment" : "Images library error; its own words (English) follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "镜像库报告了错误。"
+          }
+        }
+      }
+    },
     "The index has no text for %@." : {
       "comment" : "A licence id",
       "localizations" : {
@@ -5223,6 +5545,26 @@
         }
       }
     },
+    "The screenshot cannot be made." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法生成截图。"
+          }
+        }
+      }
+    },
+    "The screenshot cannot be saved." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存截图。"
+          }
+        }
+      }
+    },
     "The server answered HTTP %lld." : {
       "comment" : "Download error; the HTTP status code",
       "localizations" : {
@@ -5269,6 +5611,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "超时倍数需要 API %lld 或更高版本：请在“设置”（调试选项）中关闭“超时倍数”后再准备此镜像。"
+          }
+        }
+      }
+    },
+    "The virtual device could not be prepared." : {
+      "comment" : "Android's start failed; the prepare's message follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备虚拟设备。"
+          }
+        }
+      }
+    },
+    "The virtual device's boot files are missing or damaged. Start again to prepare them anew." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟设备的启动文件缺失或已损坏。请再次启动以重新准备。"
           }
         }
       }
@@ -5341,12 +5705,45 @@
         }
       }
     },
+    "This build cannot run Android: it has no Android runtime for this device (app/scripts/build-core.sh --runtime)." : {
+      "comment" : "A developer's build without the guest's frameworks",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本无法运行 Android：它不含适用于此设备的 Android 运行时（app/scripts/build-core.sh --runtime）。"
+          }
+        }
+      }
+    },
     "This build embeds no guest, so it ships no notices of other software." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "此版本未内置客户机，因此不附带其他软件的声明。"
+          }
+        }
+      }
+    },
+    "This build has no network for Android. Turn off Wi-Fi network in Device features." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本没有可供 Android 使用的网络。请在“设备功能”中关闭“Wi-Fi 网络”。"
+          }
+        }
+      }
+    },
+    "This device cannot run so many vCPUs." : {
+      "comment" : "Android's start failed; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备无法运行这么多 vCPU。"
           }
         }
       }
@@ -5395,12 +5792,34 @@
         }
       }
     },
+    "This image is installed already." : {
+      "comment" : "Images library error; its own words follow",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此镜像已安装。"
+          }
+        }
+      }
+    },
     "This image is not supported yet." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂不支持此镜像。"
+          }
+        }
+      }
+    },
+    "This image is not supported." : {
+      "comment" : "Images library error; its reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持此镜像。"
           }
         }
       }
@@ -5674,13 +6093,13 @@
         }
       }
     },
-    "Verification failed: %@ The download was deleted." : {
-      "comment" : "Verification error; the library's reason",
+    "Verification failed; the download was deleted." : {
+      "comment" : "Verification error; the library's reason follows",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "校验失败：%@ 下载内容已删除。"
+            "value" : "校验失败，下载内容已删除。"
           }
         }
       }

@@ -17,13 +17,12 @@ infoplist InfoPlist.xcstrings has exactly the localizable keys of
           (a value naming a build setting, $(...), is not compared): the
           catalog's English is what iOS shows, so a usage string changed in
           one place alone fails.
-swift     no Swift file of the app outside the guest screen's (localized
-          by its own contract: README.md, Guest screen), the guest
-          session's (the session log and the runtime's texts, shared with
-          the macOS viewer) and the host bridges' (their session-log lines,
-          shared with the viewer) has a natural-language string literal
-          where SwiftUI or Foundation would not localize it: a literal
-          counts when it is the unlabeled
+swift     no Swift file of the app outside the host bridges', the guest's
+          models (Guest/) and the guest session's helpers (GuestVM/ but
+          GuestSession.swift and GuestStatus.swift: their literals are
+          mostly the session log's, shared with the macOS viewer) has a
+          natural-language string literal where SwiftUI or Foundation would
+          not localize it: a literal counts when it is the unlabeled
           argument (or one of a few title labels) of a localizing call
           (Text, Button, Label, String(localized:), LocalizedStringResource,
           the app's components and the memberwise initialisers of its
@@ -33,8 +32,13 @@ swift     no Swift file of the app outside the guest screen's (localized
           ternary or passed as `verbatim:` does not. Never shown, so left
           alone: a log call's, the words a text is matched against
           (hasPrefix, contains, the app's `has` and `starts`, a comparison,
-          a case pattern) and an error's `english:` words. A line marked
-          `// i18n-verbatim` keeps its literals (data, technical names, the session log's
+          a case pattern) and an error's `english:` words. In the files
+          the user sees (UI/, App/, GuestVM/GuestSession.swift,
+          GuestVM/GuestStatus.swift) a `verbatim:` literal fails as soon as
+          it has an English word outside VERBATIM_WORDS (units, symbols and
+          names; paths and URLs left out), interpolations or not, and so
+          does `String(describing:)`. A line marked `// i18n-verbatim`
+          keeps its literals (data, technical names, the session log's
           lines). Best effort: it parses no types.
 keys      with --stringsdata (a build's object directory): every key of the
           Localizable table the compiler extracted from the app's Swift
@@ -74,14 +78,25 @@ PLIST_LOCALIZED = re.compile(r"^(NS\w+UsageDescription|CFBundleDisplayName|CFBun
 SPEC = re.compile(r"%(?:(\d+)\$)?([-+ #0]*\d*(?:\.\d+)?)(hh|h|ll|l|q|z|t|j)?([@dDuUxXoOfeEgGcCsSpaA%])")
 
 # Files the literal check leaves out (the keys they localize are checked):
-# the guest screen (its own contract), the guest session and the host
-# bridges (the session log's lines and the runtime's texts, shared with the
-# macOS viewer)
+# the host bridges, the guest's models and the guest session's helpers
+# (the session log's lines, the runtime's words they match; shared with the
+# macOS viewer) and the embedded runtime's check (its output for a script)
 LITERALS_EXCLUDED = (
-    "UI/GuestScreen.swift", "UI/GuestControlPanel.swift", "UI/GuestSettingsSheet.swift",
-    "UI/GuestDisplayUIView.swift", "UI/GuestTextInput.swift", "Guest/", "GuestVM/", "Bridges/",
+    "Guest/", "GuestVM/GuestAdbNetwork.swift", "GuestVM/GuestStorage.swift", "Bridges/",
     "App/EmbeddedRuntimeCheck.swift",
 )
+# Files whose texts the user sees: their verbatim literals have no English
+# words outside VERBATIM_WORDS
+VISIBLE = ("UI/", "App/", "GuestVM/GuestSession.swift", "GuestVM/GuestStatus.swift")
+# Words a verbatim text may show as they are: units, symbols, protocol and
+# product names
+VERBATIM_WORDS = {
+    "ABI", "API", "adb", "Android", "CPU", "dpi", "fps", "GB", "GiB", "GPU", "Hz", "iOS", "iPad", "iPhone",
+    "KB", "KiB", "MB", "MiB", "ms", "OK", "RAM", "SDK", "SELinux", "SHA", "TB", "TiB", "URL", "USB", "vCPU",
+    "vCPUs", "VirtualAndroidNext",
+}
+# paths, URLs and hexadecimal numbers in a verbatim text: data
+VERBATIM_DATA = re.compile(r"[a-z]+://\S*|(?:\S*/)+\S*|\b0x[0-9a-fA-F]*")
 LOCALIZED_BODY = re.compile(
     r"(?:\bfunc\s+\w+\s*(?:<[^>]*>)?\s*\([^{]*\)\s*->\s*|\bvar\s+\w+\s*:\s*)"
     r"(?:LocalizedStringKey|LocalizedStringResource|String\.LocalizationValue)\s*\{")
@@ -417,6 +432,16 @@ def localized_bodies(masked: str) -> list[tuple[int, int]]:
     return out
 
 
+def visible(rel: str) -> bool:
+    return any(rel == e or (e.endswith("/") and rel.startswith(e)) for e in VISIBLE)
+
+
+def english_words(content: str) -> list[str]:
+    """The words of a verbatim text outside VERBATIM_WORDS (its paths, URLs
+    and hexadecimal numbers left out)"""
+    return [w for w in WORDS.findall(VERBATIM_DATA.sub(" ", content)) if w not in VERBATIM_WORDS]
+
+
 def check_swift(root: Path, files: list[Path]) -> list[str]:
     problems = []
     texts = {f: f.read_text(encoding="utf-8") for f in files}
@@ -425,6 +450,7 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
         rel = f.relative_to(root).as_posix()
         if excluded(rel):
             continue
+        shown = visible(rel)
         text = texts[f]
         lines = text.split("\n")
         found, masked = scan(text)
@@ -437,6 +463,12 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
                 continue
             line_start = masked.rfind("\n", 0, start) + 1
             if COMPARED.search(masked[line_start:start]) or re.match(r"\s*[=!]=", masked[end:end + 8]):
+                continue
+            if shown and label == "verbatim":
+                words = english_words(content)
+                if words:
+                    problems.append(f"{rel}:{line}: {content.strip()[:70]!r} shows English words verbatim "
+                                    f"({', '.join(words[:4])})")
                 continue
             if not natural(content):
                 continue
@@ -455,6 +487,11 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
                 why = ("joined with +" if joined else "in a ternary" if ternary
                        else f"in {callee or 'no call'}({label + ':' if label else ''}…)")
                 problems.append(f"{rel}:{line}: {content.strip()[:70]!r} is not localized ({why})")
+        if shown:
+            for m in re.finditer(r"\bString\(\s*describing:", masked):
+                line = masked.count("\n", 0, m.start()) + 1
+                if MARK not in lines[line - 1]:
+                    problems.append(f"{rel}:{line}: String(describing:) shows a value's English description")
     return problems
 
 

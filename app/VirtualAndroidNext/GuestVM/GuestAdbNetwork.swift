@@ -306,6 +306,9 @@ final class GuestAdbNetwork: ObservableObject {
     static let arrivalTime: TimeInterval = 5
 
     @Published private(set) var status: AdbNetworkStatus = .off
+    /// The runtime's words (English) of the listener's failure in
+    /// `status`, the detail line under the app's (nil without a failure)
+    @Published private(set) var failureReason: String?
     /// The question shown (the approval prompt); nil when none
     @Published private(set) var request: AdbKeyRequest? {
         didSet {
@@ -472,6 +475,7 @@ final class GuestAdbNetwork: ObservableObject {
             stopListening()
             // a failure belongs to its attempt: the next start tries again
             error = nil
+            failureReason = nil
         } else if listening?.address != wifi {
             stopListening()
             startListening()
@@ -521,11 +525,13 @@ final class GuestAdbNetwork: ObservableObject {
         if let e = listener.start(address: address, trustedKeys: settings.trustedKeys, thisHost: allowThisHost,
                                   events: box) {
             error = e.failure
+            failureReason = e.reason
             onLog?("adb network: \(e.reason)")
             listening = nil
             return
         }
         error = nil
+        failureReason = nil
         listenerChanged()
     }
 
@@ -545,6 +551,7 @@ final class GuestAdbNetwork: ObservableObject {
         onLog?("adb network: the trusted keys: \(e.reason); stopped")
         stopListening()
         error = e.failure
+        failureReason = e.reason
     }
 
     private func refuse(_ address: String, unanswered: Bool) {

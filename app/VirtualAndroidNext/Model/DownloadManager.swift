@@ -412,11 +412,13 @@ final class DownloadManager: ObservableObject {
                 }
                 result = .success(dir)
             } catch {
-                let message = verified
-                    ? String(localized: "Install failed: \(error.localizedDescription)",
-                             comment: "Install error; the library's reason")
-                    : String(localized: "Verification failed: \(error.localizedDescription) The download was deleted.",
-                             comment: "Verification error; the library's reason")
+                // the app's line, then the library's error (ImagesError:
+                // its kind's words, its own on a line under them)
+                let what = verified
+                    ? String(localized: "Install failed.", comment: "Install error; the library's reason follows")
+                    : String(localized: "Verification failed; the download was deleted.",
+                             comment: "Verification error; the library's reason follows")
+                let message = what + "\n" + error.localizedDescription
                 result = .failure(InstallFailure(message: message, verified: verified))
             }
             Task { @MainActor [weak self] in self?.installFinished(id, flag, result) }

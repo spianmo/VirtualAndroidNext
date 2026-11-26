@@ -70,7 +70,7 @@ final class GuestDisplayUIView: UIView, GuestFrameSink {
 
     /// The frames presented, read when asked (nothing per frame)
     override var accessibilityValue: String? {
-        get { "\(presented) frames presented" }
+        get { String(localized: "\(presented) frames presented", comment: "The guest display's accessibility value") }
         set {}
     }
 

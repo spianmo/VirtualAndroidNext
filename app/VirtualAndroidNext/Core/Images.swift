@@ -13,7 +13,8 @@ struct ImagesError: Error, LocalizedError, Equatable {
     var code: Int32
     var message: String
 
-    var errorDescription: String? { message }
+    /// In the user's language, the library's words under it (ImagesErrorKind.swift)
+    var errorDescription: String? { text() }
     var isCancelled: Bool { code == Int32(VAN_IMG_ERR_CANCELLED) }
 
     init(code: Int32, message: String) {
@@ -565,9 +566,9 @@ enum ImageStore {
                 return
             }
         }
+        // in the library's words (ImagesError.kind: .missing)
         throw ImagesError(code: Int32(VAN_IMG_ERR_ARGUMENT),
-                          message: String(localized: "\(dir.path) is not an installed image",
-                                          comment: "Error; a directory"))
+                          message: "\(dir.path) is not an installed image")  // i18n-verbatim: the library's words
     }
 
     /// Removes the staging directories of installs that did not finish; call

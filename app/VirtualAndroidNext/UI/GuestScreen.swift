@@ -175,7 +175,8 @@ struct GuestScreen: View {
     /// sensor (GuestFingerprint)
     private var accessories: [GuestPanelItem] {
         [GuestPanelItem(id: "guest.keyboard", symbol: keyboard ? "keyboard.chevron.compact.down" : "keyboard",
-                        label: keyboard ? "Hide the iOS keyboard" : "Show the iOS keyboard",
+                        label: keyboard ? LocalizedStringKey("Hide the iOS keyboard")
+                            : LocalizedStringKey("Show the iOS keyboard"),
                         enabled: session.phase == .running) { keyboard.toggle() },
          GuestPanelItem(id: "guest.fingerprint", symbol: GuestFingerprint.symbol,
                         label: "Touch the fingerprint sensor",
@@ -208,8 +209,20 @@ struct GuestScreen: View {
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle.fill").font(.largeTitle).foregroundStyle(.orange)
                 Text(Self.phaseTitle(session.phase)).font(.headline)
-                Text(verbatim: session.detail).multilineTextAlignment(.center).font(.callout)
+                // what went wrong in the app's words, the runtime's or the
+                // prepare's own under it (GuestFailure)
+                if let failure = session.status.failure {
+                    VStack(spacing: 6) {
+                        Text(verbatim: failure.title()).font(.callout)
+                        if let detail = failure.detail {
+                            Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("guest.error")
+                }
                 Button("Export log bundle") { exportLogs() }
                     .buttonStyle(.borderedProminent)
                     // white on the accent's fill shade (the root's tint is its
@@ -228,7 +241,8 @@ struct GuestScreen: View {
             if session.frames == 0 {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)
-                    Text(verbatim: session.detail).font(.callout)
+                    Text(verbatim: session.status.text()).font(.callout)
+                        .accessibilityIdentifier("guest.state.\(session.status.id)")
                     Text("Android boots in this app; the first boot of a device takes longest.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -345,8 +359,8 @@ extension AppModel {
     /// screen's prepare: its data is kept) and boots it in this process
     func startGuest(_ image: InstalledImage, session: GuestSession, resetData: Bool = false) {
         guard let runtime = GuestConfiguration.bundledRuntime() else {
-            alert = "This build has no guest: its core has no guest's frameworks for this SDK "
-                + "(app/scripts/build-core.sh --runtime)."
+            alert = String(localized: "This build cannot run Android: it has no Android runtime for this device (app/scripts/build-core.sh --runtime).",
+                           comment: "A developer's build without the guest's frameworks")
             return
         }
         selectVMImage(image)
@@ -359,7 +373,7 @@ extension AppModel {
         config.keyboard = keyboard(for: image.dir.lastPathComponent)
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
         session.start(config) { [weak self] in
-            guard let self else { throw GuestError("The application is closing") }
+            guard let self else { throw GuestFailure(.closing) }
             try await self.prepareForGuest(image, resetData: resetData)
         }
     }
@@ -369,7 +383,7 @@ extension AppModel {
     func restartGuest(_ session: GuestSession) {
         guard let name = session.configuration?.image,
               let image = installed.first(where: { $0.dir.lastPathComponent == name }) else {
-            session.fail(String(localized: "The image of the last start is no longer installed."))
+            session.fail(GuestFailure(.imageRemoved))
             return
         }
         startGuest(image, session: session)
@@ -378,7 +392,11 @@ extension AppModel {
     private func prepareForGuest(_ image: InstalledImage, resetData: Bool) async throws {
         await prepareBootPlan(for: image, resetData: resetData)
         guard bootPlanImage == image.id, case .ready = bootPlan else {
-            throw GuestError(bootPlan.failureMessage ?? "The boot inputs were not prepared")
+            // the prepare's message as the Device tab shows it, its English
+            // words in the session log
+            throw GuestPrepareError(
+                shown: bootPlan.failureMessage ?? String(localized: "The boot inputs were not prepared."),
+                english: bootPlanReason ?? "the boot inputs were not prepared")  // i18n-verbatim: the session log
         }
     }
 }
