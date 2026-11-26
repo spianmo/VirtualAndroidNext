@@ -590,6 +590,31 @@ TEST(prepare, api30_cmdline_props)
     CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, r.boot.serial);
 }
 
+TEST(prepare, host_codecs_option)
+{
+    // 37.0: the c2.goldfish H.264 and HEVC decoders on the host's, never
+    // VP8/VP9; a later prepare without the option drops them; a profile
+    // without options.host_codecs gets nothing
+    fs::path dir = vt::scratch("prepare-host-codecs");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api37, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    s.host_codecs = true;
+    auto bc = as_map(prepare(inst.dir, dir / "vm", profiles(), s).boot.androidboot);
+    CHECK_EQ(bc.at("androidboot.qemu.hwcodec.avcdec"), std::string("2"));
+    CHECK_EQ(bc.at("androidboot.qemu.hwcodec.hevcdec"), std::string("2"));
+    CHECK(!bc.count("androidboot.qemu.hwcodec.vpxdec"));
+    s.host_codecs = false;
+    bc = as_map(prepare(inst.dir, dir / "vm", profiles(), s).boot.androidboot);
+    CHECK(!bc.count("androidboot.qemu.hwcodec.avcdec"));
+    CHECK(!bc.count("androidboot.qemu.hwcodec.hevcdec"));
+    InstallResult old = do_install(make_zip(dir, vt::Layout::Api33, "b.zip"), dir / "store33");
+    s.host_codecs = true;
+    bc = as_map(prepare(old.dir, dir / "vm33", profiles(), s).boot.androidboot);
+    for (const auto &[k, v] : bc)
+        CHECK(k.rfind("androidboot.qemu.hwcodec.", 0) != 0);
+}
+
 TEST(prepare, api37_b1_options)
 {
     // The B1 launch: no boot animation, permissive SELinux, the debug ramdisk

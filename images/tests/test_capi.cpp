@@ -235,6 +235,20 @@ TEST(capi, install_prepare_mkext4)
     CHECK_EQ(bi.selinux, std::string("permissive"));
     CHECK(!bi.boot_animation);
     CHECK_EQ(bi.hw_timeout_multiplier, 20u);
+    auto boot_prop = [&](const char *key) {
+        for (const auto &[k, v] : bi.androidboot)
+            if (k == key)
+                return v;
+        return std::string("<absent>");
+    };
+    CHECK_EQ(boot_prop("androidboot.qemu.hwcodec.avcdec"), std::string("<absent>"));
+    pa.host_codecs = true;  // the profile's options.host_codecs
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_OK);
+    bi = van::images::BootInputs::load(boot);
+    CHECK_EQ(boot_prop("androidboot.qemu.hwcodec.avcdec"), std::string("2"));
+    CHECK_EQ(boot_prop("androidboot.qemu.hwcodec.hevcdec"), std::string("2"));
+    CHECK_EQ(boot_prop("androidboot.qemu.hwcodec.vpxdec"), std::string("<absent>"));
+    pa.host_codecs = false;
     CHECK_EQ(bi.debug_props.size(), std::size_t(2));
     pa.debug_prop_keys = nullptr;
     CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_ERR_ARGUMENT);

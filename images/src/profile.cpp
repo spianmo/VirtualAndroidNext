@@ -217,6 +217,14 @@ const std::vector<std::string_view> &known_options()
     return o;
 }
 
+const std::vector<std::string_view> &optional_options()
+{
+    static const std::vector<std::string_view> o = {
+        "host_codecs",         // PrepareSettings::host_codecs (images whose goldfish decoders were checked)
+    };
+    return o;
+}
+
 std::vector<ConsolePortSpec> parse_console_ports(std::string_view tokens)
 {
     std::vector<ConsolePortSpec> out;
@@ -590,6 +598,7 @@ std::vector<std::string> Profile::validate() const
 
     // [options]: effects of the launch options.
     std::set<std::string_view> options(known_options().begin(), known_options().end());
+    options.insert(optional_options().begin(), optional_options().end());
     for (const auto &[k, v] : section("options")) {
         if (!options.count(k))
             bad.push_back("unknown key options." + k);

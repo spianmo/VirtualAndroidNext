@@ -40,6 +40,10 @@ struct PrepareSettings {
     std::string timezone;               // optional (qemud boot property)
     std::string selinux;                // "enforcing" or "permissive"; empty: profile default
     bool no_boot_animation = false;     // the profile's options.no_boot_animation
+    // The host decodes video for the guest: the profile's options.host_codecs
+    // (nothing for a profile without it). Only where the host serves it
+    // (runtime/README.md, Host video decoding).
+    bool host_codecs = false;
     // Debug ramdisk fragment (boot.debug_ramdisk = force_debuggable):
     // /force_debuggable and /adb_debug.prop in the initrd overlay, and
     // androidboot.verifiedbootstate=orange. 0: no ro.hw_timeout_multiplier.

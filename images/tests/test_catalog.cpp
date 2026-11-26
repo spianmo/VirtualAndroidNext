@@ -463,6 +463,12 @@ TEST(profiles, format)
     CHECK(problems("[options]\nno_boot_animation = x=1\n").find("options.no_boot_animation") !=
           std::string::npos);
     CHECK(problems("[options]\nspeed = props:x=1\n").find("unknown key options.speed") != std::string::npos);
+    // host_codecs: optional, its effects checked as the others'
+    CHECK(problems("[options]\nhost_codecs = props:qemu.hwcodec.avcdec=2\n").find("options.host_codecs") ==
+          std::string::npos);
+    CHECK(problems("[options]\nhost_codecs = qemu.hwcodec.avcdec=2\n").find("options.host_codecs") !=
+          std::string::npos);
+    CHECK(problems("").find("options.host_codecs") == std::string::npos);
     CHECK(problems("[defaults]\nskin = 0x10\n").find("defaults.skin") != std::string::npos);
 
     auto ports = parse_console_ports("hvc hvc hvc:uwb port:bluetooth");

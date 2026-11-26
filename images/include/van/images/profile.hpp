@@ -108,7 +108,10 @@ struct OptionEffect {
 };
 // Throws Error on a malformed token.
 std::vector<OptionEffect> parse_option_effects(std::string_view tokens);
-// Known keys of the [options] section.
+// Known keys of the [options] section, which every profile has.
 const std::vector<std::string_view> &known_options();
+// Keys of the [options] section a profile may leave out (then the option
+// changes nothing for its images).
+const std::vector<std::string_view> &optional_options();
 
 } // namespace van::images

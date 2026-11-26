@@ -72,11 +72,13 @@ commands:
                               [--serial S] [--skin WxH] [--density DPI]
                               [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
                               [--selinux enforcing|permissive] [--no-boot-anim]
-                              [--hw-timeout-multiplier N] [--debug-prop key=value]...
-                              [--prop key=value]... [--reset-data]
+                              [--host-codecs] [--hw-timeout-multiplier N]
+                              [--debug-prop key=value]... [--prop key=value]... [--reset-data]
                               boot inputs of an instance; --hw-timeout-multiplier
                               and --debug-prop add the debug ramdisk (adb_debug.prop,
-                              androidboot.verifiedbootstate=orange)
+                              androidboot.verifiedbootstate=orange); --host-codecs:
+                              the profile's host video decoding (a runtime that
+                              serves it)
   snapshot create <instance> [--name N] [--creator TEXT]
   snapshot list <instance> [--json]
   snapshot restore <instance> <id>
@@ -798,6 +800,7 @@ int cmd_prepare(const Args &a)
     s.timezone = a.get("--timezone");
     s.selinux = a.get("--selinux");
     s.no_boot_animation = a.flag("--no-boot-anim");
+    s.host_codecs = a.flag("--host-codecs");
     if (a.flag("--hw-timeout-multiplier"))
         s.hw_timeout_multiplier =
             std::uint32_t(parse_number("--hw-timeout-multiplier", a.get("--hw-timeout-multiplier")));
