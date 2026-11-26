@@ -231,6 +231,7 @@ def main() -> int:
         r = run(v + ["snapshot", "create", str(out)] + common, expect=4, env=env)
         check("in use" in r.stderr, f"snapshot create in use: {r.stderr!r}")
         run(v + ["snapshot", "restore", str(out), sid] + common, expect=4, env=env)
+        run(v + ["prepare", str(inst2), "--out", str(out)] + common, expect=4, env=env)
     r = run(v + ["snapshot", "restore", str(out), sid, "--quiet"] + common, env=env)
     check(r.stdout.strip() == f"restored {sid}", f"snapshot restore: {r.stdout!r}")
     run(v + ["snapshot", "restore", str(out), "20990101-000000-000-0000"] + common, expect=1, env=env)

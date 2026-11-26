@@ -296,9 +296,9 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
  * its guest is stopped, as clones (APFS) in <instance>/snapshots/<id>/.
  * Create and restore refuse while the instance is in use
  * (VAN_IMG_ERR_IN_USE: the lock <instance>/instance.lock is held, by the
- * runtime while a guest runs); restore refuses a snapshot of another image
- * or revision (VAN_IMG_ERR_OTHER_IMAGE). Rename and delete work while the
- * guest runs. */
+ * runtime while a guest runs; van_img_prepare refuses then too); restore
+ * refuses a snapshot of another image or revision (VAN_IMG_ERR_OTHER_IMAGE).
+ * Rename and delete work while the guest runs. */
 
 typedef struct van_img_snapshots van_img_snapshots;
 

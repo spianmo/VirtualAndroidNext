@@ -188,6 +188,16 @@ void kernel_log(void*, const char* text, uint64_t len)
 
 void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
 {
+    // the instance's lock, before the last state is reported (an embedder
+    // prepares the instance again once it reads STOPPED), once no vCPU of
+    // the runs is left: a run whose vCPU still runs may still write the
+    // disks, so the process keeps it then, as it keeps the kernel's log
+    const auto release_instance = [&instance_lock] {
+        if (instance_lock >= 0 && !van_kernel_host_running()) {
+            ::close(instance_lock);
+            instance_lock = -1;
+        }
+    };
     const std::string cmdline = plan.cmdline();
     for (uint32_t run = 1;; run++) {
         {
@@ -227,6 +237,7 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
             set_state(vm, VAN_VM_REBOOTING, run);
             continue;
         }
+        release_instance();
         if (rc < 0) {
             // a run that could not stop keeps its device runtime: its host
             // peripherals are called off here (a stopped run's were), within
@@ -238,10 +249,7 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
         }
         break;
     }
-    // the instance's lock, once no vCPU of the runs is left (a run whose
-    // vCPU still runs may still write the disks: then it is held for the
-    // process, as the kernel's log stays open)
-    if (!van_kernel_host_running()) ::close(instance_lock);
+    release_instance();
     {
         std::lock_guard lock(vm->mu);
         if (vm->stop_requested.load() && vm->state != VAN_VM_STOPPED && vm->state != VAN_VM_FAILED)

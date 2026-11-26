@@ -212,12 +212,13 @@ A start holds its instance's lock, `flock(2)` of `<instance>/instance.lock`
 the instance's disks: `van_vm_start()` takes it after planning the start
 and fails while another holder has it (`the instance <dir> is in use (its
 snapshot is being taken or restored, or another guest runs it)`), and the
-boot thread lets go of it when it ends, once no vCPU of the runs is left (a
-run whose vCPU never stopped keeps it for the process, as it keeps
-`kernel.log` open); `van-run` holds it while it runs (the kernel process
-does not inherit it). So the images library's snapshots refuse to take or
-restore an instance's storage while its guest runs (`src/instance.h`,
-`lock_instance()`; `runtime-config`).
+boot thread lets go of it after the last run, before it reports `STOPPED`
+or `FAILED` (an embedder may prepare the instance as soon as it reads
+them), once no vCPU of the runs is left (a run whose vCPU never stopped
+keeps it for the process, as it keeps `kernel.log` open); `van-run` holds it while it runs (the kernel process
+does not inherit it). So the images library's prepare and snapshots refuse
+to write, take or restore an instance's storage while its guest runs
+(`src/instance.h`, `lock_instance()`; `runtime-config`).
 
 ## Interrupts (`van,uml-intc`)
 

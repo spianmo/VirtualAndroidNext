@@ -1014,9 +1014,10 @@ def snapshots_check(args, data: str) -> int:
         if probe.replies.get(timeout=60) != "ready":
             raise Failure("the probe did not start")
         boot("first boot")
-        guest.sh(f"echo {token} > {marker} && sync")
-        if marker_text() != token:
-            raise Failure(f"the marker reads {marker_text()!r}, not {token!r}")
+        # the shared storage is mounted a while after the boot completed
+        guest.wait("the marker written to the shared storage",
+                   lambda: guest.sh(f"echo {token} > {marker} && sync && cat {marker} 2>/dev/null; true").strip()
+                   == token, 180, 3)
         # the guest runs: the runtime holds the instance's lock
         r = vanimg("snapshot", "create", vm, expect=4)
         if "in use" not in r.stderr:
@@ -1039,8 +1040,7 @@ def snapshots_check(args, data: str) -> int:
 
         prepare(False)
         boot("after the snapshot")
-        if marker_text() != token:
-            raise Failure("the marker is not there after the snapshot")
+        guest.wait("the marker after the snapshot", lambda: marker_text() == token, 180, 3)
         guest.sh(f"rm {marker} && sync")
         if marker_text():
             raise Failure("the marker is still there after its removal")
@@ -1054,8 +1054,7 @@ def snapshots_check(args, data: str) -> int:
         log(r.stdout.strip())
         prepare(False)
         boot("after the restore")
-        if marker_text() != token:
-            raise Failure(f"the marker after the restore reads {marker_text()!r}, not {token!r}")
+        guest.wait("the marker back after the restore", lambda: marker_text() == token, 180, 3)
         log("after the restore: the marker is back with its token")
         stop("after the restore")
         vanimg("snapshot", "delete", vm, sid)

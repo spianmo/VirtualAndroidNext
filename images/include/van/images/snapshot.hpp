@@ -58,8 +58,8 @@ const std::vector<std::string> &snapshot_file_names();
 // The instance's lock: flock(2) of <instance>/instance.lock, exclusive,
 // never waiting (one open file each: two locks in one process exclude each
 // other too). Whoever uses the instance's disks or changes its files holds
-// it: the runtime while a start's runs last, the snapshot operations that
-// change files.
+// it: the runtime while a start's runs last, prepare(), and the snapshot
+// operations that change files (create, restore).
 class InstanceLock {
 public:
     // The lock, or nullopt when another holder has it; throws Error when the
@@ -149,8 +149,9 @@ void delete_snapshot(const std::filesystem::path &instance, std::string_view id)
 
 SnapshotUsage snapshot_usage(const std::filesystem::path &instance, std::string_view id);
 
-// Completes a restore a crash interrupted (prepare calls it first); does
-// nothing without one. Throws InUse when one is there and the lock is held.
+// Completes a restore a crash interrupted (prepare() does so too, under its
+// lock); does nothing without one. Throws InUse when one is there and the
+// lock is held.
 void finish_interrupted_restore(const std::filesystem::path &instance);
 
 } // namespace van::images

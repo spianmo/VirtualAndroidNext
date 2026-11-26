@@ -436,6 +436,13 @@ TEST(snapshot, refusals)
             CHECK(false);
         } catch (const InUse &) {
         }
+        // prepare holds the lock too
+        try {
+            prepare(in.image, in.vm, profiles(), {});
+            CHECK(false);
+        } catch (const InUse &e) {
+            CHECK(std::string(e.what()).find("cannot prepare") != std::string::npos);
+        }
         // rename and delete need no lock
         rename_snapshot(in.vm, snap.id, "while running");
         Snapshot other;

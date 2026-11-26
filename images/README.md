@@ -275,8 +275,10 @@ directory keeps its `androidboot.serialno`, and `settings.serial` overrides it
 for one run. The runtime adds its own console and memory arguments to the
 command line, which must stay below 4096 bytes. `reset_data` leaves the
 instance's snapshots; `snapshots/` and `instance.lock` belong to Snapshots
-(below), and prepare first completes a snapshot restore that a crash
-interrupted (refusing while a restore holds the instance's lock).
+(below). Prepare holds the instance's lock while it works and refuses
+(`InUse`, `VAN_IMG_ERR_IN_USE`, vanimg exit 4) while another holder has it
+(a running guest, a snapshot taken or restored); it first completes a
+snapshot restore that a crash interrupted.
 
 Launch options (`PrepareSettings`, `van_img_prepare_args`, `vanimg prepare`),
 applied in this order; they are not stored, so each prepare delivers only the
@@ -420,7 +422,7 @@ allocated when taken, the disks being sparse).
 - The lock: `flock(2)` of `<instance>/instance.lock`, exclusive and never
   waiting; two holders in one process exclude each other too. The runtime
   holds it while a start's runs last (runtime/README.md, The instance's
-  lock); create and restore hold it while they work and refuse
+  lock); prepare, create and restore hold it while they work and refuse
   (`InUse`, `VAN_IMG_ERR_IN_USE`, vanimg exit 4) while it is held. Rename,
   delete, list and usage take no lock: they work while the guest runs.
 - Create needs boot.json (the image's identity) and `userdata.img`. Each

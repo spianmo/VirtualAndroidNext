@@ -448,10 +448,12 @@ void finish_staging(const fs::path &staging)
     remove_tree(staging);
 }
 
+} // namespace
+
 // Under the lock: what interrupted operations left in snapshots/ (an
 // unfinished create or delete, a restore before its swap: removed; a
 // restore in its swap: completed)
-void recover_locked(const fs::path &instance)
+void snapshot_detail::recover_locked(const fs::path &instance)
 {
     fs::path dir = snapshots_dir(instance);
     std::error_code ec;
@@ -477,6 +479,8 @@ void recover_locked(const fs::path &instance)
         }
     }
 }
+
+namespace {
 
 InstanceLock lock_or_refuse(const fs::path &instance, const char *what)
 {

@@ -54,6 +54,11 @@ void rename_file(const std::filesystem::path &from, const std::filesystem::path 
 void swap_in(const std::filesystem::path &instance, const std::filesystem::path &staging,
              const RestoreJournal &journal, const Renamer &rename);
 
+// With the instance's lock held: removes what interrupted snapshot
+// operations left and completes an interrupted restore's swap
+// (prepare() calls it under its own lock)
+void recover_locked(const std::filesystem::path &instance);
+
 // Copies `from` into the new file `to` (made, exclusive): the data regions
 // the file system reports (SEEK_DATA), all-zero 4 KiB blocks left as holes,
 // the length and permissions kept; progress in bytes of the offset
