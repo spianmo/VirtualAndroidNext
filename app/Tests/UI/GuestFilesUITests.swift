@@ -114,8 +114,7 @@ final class GuestFilesUITests: XCTestCase {
         app.launch()
         _ = GuestStart.start(app)
         XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
-        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d /sdcard/Download", timeout: 600,
-                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains("/sdcard/Download") }
+        let booted = storageMounted()
         XCTAssertTrue(booted.ok, "the boot completed and the storage is mounted: \(booted.last)")
 
         // the image's own app as the APK (in the Simulator), the test's
@@ -123,8 +122,9 @@ final class GuestFilesUITests: XCTestCase {
         let bytes = try GuestAdb.shellData(port: port, "cat \(Self.systemApk)", timeout: 120)
         XCTAssertEqual(String(bytes.count), try sh("stat -c %s \(Self.systemApk)"), "the APK read whole")
         if let dir { try Data(bytes).write(to: dir.appendingPathComponent(Self.apk)) }
-        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder); "
+        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; "
                    + "pm uninstall-system-updates \(Self.package) >/dev/null 2>&1; true")
+        XCTAssertEqual(try sh("mkdir \(folder) && echo made"), "made", "the test's folder made")
         XCTAssertEqual(try sh("pm path \(Self.package)"), "package:\(Self.systemApk)")
         XCTAssertEqual(try sh("ls -a \(folder) | grep -vc '^\\.\\.\\?$'; true"), "0", "the test's folder, empty")
 
@@ -342,12 +342,12 @@ final class GuestFilesUITests: XCTestCase {
         app.launch()
         _ = GuestStart.start(app)
         XCTAssertTrue(GuestStart.running(app, timeout: 900), "the guest runs")
-        let booted = GuestAdb.poll(port: port, "getprop sys.boot_completed; ls -d /sdcard/Download", timeout: 600,
-                                   interval: 3) { $0.hasPrefix("1\n") && $0.contains("/sdcard/Download") }
+        let booted = storageMounted()
         XCTAssertTrue(booted.ok, "the boot completed and the storage is mounted: \(booted.last)")
         // the test's folder in Download with a file (earlier runs' removed)
-        _ = try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder) && "
-                   + "echo 'VirtualAndroidNext files test' > \(folder)/\(Self.text)")
+        XCTAssertEqual(try sh("rm -rf /sdcard/Download/van-uitest-*; mkdir \(folder) && "
+                              + "echo 'VirtualAndroidNext files test' > \(folder)/\(Self.text) && echo made"),
+                       "made", "the test's folder with its file")
 
         // the sheet, scrolled to its Apps and File browser
         openSettings(app)
@@ -476,6 +476,16 @@ final class GuestFilesUITests: XCTestCase {
     /// A shell command's output in the guest, trimmed
     private func sh(_ command: String) throws -> String {
         try GuestAdb.shell(port: port, command, timeout: 60).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Until the boot completed and the shared storage is mounted (a
+    /// folder of it there: the shell's stderr comes through adb, so an
+    /// error's text never passes), at most 10 minutes; Android mounts it
+    /// once the user is unlocked: a guest with a screen lock needs one
+    /// unlock after its boot
+    private func storageMounted() -> (ok: Bool, last: String) {
+        GuestAdb.poll(port: port, "getprop sys.boot_completed; test -d /sdcard/Download && echo storage-mounted",
+                      timeout: 600, interval: 3) { $0.hasPrefix("1\n") && $0.contains("storage-mounted") }
     }
 
     @MainActor
