@@ -14,8 +14,9 @@
 // touches until it ends, Settings' second enroll session without a prompt;
 // one prompt per intent: an authenticate right after an answered request
 // (or such a re-request) asks nothing until the guest was quiet for
-// longer, the iPhone's recorded Settings fingerprint list after an
-// enrolment among them (cb172cb: 7 prompts, now 3);
+// longer, a recorded API 37 enrolment followed by Settings' fingerprint
+// list listening again after each touch among them (one prompt per
+// intent: 3);
 // off, nothing, also on the screen's return. LocalAuthentication's answers
 // as outcomes and as the device's biometrics. And the switch (settings.json
 // without it, the plan, the van_vm_host a plan makes, the card's state line).
@@ -256,16 +257,14 @@ final class GuestFingerprintTests: XCTestCase {
         XCTAssertEqual(m.guestRequested(.authenticate, now: 92.05), [.prompt(.authenticate, token: 7)])
     }
 
-    /// The iPhone's session log of main cb172cb (the user enrolling in
-    /// Settings, 09:13:47-09:14:12, seconds after 09:13:00): one prompt for
-    /// the enrolment, then Settings' fingerprint list listening again
-    /// 11-67 ms after each touch of a passed prompt, its request coming
-    /// while Face ID's sheet still kept the app inactive; the list left
-    /// (none), then the lock screen after the display off and on.
-    /// cb172cb's machine prompted 7 times (once for the enrolment, 5 times
-    /// for the list, once for the lock screen) and touched 6 times; one
-    /// prompt per intent is 3: the enrolment's, the list's first (2.6 s
-    /// after the enrolment's end: a person tapped Done), the lock screen's
+    /// A recorded API 37 enrolment in Settings on an iPhone (seconds of the
+    /// session log's minute): one prompt for the enrolment, then Settings'
+    /// fingerprint list listening again 11-67 ms after each touch of a
+    /// passed prompt, its request coming while Face ID's sheet still kept
+    /// the app inactive; the list left (none), then the lock screen after
+    /// the display off and on. One prompt per intent is 3: the enrolment's,
+    /// the list's first (2.6 s after the enrolment's end: a person tapped
+    /// Done), the lock screen's; 2 touches
     func testRecordedSettingsListAfterAnEnrolment() {
         enum Event {
             case request(GuestFingerprintRequest)
