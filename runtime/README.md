@@ -146,8 +146,11 @@ counts (`sound: output: N starts, F frames (H to the host, D dropped), G
 gaps, K holds, L late (at most M ms)`, the input's with the host's silent
 frames).
 
-The speaker ring's host side keeps its fill near 20 ms (`kOutTargetMs`),
-so the host plays what the device completed that long after, not after
+The speaker ring's host side keeps its fill (at each of the host's calls)
+near a target: 20 ms (`kOutTargetMs`), or the host's largest call of the
+last 1 to 2 s plus 15 ms when that is more (a host whose IO buffer is
+larger than the 5 ms the application asks for; 60 ms at most), so the
+host plays what the device completed that long after, not after
 whatever the ring held when the host's engine started or has drifted to
 (the device completes on the host's clock, the host's audio hardware
 pulls on its own): at each `van_vm_audio_read()`, a fill more than 40 ms
@@ -158,9 +161,9 @@ fill (over about a second) outside the band is corrected by one frame in
 1000 at most (0.1 %: one frame more or less taken, spread over the call by
 linear interpolation, the call's first frame the ring's next). Still real-time
 safe. The Android extension logs at the run's end `android: host speaker:
-N frames read, S short; fill F ms (mean, last stream), M ms at most; Q
-frames of silence skipped, C cut (resync); D frames dropped, R repeated
-(0.1 %)`. The guest's own report of its sound (the image's audio HAL's
+N frames read, S short, calls of K frames at most; fill F ms (mean, last
+stream; target T ms), M ms at most; Q frames of silence skipped, C cut
+(resync); D frames dropped, R repeated (0.1 %)`. The guest's own report of its sound (the image's audio HAL's
 presentation position, a nominal clock that leaves out ALSA's buffer and
 the device's completion at a message's end) is about 43 ms early at the
 device (measured on the build server's guest: AAudio's timestamps against

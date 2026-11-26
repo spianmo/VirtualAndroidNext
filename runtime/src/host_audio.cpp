@@ -146,8 +146,8 @@ void HostAudio::attach(unsigned directions, Listener listener, void* opaque)
                     &out_.repeated}) {
         c->store(0, std::memory_order_relaxed);
     }
-    out_.fill_us.store(0, std::memory_order_relaxed);
-    out_.max_fill_us.store(0, std::memory_order_relaxed);
+    for (auto* c : {&out_.fill_us, &out_.max_fill_us, &out_.target_us, &out_.max_call_frames})
+        c->store(0, std::memory_order_relaxed);
     directions_ = directions & 3u;
     listener_ = listener;
     opaque_ = opaque;
@@ -231,6 +231,7 @@ size_t HostAudio::host_read(int16_t* pcm, size_t frames, uint32_t channels)
     const Seen s = seen(streams_[kOut].state.load(std::memory_order_acquire));
     if (!s.on || !pcm || s.channels != channels || !s.channels) return 0;
     const uint32_t rate = streams_[kOut].rate.load(std::memory_order_relaxed);
+    note_call(frames, s.gen, rate);
     // in pieces the scratch holds (a host's call is a few ms)
     const size_t piece = pacer_.scratch_samples / s.channels / 2;
     size_t done = 0;
@@ -247,20 +248,43 @@ size_t HostAudio::host_read(int16_t* pcm, size_t frames, uint32_t channels)
     return done;
 }
 
+void HostAudio::note_call(size_t frames, uint16_t gen, uint32_t rate)
+{
+    OutPacer& p = pacer_;
+    if (!p.known || p.gen != gen) {
+        p.known = true;
+        p.gen = gen;
+        p.fresh = true;
+        p.credit = 0;
+        p.call_max = p.call_max_last = 0;
+        p.window = 0;
+    }
+    p.call_max = std::max(p.call_max, frames);
+    p.window += frames;
+    if (p.window >= rate) {
+        p.call_max_last = p.call_max;
+        p.call_max = 0;
+        p.window = 0;
+    }
+    if (frames > out_.max_call_frames.load(std::memory_order_relaxed))
+        out_.max_call_frames.store(static_cast<uint32_t>(std::min<size_t>(frames, UINT32_MAX)),
+                                   std::memory_order_relaxed);
+}
+
 // One piece of the OUT ring's host side (host_audio.h): the fill kept near
 // the target, then frames read with at most one frame's correction
 size_t HostAudio::paced_read(int16_t* pcm, size_t frames, size_t channels, uint16_t gen, uint32_t rate)
 {
     Ring& ring = streams_[kOut].ring;
     OutPacer& p = pacer_;
-    const double target = double(rate) * kOutTargetMs / 1000.0;
+    const double calls = double(std::max(p.call_max, p.call_max_last));
+    const double target = std::min(std::max(double(rate) * kOutTargetMs / 1000.0, calls + double(rate) * kOutHeadroomMs / 1000.0),
+                                   double(rate) * kOutMaxTargetMs / 1000.0);
     const double band = double(rate) * kOutBandMs / 1000.0;
-    if (!p.known || p.gen != gen) {
+    if (p.fresh) {
         // a new stream: its mean starts at the target
-        p.known = true;
-        p.gen = gen;
+        p.fresh = false;
         p.mean = target;
-        p.credit = 0;
     }
     size_t fill = ring.available(gen) / channels;
     const auto us = [rate](double f) { return rate ? static_cast<uint32_t>(f * 1e6 / rate) : 0u; };
@@ -298,6 +322,7 @@ size_t HostAudio::paced_read(int16_t* pcm, size_t frames, size_t channels, uint1
     const double a = rate ? std::min(1.0, double(frames) / rate) : 1.0;
     p.mean += (double(fill) - p.mean) * a;
     out_.fill_us.store(us(p.mean), std::memory_order_relaxed);
+    out_.target_us.store(us(target), std::memory_order_relaxed);
     int correction = 0;  // +1: a frame more read (the fill falls), -1: one less
     if (fill < frames + 1) {
         // a short ring earns no correction (at most one is banked)
@@ -346,6 +371,8 @@ OutStats HostAudio::out_stats() const
     s.repeated = out_.repeated.load(std::memory_order_relaxed);
     s.fill_us = out_.fill_us.load(std::memory_order_relaxed);
     s.max_fill_us = out_.max_fill_us.load(std::memory_order_relaxed);
+    s.target_us = out_.target_us.load(std::memory_order_relaxed);
+    s.max_call_frames = out_.max_call_frames.load(std::memory_order_relaxed);
     return s;
 }
 

@@ -24,11 +24,14 @@
 // devices::virtio::SoundBackend), so the sound device's thread is the
 // thread of its transport's queue work or of its pacing timer.
 //
-// The OUT ring's host side keeps the ring's fill near kOutTargetMs, so the
-// sound the host plays is that much behind the device, not whatever the
-// ring held when the host's engine started or drifted to (the device
-// writes on the host's clock, the host's audio hardware reads on its own):
-// above the target by more than kOutBandMs, digital silence at the ring's
+// The OUT ring's host side keeps the ring's fill (before each of the
+// host's calls) near a target, so the sound the host plays is that much
+// behind the device, not whatever the ring held when the host's engine
+// started or drifted to (the device writes on the host's clock, the host's
+// audio hardware reads on its own). The target is kOutTargetMs, or the
+// host's largest call of the last 1 to 2 s plus kOutHeadroomMs when that is
+// more (a host that asks for 21 ms a call needs more than 20 ms there),
+// kOutMaxTargetMs at most: above the target by more than kOutBandMs, digital silence at the ring's
 // head is skipped; a fill whose mean (over about a second) stays outside
 // the band is corrected by one frame in 1000 at most (0.1 %: one frame
 // more or less read, spread over the call by linear interpolation); a
@@ -56,6 +59,8 @@ inline constexpr uint32_t kMaxChannels = 2;
 inline constexpr uint32_t kRingMs = 100;
 // The OUT ring's fill the host side keeps to (see above)
 inline constexpr uint32_t kOutTargetMs = 20;
+inline constexpr uint32_t kOutHeadroomMs = 15;  // above the host's largest call
+inline constexpr uint32_t kOutMaxTargetMs = 60;  // kRingMs - kOutResyncMs
 inline constexpr uint32_t kOutBandMs = 5;
 inline constexpr uint32_t kOutResyncMs = 40;
 inline constexpr uint32_t kOutCorrectionPerFrames = 1000;  // at most one frame in this many
@@ -113,6 +118,8 @@ struct OutStats {
     uint64_t repeated = 0;         // corrections: one frame less read
     uint32_t fill_us = 0;          // the mean fill now (the last stream's)
     uint32_t max_fill_us = 0;      // the highest fill a read found
+    uint32_t target_us = 0;        // the target now (the last stream's)
+    uint32_t max_call_frames = 0;  // the host's largest call
 };
 
 class HostAudio {
@@ -166,21 +173,29 @@ private:
         uint64_t generation = 0;  // under mu_
     };
     // The OUT ring's host side (its one thread): the stream it paces, the
-    // mean fill (frames), the correction's credit, a scratch of one ring
+    // mean fill (frames), the correction's credit, the host's largest calls
+    // (this window's, the last one's; a window is a second of frames), a
+    // scratch of one ring
     struct OutPacer {
         OutPacer();
         uint16_t gen = 0;
         bool known = false;
+        bool fresh = false;  // the mean starts at the target
         double mean = 0;
         double credit = 0;
+        size_t call_max = 0, call_max_last = 0;
+        uint64_t window = 0;
         std::unique_ptr<int16_t[]> scratch;
         size_t scratch_samples = 0;
     };
     struct OutCounts {
         std::atomic<uint64_t> frames{0}, short_frames{0}, silence_skipped{0}, resync_frames{0}, dropped{0},
             repeated{0};
-        std::atomic<uint32_t> fill_us{0}, max_fill_us{0};
+        std::atomic<uint32_t> fill_us{0}, max_fill_us{0}, target_us{0}, max_call_frames{0};
     };
+    // A host's call of the stream: a new stream's pacer starts over; its
+    // largest calls
+    void note_call(size_t frames, uint16_t gen, uint32_t rate);
     size_t paced_read(int16_t* pcm, size_t frames, size_t channels, uint16_t gen, uint32_t rate);
     static constexpr uint64_t kOn = 0x80;
 

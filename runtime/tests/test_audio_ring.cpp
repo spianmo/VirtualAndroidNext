@@ -127,10 +127,14 @@ TEST(streams_listener_and_balanced_off)
     // 100 ms of 48 kHz stereo at most
     CHECK_EQ(a.device_write(pcm.data(), 4800), size_t{4800});
     CHECK_EQ(a.device_write(pcm.data(), 10), size_t{0});
-    // 100 ms is far above the speaker's 20 ms target: cut to it
-    CHECK_EQ(a.host_read(out.data(), 1000, 2), size_t{960});
-    CHECK_EQ(a.out_stats().resync_frames, uint64_t{3840});
-    CHECK_EQ(a.out_stats().short_frames, uint64_t{40});
+    // 100 ms is far above the speaker's target (a call of 1000 frames:
+    // 20.8 + 15 ms, 1720 frames): cut to it
+    CHECK_EQ(a.host_read(out.data(), 1000, 2), size_t{1000});
+    CHECK_EQ(a.out_stats().resync_frames, uint64_t{3080});
+    CHECK_EQ(a.out_stats().short_frames, uint64_t{0});
+    CHECK_EQ(a.out_stats().target_us, 35833u);
+    CHECK_EQ(a.host_read(out.data(), 1000, 2), size_t{720});
+    CHECK_EQ(a.out_stats().short_frames, uint64_t{280});
     CHECK_EQ(a.device_write(pcm.data(), 2000), size_t{2000});
     // a restart (another rate, mono): the last stream's frames are skipped
     REQUIRE(a.start(kOut, 16000, 1));
@@ -299,14 +303,16 @@ TEST(speaker_fill_cut_and_silence_skipped)
     CHECK_EQ(a.device_write(quiet.data(), 1440), size_t{1440});
     r = ramp(100, 480);
     CHECK_EQ(a.device_write(r.data(), 480), size_t{480});
-    CHECK_EQ(a.host_read(out.data(), 480, 2), size_t{480});
+    CHECK_EQ(a.host_read(out.data(), 240, 2), size_t{240});
     st = a.out_stats();
     CHECK_EQ(st.silence_skipped, uint64_t{960});  // 40 ms down to 20 ms
     CHECK_EQ(st.resync_frames, uint64_t{2880});
-    CHECK(out[0] == 0 && out[959] == 0);  // the 10 ms of silence left come first
-    CHECK_EQ(a.host_read(out.data(), 480, 2), size_t{480});
+    CHECK(out[0] == 0 && out[479] == 0);  // the 10 ms of silence left come first
+    CHECK_EQ(a.host_read(out.data(), 240, 2), size_t{240});
+    CHECK(out[0] == 0 && out[479] == 0);
+    CHECK_EQ(a.host_read(out.data(), 240, 2), size_t{240});
     CHECK_EQ(out[0], int16_t{100});
-    CHECK_EQ(out[958], int16_t{100 + 479});
+    CHECK_EQ(out[478], int16_t{100 + 239});
     // sound above the band is never skipped
     REQUIRE(a.start(kOut, 48000, 2));
     r = ramp(7, 1440);
@@ -368,6 +374,63 @@ TEST(speaker_drift_corrected)
         CHECK(fixes > 2000);
         CHECK(fixes <= read / kOutCorrectionPerFrames + 1);
         CHECK_EQ(ppm > 0 ? st.repeated : st.dropped, uint64_t{0});
+        a.detach();
+    }
+}
+
+// The host's audio hardware asks for more per call than the 5 ms asked
+// for (iOS may grant a larger IO buffer): the device writes 11.3 ms
+// periods from the stream's start, the host's engine starts 23.7 ms later
+// and reads N frames a call on the same clock, for 60 s. The target
+// follows the largest call, so after the first second the host never runs
+// dry, and in the last 30 s the fill needs no correction (one clock)
+TEST(speaker_large_host_calls)
+{
+    for (const size_t n : {size_t{240}, size_t{480}, size_t{960}, size_t{1024}, size_t{2048}}) {
+        HostAudio a;
+        a.attach(1u << kOut, nullptr, nullptr);
+        REQUIRE(a.start(kOut, 48000, 2));
+        std::vector<int16_t> period(544 * 2), out(n * 2);
+        int16_t v = 0;
+        // in time order (frames of the one clock): the device's period k
+        // at k * 544, the host's call m at 1136 + m * n
+        uint64_t k = 0, m = 0, short_after = 0, calls_after = 0, fixes_half = 0;
+        const uint64_t end = 60 * 48000, settle = 48000, half = 30 * 48000;
+        double min_fill_ms = 1e9, max_fill_ms = 0;
+        while (true) {
+            const uint64_t tw = k * 544, tr = 1136 + m * n;
+            if (std::min(tw, tr) >= end) break;
+            if (tw <= tr) {
+                for (size_t f = 0; f < 544 * 2; f++) period[f] = static_cast<int16_t>(++v | 1);
+                a.device_write(period.data(), 544);
+                k++;
+                continue;
+            }
+            const uint64_t before = a.out_stats().short_frames;
+            a.host_read(out.data(), n, 2);
+            m++;
+            if (tr >= half && !fixes_half) fixes_half = a.out_stats().dropped + a.out_stats().repeated + 1;
+            if (tr >= settle) {
+                calls_after++;
+                short_after += a.out_stats().short_frames > before;
+                const double fill_ms = a.out_stats().fill_us / 1000.0;
+                min_fill_ms = std::min(min_fill_ms, fill_ms);
+                max_fill_ms = std::max(max_fill_ms, fill_ms);
+            }
+        }
+        const OutStats st = a.out_stats();
+        const uint64_t late_fixes = st.dropped + st.repeated + 1 - fixes_half;
+        std::printf("calls of %zu frames: %llu of %llu calls short after 1 s, target %.1f ms, mean fill %.1f..%.1f "
+                    "ms, %llu dropped, %llu repeated (%llu in the last 30 s)\n",
+                    n, static_cast<unsigned long long>(short_after), static_cast<unsigned long long>(calls_after),
+                    st.target_us / 1000.0, min_fill_ms, max_fill_ms, static_cast<unsigned long long>(st.dropped),
+                    static_cast<unsigned long long>(st.repeated), static_cast<unsigned long long>(late_fixes));
+        CHECK_EQ(short_after, uint64_t{0});
+        CHECK(late_fixes < 10);
+        CHECK_EQ(st.resync_frames, uint64_t{0});
+        CHECK_EQ(st.max_call_frames, static_cast<uint32_t>(n));
+        // 5 ms calls keep the 20 ms target; larger ones the call plus 15 ms
+        CHECK_EQ(st.target_us, static_cast<uint32_t>(std::max<double>(kOutTargetMs * 1000.0, n * 1e6 / 48000 + kOutHeadroomMs * 1000.0)));
         a.detach();
     }
 }
