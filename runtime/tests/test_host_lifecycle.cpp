@@ -350,6 +350,51 @@ TEST(clock_paused_while_others_read)
     CHECK(c.suspensions() == 0);
 }
 
+// A reader that looked at the pause flag before the pause and at the host
+// clock after it (late meanwhile): the host time it read is not the guest's
+namespace {
+std::atomic<bool> g_late_reader_in_host{false}, g_late_reader_go{false};
+thread_local bool t_late_reader = false;
+uint64_t host_late_reader()
+{
+    if (t_late_reader) {
+        t_late_reader = false;
+        g_late_reader_in_host = true;
+        while (!g_late_reader_go.load()) std::this_thread::yield();
+    }
+    return g_host.load();
+}
+}  // namespace
+
+TEST(clock_read_late_across_the_start_of_a_pause)
+{
+    // the reader enters now() running, and reads the host clock only once
+    // the pause began and 2 s of host time went by: it gets the pause's
+    // time, and the clock still stands at it
+    g_host = 12000 * kS;
+    GuestClock c(host_late_reader, on_suspended);
+    c.start();
+    const uint64_t t0 = c.now();
+    uint64_t read = 0;
+    std::thread reader([&] {
+        t_late_reader = true;
+        read = c.now();
+    });
+    while (!g_late_reader_in_host.load()) std::this_thread::yield();
+    c.pause();
+    const uint64_t at = c.now();
+    g_host += 2 * kS;
+    g_late_reader_go = true;
+    reader.join();
+    CHECK(at == t0);
+    CHECK(read == at);
+    CHECK(c.now() == at);
+    c.unpause();
+    CHECK(c.now() == at);
+    CHECK(c.paused_ns() == 2 * kS);
+    CHECK(c.suspensions() == 0);
+}
+
 TEST(clock_on_the_platforms_clocks)
 {
     // the platform's continuous clock is the monotonic one plus the

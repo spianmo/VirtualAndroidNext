@@ -28,7 +28,8 @@
 // A pause of the guest (van_kernel_host_pause(): every vCPU parked) is
 // suspended time too, as a device's suspend to RAM is: from pause() the
 // clock stands still (no gap is looked for, a reader gets the time of the
-// pause), and unpause() adds the host time since pause() to the gaps
+// pause, also one that read the host clock after the pause began), and
+// unpause() adds the host time since pause() to the gaps
 // (offset_), as one known suspension, so the kernel's boot and real-time
 // clocks gain it and its monotonic clock does not. A suspension of the
 // process during the pause is in that time, not counted again; the
@@ -133,6 +134,9 @@ public:
         // paused: the time of the pause (no gap is a suspension meanwhile)
         if (paused_.load(std::memory_order_acquire)) return floor_.load(std::memory_order_relaxed);
         const uint64_t h = host_();
+        // a pause that began before this host time was read (a reader late
+        // since its first look): the time of the pause, not one past it
+        if (paused_.load(std::memory_order_acquire)) return floor_.load(std::memory_order_relaxed);
         uint64_t last = last_.load(std::memory_order_acquire);
         if (!started_.load(std::memory_order_acquire)) {
             // not watched yet
