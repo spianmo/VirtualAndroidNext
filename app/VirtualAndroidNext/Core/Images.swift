@@ -16,6 +16,12 @@ struct ImagesError: Error, LocalizedError, Equatable {
     /// In the user's language, the library's words under it (ImagesErrorKind.swift)
     var errorDescription: String? { text() }
     var isCancelled: Bool { code == Int32(VAN_IMG_ERR_CANCELLED) }
+    /// A run holds the disk (Android is running on it)
+    var isBusy: Bool { code == Int32(VAN_IMG_ERR_BUSY) }
+    /// The volume has too little free space
+    var isNoSpace: Bool { code == Int32(VAN_IMG_ERR_NO_SPACE) }
+    /// The library refused the arguments (not larger, nothing pending, ...)
+    var isRefused: Bool { code == Int32(VAN_IMG_ERR_ARGUMENT) }
 
     init(code: Int32, message: String) {
         self.code = code
@@ -250,6 +256,97 @@ enum Images {
         }
         try withExtendedLifetime(pool) { try check(rc, err) }
         return URL(fileURLWithPath: cString(out))
+    }
+
+    /// An instance's userdata disk and its pending grow
+    /// (`van_img_userdata_get`, images/README.md "Growing the userdata
+    /// disk")
+    struct UserdataInfo: Equatable, Sendable {
+        /// A pending grow: the filesystem grows at the next start
+        struct Grow: Equatable, Sendable {
+            var from: UInt64
+            var to: UInt64
+            var attempts: Int
+            var maxAttempts: Int
+            /// The runtime gave up after its tries
+            var failed: Bool
+            /// The runtime's last failure (in English); empty without one
+            var error: String
+            /// The copy of the disk from before the grow exists
+            var backup: Bool
+            /// The failure's kind (the record's `reason`: "no_su", "no_root",
+            /// "no_answer", "unsupported", "interrupted", "resize_failed");
+            /// empty without one
+            var reason = ""
+            /// A resize2fs of the runtime started for this grow
+            var resized = false
+            /// The disk's size a cancel leaves (what the filesystem can
+            /// have used)
+            var cancelSize: UInt64 = 0
+        }
+
+        var exists = false
+        var size: UInt64 = 0
+        var allocated: UInt64 = 0
+        /// The image's encryption fixes the size (API 28)
+        var fixed = false
+        /// The image has no root access for the runtime's resize2fs (the
+        /// Play Store images): it cannot grow either
+        var noRoot = false
+        var available: UInt64 = 0
+        /// The largest size a grow accepts now (the allocated bytes plus
+        /// the free space less the margin)
+        var maxSize: UInt64 = 0
+        /// The free space a grow leaves on the volume once Android wrote
+        /// its whole storage
+        var margin: UInt64 = 0
+        var grow: Grow?
+    }
+
+    static func userdataInfo(instance: URL) throws -> UserdataInfo {
+        var info = van_img_userdata_info()
+        var err = van_img_error()
+        try check(van_img_userdata_get(instance.path, &info, &err), err)
+        var u = UserdataInfo(exists: info.exists, size: info.size, allocated: info.allocated, fixed: info.fixed,
+                             noRoot: info.no_root, available: info.available, maxSize: info.max_size,
+                             margin: info.margin)
+        if info.grow_pending {
+            let error = withUnsafeBytes(of: info.grow_error) { raw in
+                String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+            }
+            let reason = withUnsafeBytes(of: info.grow_reason) { raw in
+                String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+            }
+            u.grow = UserdataInfo.Grow(from: info.grow_from, to: info.grow_to, attempts: Int(info.grow_attempts),
+                                       maxAttempts: Int(info.grow_max_attempts), failed: info.grow_failed,
+                                       error: error, backup: info.backup, reason: reason,
+                                       resized: info.grow_resized, cancelSize: info.grow_cancel_size)
+        }
+        return u
+    }
+
+    /// Grows the instance's userdata disk to `size` (rounded up to a whole
+    /// MiB) while Android is stopped; returns the new size. `noBackup` goes
+    /// on where the volume cannot clone the disk.
+    @discardableResult
+    static func growUserdata(instance: URL, to size: UInt64, noBackup: Bool = false) throws -> UInt64 {
+        var err = van_img_error()
+        var out: UInt64 = 0
+        let flags: UInt32 = noBackup ? UInt32(VAN_IMG_GROW_NO_BACKUP) : 0
+        try check(van_img_userdata_grow(instance.path, size, flags, &out, &err), err)
+        return out
+    }
+
+    /// The pending grow is tried again at the next start
+    static func retryUserdataGrow(instance: URL) throws {
+        var err = van_img_error()
+        try check(van_img_userdata_grow_retry(instance.path, &err), err)
+    }
+
+    /// Drops the pending grow; `restore` puts the copy from before it back
+    static func cancelUserdataGrow(instance: URL, restore: Bool) throws {
+        var err = van_img_error()
+        try check(van_img_userdata_grow_cancel(instance.path, restore, &err), err)
     }
 }
 

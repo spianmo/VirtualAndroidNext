@@ -21,6 +21,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sstream>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -660,6 +661,43 @@ TEST(board_rejects_missing_disk)
     Config d = test_config();
     d.extensions = {"no-such-extension"};
     CHECK(!Runtime::create(d, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
+}
+
+// A read-write disk is the run's alone: an exclusive flock() while the run
+// holds it (the lock the images library's grow of a userdata disk takes),
+// given back with the run; a read-only disk is not locked
+TEST(board_locks_read_write_disks)
+{
+    FakeRam ram;
+    std::string err;
+    Config c = test_config();
+    c.disks[0].path = make_disk("vda-ro.img", 1 << 20);
+    c.disks[0].read_only = true;
+    c.disks[2].path = make_disk("vdc-rw.img", 1 << 20);
+    const auto try_lock = [](const std::string& path) {
+        const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        const bool ok = ::flock(fd, LOCK_EX | LOCK_NB) == 0;
+        ::close(fd);
+        return ok;
+    };
+    auto rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
+    REQUIRE(rt);
+    CHECK(!try_lock(c.disks[2].path));
+    CHECK(try_lock(c.disks[0].path));
+    // a disk another holder locked: the run fails with the disk's slot
+    rt.reset();
+    CHECK(try_lock(c.disks[2].path));
+    const int holder = ::open(c.disks[2].path.c_str(), O_RDWR | O_CLOEXEC);
+    REQUIRE(holder >= 0);
+    REQUIRE(::flock(holder, LOCK_EX | LOCK_NB) == 0);
+    CHECK(!Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err));
+    CHECK(err.find("vdc") != std::string::npos && err.find("in use") != std::string::npos);
+    ::close(holder);
+    rt = Runtime::create(c, RamInfo{ram.p, kRamSize}, UserMode::Engine, &err);
+    REQUIRE(rt);
+    rt.reset();
 }
 
 TEST(address_space_block_through_the_bus)

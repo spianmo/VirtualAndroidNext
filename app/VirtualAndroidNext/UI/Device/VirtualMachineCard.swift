@@ -3,7 +3,8 @@
 // The Device tab's Virtual machine card: the installed image the device
 // boots (another one chosen from a menu), Android's state, CPU and memory
 // (the System sheet), the resolution (the Resolution sheet), the storage of
-// the device's userdata, and the boot plan's details (BootPlanView).
+// the device's userdata (the Storage sheet grows it), and the boot plan's
+// details (BootPlanView).
 import SwiftUI
 
 struct VirtualMachineCard: View {
@@ -98,10 +99,15 @@ struct VirtualMachineCard: View {
     @ViewBuilder
     private func storageRow(_ usage: InstanceUsage?) -> some View {
         if let usage, let size = usage.userdataSize, let used = usage.userdataAllocated {
+            let state = StorageResize.state(usage.userdata)
             ValueRow(systemImage: "internaldrive.fill", title: "Storage",
-                     value: Text("\(ByteFormat.binaryBytes(used)) of \(ByteFormat.binaryBytes(size)) used",
-                                 comment: "Device tab: the part of the userdata disk written, of its size"),
-                     progress: usage.userdataFraction ?? 0, valueIdentifier: "device.storage")
+                     value: storageValue(used: used, size: size, state: state),
+                     progress: usage.userdataFraction ?? 0, valueIdentifier: "device.storage") {
+                if StorageResize.offersResize(state) {
+                    CapsuleButton("Resize") { open(.storage) }
+                        .accessibilityIdentifier("device.resizeStorage")
+                }
+            }
         } else {
             let mib = model.settings.userdataMiB > 0 ? Int64(model.settings.userdataMiB)
                                                      : model.profileDefault(image, "userdata_mib")
@@ -110,6 +116,22 @@ struct VirtualMachineCard: View {
                                            comment: "Device tab: the size of a userdata disk not made yet") }
                          ?? Text("Made at the first start"),
                      valueIdentifier: "device.storage")
+        }
+    }
+
+    /// The disk's use, and a grow that did not apply yet
+    private func storageValue(used: UInt64, size: UInt64, state: StorageResize.State) -> Text {
+        let use = ByteFormat.binaryBytes(used), total = ByteFormat.binaryBytes(size)
+        switch state {
+        case .pending, .retrying:
+            return Text("\(use) of \(total) used · grows at the next start",
+                        comment: "Device tab: the userdata disk's use; its filesystem grows at the next start")
+        case .failed:
+            return Text("\(use) of \(total) used · did not grow",
+                        comment: "Device tab: the userdata disk's use; the runtime gave up growing it")
+        case .none, .fixed, .noRoot, .ready:
+            return Text("\(use) of \(total) used",
+                        comment: "Device tab: the part of the userdata disk written, of its size")
         }
     }
 

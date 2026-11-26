@@ -363,8 +363,11 @@ struct ActivityView: UIViewControllerRepresentable {
 
 extension AppModel {
     /// Prepares the image's instance with the current settings (the Device
-    /// screen's prepare: its data is kept) and boots it in this process
-    func startGuest(_ image: InstalledImage, session: GuestSession, resetData: Bool = false) {
+    /// screen's prepare: its data is kept) and boots it in this process;
+    /// `growStorageMiB` (the auto start's -VANStorageSize) grows the
+    /// device's storage to that size first, as the Storage sheet does
+    func startGuest(_ image: InstalledImage, session: GuestSession, resetData: Bool = false,
+                    growStorageMiB: UInt64 = 0) {
         guard let runtime = GuestConfiguration.bundledRuntime() else {
             alert = String(localized: "This build cannot run Android: it has no Android runtime for this device (app/scripts/build-core.sh --runtime).",
                            comment: "A developer's build without the guest's frameworks")
@@ -379,9 +382,22 @@ extension AppModel {
         config.peripherals = peripherals(for: image)
         config.keyboard = keyboard(for: image.dir.lastPathComponent)
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
-        session.start(config) { [weak self] in
+        session.start(config) { [weak self, weak session] in
             guard let self else { throw GuestFailure(.closing) }
+            if growStorageMiB > 0, let session { await self.growStorageForStart(image, mib: growStorageMiB, session) }
             try await self.prepareForGuest(image, resetData: resetData)
+        }
+    }
+
+    /// The storage grown before a start's prepare (a size not larger, or a
+    /// grow the library refuses, is logged and the start goes on)
+    private func growStorageForStart(_ image: InstalledImage, mib: UInt64, _ session: GuestSession) async {
+        do {
+            let size = try await growStorage(image, to: mib << 20)
+            session.log("storage: userdata grown to \(size) bytes (-VANStorageSize); Android's filesystem grows "
+                        + "after the boot")
+        } catch {
+            session.log("storage: userdata not grown to \(mib) MiB (-VANStorageSize): \(error.localizedDescription)")
         }
     }
 

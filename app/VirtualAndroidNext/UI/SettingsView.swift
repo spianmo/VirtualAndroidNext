@@ -71,7 +71,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("""
                         The size of a device's userdata disk when its data is made: at its first start, or after \
-                        Erase on the Device tab. A device's storage does not grow afterwards.
+                        Erase on the Device tab. Afterwards Resize on the Device tab's Storage row grows it.
                         """)
                 }
 

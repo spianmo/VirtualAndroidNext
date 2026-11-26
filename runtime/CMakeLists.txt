@@ -105,7 +105,7 @@ endif()
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
         android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
-        android/guest_files.cpp android/guest_keyboard.cpp)
+        android/guest_files.cpp android/guest_keyboard.cpp android/userdata_grow.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
     # by android/overlays/build-overlay.py (checked in)
     set_source_files_properties(android/guest_adb.cpp PROPERTIES OBJECT_DEPENDS
@@ -708,6 +708,15 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-guest-keyboard)
     van_add_test(NAME runtime-guest-keyboard SUITE unit COMMAND van-runtime-test-guest-keyboard)
 
+    # The userdata filesystem's grow (android/userdata_grow.h): the record,
+    # the commands and the decisions on the API 37 image's answers
+    add_executable(van-runtime-test-userdata-grow tests/test_userdata_grow.cpp)
+    target_link_libraries(van-runtime-test-userdata-grow PRIVATE van_runtime_android)
+    target_include_directories(van-runtime-test-userdata-grow PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    van_target_defaults(van-runtime-test-userdata-grow)
+    van_add_test(NAME runtime-userdata-grow SUITE unit COMMAND van-runtime-test-userdata-grow)
+
     # Its inits that fail after and before they made the run's keyboard
     # worker: no keyboard change reaches a failed init's worker (a process
     # of its own: the test fills the pipe registry)
@@ -867,6 +876,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --files
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # the userdata disk grown by vanimg grow between two starts: the
+    # runtime grows /data online after the boot, the data kept
+    van_add_python_test(NAME runtime-vm-darwin-grow SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --grow
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

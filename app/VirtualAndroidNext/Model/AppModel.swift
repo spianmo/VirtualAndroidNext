@@ -370,6 +370,64 @@ final class AppModel: ObservableObject {
         await prepareBootPlan(for: image, resetData: true)
     }
 
+    /// Grows the device's storage (its userdata disk) to `size`, rounded up
+    /// to a whole MiB, while Android is stopped (the Storage sheet): the
+    /// disk grows now, Android's filesystem at the next start. A volume
+    /// that cannot clone the disk (not APFS) goes on without the copy from
+    /// before the grow. Throws the images library's error (ImagesError:
+    /// busy while a run holds the disk, no space, not larger).
+    @discardableResult
+    func growStorage(_ image: InstalledImage, to size: UInt64) async throws -> UInt64 {
+        let instance = paths.instance(for: image)
+        let clones = (try? instance.resourceValues(forKeys: [.volumeSupportsFileCloningKey]))?
+            .volumeSupportsFileCloning ?? false
+        let grown: UInt64 = try await Task.detached(priority: .userInitiated) {
+            try Images.growUserdata(instance: instance, to: size, noBackup: !clones)
+        }.value
+        refreshStorage()
+        return grown
+    }
+
+    /// The device's pending grow is tried again at the next start (after
+    /// the runtime gave up); throws the images library's error (busy
+    /// while a run holds the disk, nothing pending)
+    func retryStorageGrow(_ image: InstalledImage) async throws {
+        let instance = paths.instance(for: image)
+        defer { refreshStorage() }
+        try await Task.detached(priority: .userInitiated) {
+            try Images.retryUserdataGrow(instance: instance)
+        }.value
+    }
+
+    /// The device's pending grow dropped: the disk shrinks back to what
+    /// Android's filesystem can have used (its size before the grow while
+    /// no resize ran) and the copy from before the grow is deleted; throws
+    /// the images library's error (busy while a run holds the disk)
+    func cancelStorageGrow(_ image: InstalledImage) async throws {
+        let instance = paths.instance(for: image)
+        defer { refreshStorage() }
+        try await Task.detached(priority: .userInitiated) {
+            try Images.cancelUserdataGrow(instance: instance, restore: false)
+        }.value
+    }
+
+    /// While a started guest grows its filesystem (runtime/README.md,
+    /// Growing the userdata filesystem): the storage measured every 5 s
+    /// while the device's grow is pending or retried
+    /// (StorageResize.keepsWatching), until it applied, the runtime gave
+    /// up or 3 minutes passed
+    func watchStorageGrow(_ image: InstalledImage) async {
+        let name = image.dir.lastPathComponent
+        let deadline = Date().addingTimeInterval(180)
+        while Date() < deadline, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            refreshStorage()
+            guard StorageResize.keepsWatching(StorageResize.state(storage?.perInstance[name]?.userdata)) else {
+                return
+            }
+        }
+    }
+
     /// The host's peripherals the image's instance may offer its guest (the
     /// Device tab's Device features card; each takes effect at the next
     /// start): its device's (DeviceSettings.peripherals)

@@ -26,7 +26,7 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
@@ -44,7 +44,7 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `devices` | `none` or words of `rng net battery sync pipe address_space rtc vsock console console2 touchscreen keyboard sound wifi` (`sound`: virtio-snd on the process's audio rings, Sound; `wifi`: The Wi-Fi) |
 | `console_ports`, `console2_ports` | the ports of the console and the second console, tokens as in the profiles (`images/README.md`): `hvc`, `hvc:<name>`, `port:<name>` or `-` (no port with this id), the id is the position; `console_ports` replaces boot.json's or `api_level`'s stock ports; the second console holds named generic ports only and needs them |
 | `touchscreens` | 0..11 |
-| `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean |
+| `disk.vda`..`disk.vde` | a disk image path, or `none`; `disk.<slot>.read_only` a boolean; a read-write disk is locked (an exclusive `flock()`, not waited for) while the run holds it open, so a second run, or a grow of the userdata disk (images/README.md), on it fails (`disk vdc: <path>: in use: ...`) |
 | `dt_fstab.<partition>.<property>` | `/firmware/android/fstab` properties, in order |
 | `vsock.guest_cid` | 3..2^32-1 (default 77) |
 | `console.<port>` | `null`, `stdout`, `stderr`, `file:<path>` (truncated when the runtime starts) or `append:<path>` (kept across the kernel's re-execution on a guest reboot) for a console port (`hvc0`, `hvc1`, ... or a port's name, `uwb`, `modem`, ...), on either console; default: Console ports |
@@ -1506,7 +1506,9 @@ clears, after which the next boot makes it again); the runtime undoes
 only the display cutout's overlays, at a later boot that no longer names
 them, and the keyboard's `show_ime_with_hard_keyboard`, which the host's
 keyboard sets back to 0 where the 1 is the shell's (its row); only the
-cutout's overlays have a record on the host (`<instance>/guest-cutout`).
+cutout's overlays (`<instance>/guest-cutout`) and a pending grow of /data
+(`<instance>/userdata-grow.json`, the images library's, which the runtime
+deletes once /data grew) have a record on the host.
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|
@@ -1516,6 +1518,7 @@ cutout's overlays have a record on the host (`<instance>/guest-cutout`).
 | the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME's process is ended once after an install or enable (`am stop-app`), so that its next process reads the value: a keyboard shown just then closes and comes back from that process, which InputMethodManagerService binds at once with the selection as it was; never a force-stop, which Android takes for the loss of the selected input method: it would choose the default input method and its subtype anew |
 | Settings.Secure `show_ime_with_hard_keyboard` 1 (Android's input method, LatinIME on the stock images, shows its view on a focused field although the board's virtio keyboard is a hardware keyboard) | the guest's keyboard (`van_vm_host.keyboard` `VAN_VM_KEYBOARD_GUEST`, `van_vm_set_keyboard()`): in the app by default (every device whose keyboard the user did not choose) and with the Android keyboard chosen; written unless the value is 1 already (whoever wrote it), one decision command at each boot and at once on a change during the run; never read or written with `VAN_VM_KEYBOARD_DEFAULT`, the runtime's default for an embedder that does not choose (the macOS viewer) | undone only by the host's keyboard (`VAN_VM_KEYBOARD_HOST`, the app's iOS keyboard chosen): 0 where the value is 1 written by `com.android.shell` (the runtime's own, or a user's `adb shell settings put`); another writer's 1 (root, an app holding WRITE_SECURE_SETTINGS, Settings where it offers the toggle) and any 0 kept; nothing recorded on the host (SettingsProvider names each value's writer) | by the user, only for the keyboard option (the app's Android keyboard); as the app's default by the user's decision of 2026-11-25 | LatinIME's view covers the display's lower part on every focused field (Back hides it until the next focus); it types Latin letters only (Chinese: the iOS keyboard from the panel, or an input method the user installs in Android and picks there); the iOS keyboard sets a user's own shell-written 1 back to 0; Android's input method selection is never changed |
 | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) | by the user, for Fit this screen's display cutout (the app names them: app/README.md, Guest screen) | at most one more guest boot (`svc power reboot`) on a boot whose overlays came too late for it; the record `<instance>/guest-cutout` on the host; only overlays a boot named are changed, never Developer options' Display cutout choices or another overlay |
+| /data's ext4 grown online to the userdata disk's size (`resize2fs`, as root through `su`; the filesystem becomes `meta_bg` where it had no reserved descriptor blocks) | after the boot completed, in a run whose instance has a pending grow (`userdata-grow.json`): one try per boot, up to 3 | kept: a filesystem does not shrink; a cancel before it grew shrinks the disk back on the host (images/README.md) | a grow the user asks for (the app's Storage sheet, `vanimg grow`) is the user's action; a test grows only a scratch instance (docs/testing.md), never the user's data without the user's approval | the new groups' inode tables are written, about 1/64 of the growth allocated on the host; a pending grow keeps the disk's clone from before it until the filesystem grew |
 | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo | with the display cutout's overlays | the framework's overlays applied again (the window manager's and every process's configuration; no activity is relaunched) |
 
 No input method selection is changed: the runtime never writes
@@ -1668,6 +1671,72 @@ that the `.inc` is the generator's output of the current sources, the
 APK's stored and aligned resource table with LatinIME's value, its v2
 signature (the contents' digest and the signer's RSA signature) with the
 one pinned certificate, and the names `guest_adb.h` uses.
+
+### Growing the userdata filesystem
+
+The images library grows an instance's `userdata.img` while no run
+holds it and records the grow in `<instance>/userdata-grow.json`
+(images/README.md, Growing the userdata disk); a grow the user asks for
+is the user's action. The stock images mount /data as ext4 (the vendor
+fstab's `/dev/block/vdc /data ext4 ... fileencryption=...,keydirectory=
+/metadata/vold/metadata_encryption`): on API 30 and later through
+metadata encryption, a dm-default-key device that vold makes at every
+boot with the disk's current size, so the larger disk reaches the guest
+by itself, and the filesystem is grown online with the image's own
+`/system/bin/resize2fs` (`EXT4_IOC_RESIZE_FS`; a filesystem without
+reserved descriptor blocks, as prepare writes it, becomes `meta_bg`).
+The stock emulator grows the image with a host `resize2fs` instead,
+which cannot read a disk under metadata encryption.
+
+The Android extension plans the grow at `init` (`android: userdata grow:
+/data grows to the disk's N bytes after the boot (try n of 3)`) where the
+instance has a record with a try left and boot.json names its userdata
+disk, and runs it once the guest's boot completed, on a thread of its own
+through the guest's adbd (`android/userdata_grow.h`), as root through the
+image's `su` (a debuggable image's; without one each try fails with "the
+image has no su"; the images library refuses to grow the Play Store
+images, user builds without su):
+
+1. a probe (60 s, up to 3 tries 5 s apart where adbd does not answer):
+   /data's mount, its device, the device's size, its device-mapper layer
+   (name, the disks beneath it, its table), the filesystem's block count,
+   block size and blocks per group (`tune2fs -l`), `df -k /data`;
+2. the decision: /data must be ext4 on the userdata disk itself or on one
+   `default-key` target over the whole of it, and the guest must see the
+   disk's whole size (a dm-crypt device of full-disk encryption, a second
+   target, another disk or a smaller device fail the try); a filesystem
+   as large as its device (to the block) fills it already;
+3. `resize2fs <device>` (15 minutes at most: it writes the new groups'
+   inode tables, about 1/64 of the growth, through the guest's
+   encryption), then the block count and df again: the filesystem must
+   reach the device's last group and df must show more than before; a
+   resize2fs that succeeds and leaves the filesystem as it was, with less
+   than a group of the device left (a rest too small for a group's
+   metadata, which resize2fs leaves out), fills the disk as well.
+
+`grow::run_job()` keeps the record (images/README.md has its members).
+Before resize2fs runs the try counts (`attempts`) and the record says
+`resized` (never cleared, also not by the library's retry and new grows),
+`reason` `interrupted`, the error "the run ended during resize2fs" and an
+unmeasured filesystem (`fs_bytes` 0), so a try the run's end interrupts
+counts and a cancel keeps the disk's size. A failed try leaves the guest
+running and the record with its error (English), its kind (`reason`:
+`no_su`, `no_root`, `no_answer`, `unsupported`, `resize_failed`) and the
+filesystem's size where measured (a measurement since the last resize2fs
+stays where the try measured none); after 3 tries the runtime gives up
+until the app retries or cancels the grow (`try 3 of 3 failed: <why>;
+given up`, and `android: userdata grow: given up after 3 tries (...)` at
+the next `init`). Success, and a filesystem that fills the disk already,
+delete the clone from before the grow and then the record. The runtime
+log has `android: userdata grow: resize2fs <device> (...)`, `/data grew
+(from A to B; df /data X -> Y KiB in N ms); the record and the copy from
+before it deleted`, `/data fills the disk already (...)`, or `try n of 3
+failed: <why>`. On the API 37 image a grow from 2 to 10 GiB takes under a
+second; vold's e2fsck at the next boot finds the filesystem clean.
+`runtime-userdata-grow` (unit) checks the record, the commands, the
+decisions on the image's answers and the job's record transitions with a
+scripted guest shell; `runtime-vm-darwin-grow` (integration) grows a
+booted instance's disk between two starts.
 
 ### `show_ime_with_hard_keyboard` (the guest's keyboard)
 

@@ -668,6 +668,7 @@ enum LaunchOptionNotes {
 ///   -VANAdbPort N              the guest's adb forward on 127.0.0.1:N (0: a free port)
 ///   -VANReadbackPeriod S       the screen read back into <logs>/screen.png every S s
 ///   -VANResetData YES          the auto start resets userdata, cache and metadata first
+///   -VANStorageSize MiB        the auto start grows the device's storage to MiB first
 ///   -VANPanelIdleSeconds S     the guest screen's panel collapses after S s without a
 ///                              touch on it (0: never by itself; default 4)
 ///   -VANAdbThisHost YES        ADB over the network also takes computers at this
@@ -684,6 +685,8 @@ struct LaunchOptions: Equatable, Sendable {
     var adbPort: UInt32 = 0
     var readbackPeriod: Double = 0
     var resetData = false
+    /// The auto start grows the device's storage to this many MiB first (0: no)
+    var storageMiB: UInt64 = 0
     /// nil: the panel's default
     var panelIdleSeconds: Double?
     var adbThisHost = false
@@ -714,6 +717,7 @@ struct LaunchOptions: Equatable, Sendable {
             o.panelIdleSeconds = min(max(defaults.double(forKey: "VANPanelIdleSeconds"), 0), 3600)
         }
         o.resetData = defaults.bool(forKey: "VANResetData")
+        o.storageMiB = UInt64(min(max(defaults.integer(forKey: "VANStorageSize"), 0), 1 << 20))
         o.adbThisHost = defaults.bool(forKey: "VANAdbThisHost")
         o.safeAreaValue = defaults.bool(forKey: "VANSafeAreaValue")
         o.forgetKeyboards = defaults.bool(forKey: "VANForgetKeyboards")

@@ -17,6 +17,7 @@ add_executable(van_images_unit_tests
     test_capi.cpp
     test_catalog.cpp
     test_install_prepare.cpp
+    test_userdata.cpp
     test_zip_ext4.cpp)
 target_link_libraries(van_images_unit_tests PRIVATE van_images van_images_zlib)
 target_include_directories(van_images_unit_tests PRIVATE
@@ -24,7 +25,7 @@ target_include_directories(van_images_unit_tests PRIVATE
 van_target_defaults(van_images_unit_tests)
 
 foreach(group hash xml json props versions cpio bootconfig catalog profiles zip ext4
-        install prepare store capi)
+        install prepare store capi userdata)
     van_add_test(NAME images-unit-${group} SUITE unit
         COMMAND van_images_unit_tests --fixtures "${fixtures}" --profiles "${profiles}" ${group})
 endforeach()

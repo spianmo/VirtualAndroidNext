@@ -9,9 +9,9 @@ offers every arm64-v8a image and defaults to Android 17
 
 | Path | Contents |
 |---|---|
-| `include/van/images.h` | C API for Swift (version 4): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`), catalog, filters, default, licences, verify + install, image store, prepare, mkext4 |
+| `include/van/images.h` | C API for Swift (version 6): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`), catalog, filters, default, licences, verify + install, image store, prepare, mkext4, the userdata disk's growth (`van_img_userdata_*`) |
 | `include/van/images/*.hpp` | C++ API of the same functions, plus `BootInputs` (the boot.json reader for the runtime) |
-| `src/` | `van_images`: XML reader, catalog, profiles, zip reader, SHA-1/CRC32C, installer, image store, ext4 writer, cpio/bootconfig writers, boot.json, JSON |
+| `src/` | `van_images`: XML reader, catalog, profiles, zip reader, SHA-1/CRC32C, installer, image store, ext4 writer, cpio/bootconfig writers, boot.json, JSON, the userdata disk's growth |
 | `profiles/` | one `api<level>.profile` per API level 28..37.0, plus the `*.inc` files they include |
 | `tools/vanimg.cpp` | `vanimg`, the command-line front end (macOS, Linux) |
 | `fixtures/` | synthetic SDK indexes in Google's schema, written for the tests |
@@ -266,6 +266,7 @@ the instance directory:
 | `metadata.img` | sparse copy of `encryptionkey.img` |
 | `vendor-placeholder.img` | 1 MiB, only when the archive has no `vendor.img` |
 | `instance.json` | `{"format": 1, "serial": "VAN<12 hex>"}`: the instance's serial number, generated at the first prepare and kept |
+| `userdata-grow.json`, `userdata.img.before-grow` | a pending grow of the userdata disk and the disk's clone from before it (below); a new `userdata.img` (a data reset, or a missing one made again) deletes both |
 | `boot.json` | the runtime's input, below |
 
 `system.img` and `vendor.img` are referenced in place, read-only. Instance
@@ -288,6 +289,70 @@ ones it is given:
 | `no_boot_animation` | the profile's `options.no_boot_animation` (bootconfig `debug.sf.nobootanimation=1`; on 28-30 the qemud property `qemu.android.bootanim=0`) |
 | `hw_timeout_multiplier`, `debug_props` | the debug ramdisk: `adb_debug.prop` with `ro.hw_timeout_multiplier=<n>` (1-1000) and the given lines, `/force_debuggable`, and `androidboot.verifiedbootstate=orange`. First-stage init copies the file to `/debug_ramdisk` when `/force_debuggable` exists; second-stage init loads it last only on an unlocked device (`verifiedbootstate` not `green`), so `ro.*` values there override the image's. Refused where `boot.debug_ramdisk = none` (28-31) |
 | `props` | `androidboot.*` overrides, applied last (`""` removes one) |
+
+### Growing the userdata disk
+
+`grow_userdata(<instance>, size)` (`userdata.hpp`, `van_img_userdata_grow`,
+`vanimg grow`) grows `userdata.img`, whose size is otherwise fixed at the
+first prepare; the runtime grows the guest's filesystem online at the next
+boot (runtime/README.md, Growing the userdata filesystem). The disk:
+
+- only while no run holds it: the runtime keeps an exclusive `flock()` on
+  each read-write disk while a run has it open, and the grow takes the same
+  lock without waiting (`Busy`, `VAN_IMG_ERR_BUSY`: "Android is running on
+  this device");
+- only larger: the size is rounded up to a whole MiB and must exceed the
+  current one, at most 1 TiB (`Refused`, `VAN_IMG_ERR_ARGUMENT`); an
+  instance whose boot.json has the kernel feature `dm_crypt` (API 28's
+  full-disk encryption, whose footer fixes the size of /data) is refused,
+  as is an image without root access for the runtime's `resize2fs` (a
+  package tag naming `playstore`: the Play Store images are user builds
+  without su; `no_root`) and an instance without a userdata disk;
+- sparse: `ftruncate()` adds no allocated bytes;
+- with free space: the volume must keep `kUserdataGrowMargin` (2 GiB) free
+  once the guest wrote the whole disk, so the growth and the disk's
+  unallocated part count (`NoSpace`, `VAN_IMG_ERR_NO_SPACE`);
+  `userdata_state()` gives the largest size accepted now (`max_size`: the
+  allocated bytes plus the free space less the margin, whole MiB, at most
+  1 TiB, never below the size). Blocks the clone shares with the disk and
+  the guest overwrites later are not counted;
+- with a clone: the first grow of a record clones the disk
+  (`clonefile()`, `FICLONE`) to `userdata.img.before-grow`, the state to go
+  back to until the filesystem grew; where the file system cannot clone,
+  the grow fails unless `no_backup` (`VAN_IMG_GROW_NO_BACKUP`, `vanimg grow
+  --no-backup`).
+
+The record is written before the disk grows (a grown disk always has one),
+atomically, and read by the runtime, which updates it after each try and
+deletes it with the clone once the filesystem fills the disk.
+`userdata-grow.json` (format 1):
+
+| Key | Type | Contents |
+|---|---|---|
+| `format` | int | 1 |
+| `from_bytes` | int | the disk's size before the record's first grow |
+| `to_bytes` | int | the disk's size the filesystem grows to |
+| `backup` | string | the clone's file name in the instance; empty: none |
+| `requested_at` | int | seconds since the epoch of the last grow |
+| `attempts` | int | the runtime's tries (`kUserdataGrowAttempts`, 3, then it gives up) |
+| `fs_bytes` | int | the filesystem's size the runtime measured last; 0: not measured since its last `resize2fs` started |
+| `resized` | bool | a `resize2fs` of the runtime started under this record; never cleared (a record without it: true after any try) |
+| `error` | string | the last try's failure (English) |
+| `reason` | string | its kind: `no_su`, `no_root`, `no_answer`, `unsupported`, `interrupted` (the run ended in `resize2fs`), `resize_failed`; empty: none |
+
+A grow while one is pending raises `to_bytes`, keeps `from_bytes`, the
+clone, `fs_bytes` and `resized` and starts the tries anew (`attempts` 0, no
+error). `retry_userdata_grow()` starts them anew the same way.
+`cancel_userdata_grow(restore)` drops the record: with `restore` the clone
+replaces the disk (what the guest wrote since is lost) and the runtime's
+record of the guest's overlays (`guest-cutout`, runtime/README.md), where it
+named the replaced file, names the restored one; otherwise the disk shrinks
+to what the filesystem can have used (`UserdataGrow::cancel_size()`,
+`grow_cancel_size`: `from_bytes` while no `resize2fs` started; then the
+measured `fs_bytes` rounded up to a MiB, never below `from_bytes`;
+unchanged while the filesystem is unmeasured since a `resize2fs` started)
+and the clone is deleted. Grow, retry and cancel take the disk's lock
+(`Busy` while a run holds it).
 
 ### boot.json
 
@@ -389,6 +454,9 @@ vanimg prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB] [--se
                [--selinux enforcing|permissive] [--no-boot-anim] [--hw-timeout-multiplier N]
                [--debug-prop k=v]... [--prop k=v]... [--reset-data]
 vanimg mkext4 <file> <size>
+vanimg userdata <instance-dir> [--json]
+vanimg grow <instance-dir> <size> [--no-backup]
+vanimg grow <instance-dir> (--retry | --cancel [--restore])
 vanimg profiles [--check]
 ```
 

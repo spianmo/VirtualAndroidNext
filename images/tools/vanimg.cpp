@@ -31,6 +31,7 @@
 #include "van/images/prepare.hpp"
 #include "van/images/profile.hpp"
 #include "van/images/store.hpp"
+#include "van/images/userdata.hpp"
 
 extern char **environ;
 
@@ -75,6 +76,17 @@ commands:
                               androidboot.verifiedbootstate=orange)
   mkext4 <file> <size> [--label L]
                               empty ext4 (size with K, M or G suffix)
+  userdata <instance-dir> [--json]
+                              the instance's userdata disk and its pending grow
+  grow <instance-dir> <size> [--no-backup]
+                              grow the userdata disk to size (K, M or G suffix;
+                              whole MiB); the runtime grows the filesystem at the
+                              next boot. --no-backup: go on where the file system
+                              cannot keep a clone of the disk
+  grow <instance-dir> (--retry | --cancel [--restore])
+                              try a pending grow again at the next boot, or drop
+                              it (--restore: the clone from before it replaces
+                              the disk)
   profiles [--check]          list (and validate) the profiles
 
 common options:
@@ -831,6 +843,84 @@ int cmd_mkext4(const Args &a)
     return 0;
 }
 
+int cmd_userdata(const Args &a)
+{
+    if (a.positional.size() != 1)
+        throw std::invalid_argument("userdata needs an instance directory");
+    const UserdataState u = userdata_state(a.positional[0]);
+    if (a.flag("--json")) {
+        json::Value o = json::Value::object();
+        o.set("exists", u.exists);
+        o.set("size", static_cast<std::int64_t>(u.size));
+        o.set("allocated", static_cast<std::int64_t>(u.allocated));
+        o.set("fixed", u.fixed);
+        o.set("no_root", u.no_root);
+        o.set("available", static_cast<std::int64_t>(u.available));
+        o.set("max_size", static_cast<std::int64_t>(u.max_size));
+        o.set("backup", u.backup);
+        if (u.grow) {
+            json::Value g = json::Value::object();
+            g.set("from_bytes", static_cast<std::int64_t>(u.grow->from_bytes));
+            g.set("to_bytes", static_cast<std::int64_t>(u.grow->to_bytes));
+            g.set("attempts", u.grow->attempts);
+            g.set("failed", u.grow->failed());
+            g.set("fs_bytes", static_cast<std::int64_t>(u.grow->fs_bytes));
+            g.set("resized", u.grow->resized);
+            g.set("cancel_size", static_cast<std::int64_t>(u.grow->cancel_size(u.size)));
+            g.set("error", u.grow->error);
+            g.set("reason", u.grow->reason);
+            o.set("grow", std::move(g));
+        } else {
+            o.set("grow", nullptr);
+        }
+        std::printf("%s\n", o.dump(2).c_str());
+        return 0;
+    }
+    if (!u.exists) {
+        std::printf("no userdata disk yet (the first prepare makes it)\n");
+        return 0;
+    }
+    std::printf("userdata: %llu bytes, %llu allocated; at most %llu bytes now (%llu free)%s\n",
+                static_cast<unsigned long long>(u.size), static_cast<unsigned long long>(u.allocated),
+                static_cast<unsigned long long>(u.max_size), static_cast<unsigned long long>(u.available),
+                u.fixed     ? "; the image's encryption fixes its size"
+                : u.no_root ? "; the image has no root access to grow its filesystem"
+                            : "");
+    if (u.grow)
+        std::printf("grow: %llu -> %llu bytes, %d of %d tries%s%s; a cancel leaves %llu bytes%s%s\n",
+                    static_cast<unsigned long long>(u.grow->from_bytes),
+                    static_cast<unsigned long long>(u.grow->to_bytes), u.grow->attempts, kUserdataGrowAttempts,
+                    u.grow->failed() ? ", given up" : "", u.backup ? ", clone kept" : "",
+                    static_cast<unsigned long long>(u.grow->cancel_size(u.size)),
+                    u.grow->error.empty() ? "" : "; last error: ", u.grow->error.c_str());
+    return 0;
+}
+
+int cmd_grow(const Args &a)
+{
+    const bool retry = a.flag("--retry"), cancel = a.flag("--cancel");
+    if (retry || cancel) {
+        if (a.positional.size() != 1 || (retry && cancel) || (retry && a.flag("--restore")))
+            throw std::invalid_argument("grow needs an instance directory and --retry or --cancel [--restore]");
+        if (retry) {
+            retry_userdata_grow(a.positional[0]);
+            std::printf("the grow is tried again at the next boot\n");
+        } else {
+            cancel_userdata_grow(a.positional[0], a.flag("--restore"));
+            std::printf("the grow is cancelled%s\n", a.flag("--restore") ? "; the disk from before it is back" : "");
+        }
+        return 0;
+    }
+    if (a.positional.size() != 2 || a.flag("--restore"))
+        throw std::invalid_argument("grow needs an instance directory and a size");
+    GrowOptions o;
+    o.no_backup = a.flag("--no-backup");
+    const std::uint64_t size = grow_userdata(a.positional[0], parse_size(a.positional[1]), o);
+    std::printf("userdata: %llu bytes; the filesystem grows at the next boot\n",
+                static_cast<unsigned long long>(size));
+    return 0;
+}
+
 int cmd_profiles(const Args &a)
 {
     ProfileSet set = ProfileSet::load_dir(profiles_dir(a));
@@ -883,6 +973,10 @@ int main(int argc, char **argv)
             return cmd_mkext4(a);
         if (a.command == "profiles")
             return cmd_profiles(a);
+        if (a.command == "userdata")
+            return cmd_userdata(a);
+        if (a.command == "grow")
+            return cmd_grow(a);
         if (a.command == "help" || a.command == "--help" || a.command == "-h") {
             std::fputs(kUsage, stdout);
             return 0;

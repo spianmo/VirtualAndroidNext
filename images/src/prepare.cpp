@@ -23,6 +23,7 @@
 #include "van/images/hash.hpp"
 #include "van/images/install.hpp"
 #include "van/images/profile.hpp"
+#include "van/images/userdata.hpp"
 #include "xml.hpp"
 
 namespace van::images {
@@ -538,6 +539,9 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
                                          : std::uint64_t(pr->get_int("defaults.cache_mib", 0));
                 o.size_bytes = mib << 20;
                 o.label = user ? "" : "cache";
+                // a new disk: a grow of the old one is void
+                if (user)
+                    forget_userdata_grow(out_dir);
                 make_atomically(d.path, [&](const fs::path &tmp) {
                     make_ext4(tmp, o, [&](std::string_view, std::uint64_t done, std::uint64_t total) {
                         return !progress || progress(d.role, done, total);
