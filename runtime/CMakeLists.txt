@@ -435,6 +435,15 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-fatal SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 fatal
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-pause SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 pause
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-pause-stuck SUITE integration TIMEOUT 60
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 pause-stuck
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-pause-end SUITE integration TIMEOUT 60
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 pause-end
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         # The in-process guest (van/vm.h) on the same image
         # (tests/vm/test_vm_image.cpp): the boot thread's fault signals, the
         # kernel's log of a vCPU that never left, a panic that fails the run
@@ -452,6 +461,15 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
             van_add_test(NAME runtime-vm-darwin-image-fatal SUITE integration TIMEOUT 120
                 COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" fatal
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-pause SUITE integration TIMEOUT 120
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" pause
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-pause-stuck SUITE integration TIMEOUT 60
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" pause-stuck
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-pause-end SUITE integration TIMEOUT 60
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" pause-end
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         endif()
     endif()
@@ -507,6 +525,12 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 stuck)
         van_add_test(NAME runtime-kernel-host-fatal SUITE unit
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 fatal)
+        van_add_test(NAME runtime-kernel-host-pause SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 pause)
+        van_add_test(NAME runtime-kernel-host-pause-stuck SUITE unit TIMEOUT 60
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 pause-stuck)
+        van_add_test(NAME runtime-kernel-host-pause-end SUITE unit TIMEOUT 60
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 pause-end)
     endif()
 endif()
 
@@ -884,6 +908,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --grow
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # a booted guest paused for 30 s (van_vm_pause()): no CPU time, no
+    # engine run, its clocks as after a suspend to RAM
+    van_add_python_test(NAME runtime-vm-darwin-pause SUITE integration TIMEOUT 1800
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --pause 30
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

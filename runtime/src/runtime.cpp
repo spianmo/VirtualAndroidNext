@@ -377,6 +377,39 @@ void Runtime::kick_now()
 
 uint16_t Runtime::adb_port() const { return adb_ ? adb_->port() : 0; }
 
+void Runtime::pause()
+{
+    if (!started_ || stopped_ || paused_.exchange(true, std::memory_order_acq_rel)) return;
+    // (stop() resumes them first: its work runs as from a running guest)
+    std::string held;
+    unsigned n = 0;
+    for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()}) {
+        if (!loop) continue;
+        loop->pause();
+        if (!loop->paused()) continue;
+        held += std::string(held.empty() ? "" : ", ") +
+                (loop == virtio_loop_.get() ? "virtio" : loop == device_loop_.get() ? "devices" : "sound");
+        n++;
+    }
+    log("runtime: paused: %u device loops hold (%s)", n, held.c_str());
+}
+
+uint64_t Runtime::loop_runs() const
+{
+    uint64_t n = 0;
+    for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
+        if (loop) n += loop->runs();
+    return n;
+}
+
+void Runtime::resume()
+{
+    if (!paused_.exchange(false, std::memory_order_acq_rel)) return;
+    for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
+        if (loop) loop->resume();
+    log("runtime: resumed: the device loops run");
+}
+
 void Runtime::irq_drain()
 {
     // Drain first, clear second: clearing first would let a kick between
@@ -713,6 +746,11 @@ void Runtime::stop()
 {
     if (stopped_) return;
     stopped_ = true;
+    // held loops run again: the stop's work (the extensions' offs among
+    // it) runs as for a guest that runs
+    if (paused_.exchange(false, std::memory_order_acq_rel))
+        for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
+            if (loop) loop->resume();
     for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) {
         if ((*it)->stop) (*it)->stop(*this);
     }

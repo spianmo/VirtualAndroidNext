@@ -13,7 +13,8 @@
 // image's own, at the start and live: van_vm_set_keyboard()), the restart
 // (stop, then the caller's start once stopped), the renderer's readback,
 // a session log and the log bundle; ADB over the network while Android
-// runs in the foreground (GuestAdbNetwork).
+// runs in the foreground (GuestAdbNetwork); the guest paused while the app
+// is in the background (GuestPause.swift).
 // The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
@@ -204,13 +205,16 @@ final class GuestSession: ObservableObject {
     @Published private(set) var phase: Phase = .stopped {
         didSet {
             holdActivity(isActive)
-            adbNetwork.setRunning(phase == .running)
+            updateAdbNetwork()
+            pause.setGuestRuns(canPause)
             restartIfStopped()
         }
     }
     /// What the session does, as values (GuestStatus: the UI words it in
     /// the user's language, the session log in English)
     @Published private(set) var status: GuestStatus = .notStarted
+    /// The guest is paused (the app in the background: GuestPause.swift)
+    @Published private(set) var paused = false
     @Published private(set) var frames: UInt64 = 0
     /// A frame of the last start's runs was shown (the guest screen shows
     /// the state over the display until then; `frames` counts on over the
@@ -243,6 +247,8 @@ final class GuestSession: ObservableObject {
     let files = GuestFilesProxy()
     /// ADB over the network (GuestAdbNetwork)
     let adbNetwork = GuestAdbNetwork()
+    /// The guest's pause in the background (GuestPause.swift)
+    let pause: GuestPauseController
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -256,6 +262,7 @@ final class GuestSession: ObservableObject {
     private var vmConfiguration: GuestConfiguration?
 #if canImport(VanVM)
     private var sink: VMPeripheralSink?
+    private var pauser: VMPauser?
 #endif
     // a start's instance is being prepared (no boot yet), and a stop was
     // asked for meanwhile
@@ -296,11 +303,18 @@ final class GuestSession: ObservableObject {
         return false
     }
 
-    init() {
+    init(pause: GuestPauseController = GuestPauseController()) {
         let bridges = GuestBridges()
         self.bridges = bridges
+        self.pause = pause
         box = CallbackBox(bridges: bridges)
         box.session = self
+        pause.onLog = { [weak self] line in self?.log(line) }
+        pause.onChange = { [weak self] on in
+            guard let self else { return }
+            self.paused = on
+            self.updateAdbNetwork()
+        }
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
         bridges.fingerprint.onLog = { [weak self] line in self?.log(line) }
@@ -309,6 +323,39 @@ final class GuestSession: ObservableObject {
     }
 
     // ---- lifecycle ----
+
+    /// The guest's run can be paused: made, and its kernel booting or
+    /// running (between the runs of a reboot the pause asks again)
+    private var canPause: Bool {
+        guard vmMade else { return false }
+        switch phase {
+        case .booting, .running, .rebooting: return true
+        default: return false
+        }
+    }
+
+    /// A guest is made (van_vm_create())
+    private var vmMade: Bool {
+#if canImport(VanVM)
+        vm != nil
+#else
+        false
+#endif
+    }
+
+    /// ADB over the network listens while Android runs and is not paused
+    /// (and the app is in the foreground: GuestAdbNetwork)
+    private func updateAdbNetwork() {
+        adbNetwork.setRunning(phase == .running && !paused)
+    }
+
+    /// The app's scene phase: the frames and the host bridges follow the
+    /// foreground (setForeground()), and the guest pauses 2 s into the
+    /// background and resumes when the app is active again (GuestPause)
+    func scenePhase(_ phase: GuestAppPhase) {
+        setForeground(phase != .background)
+        pause.phaseChanged(phase)
+    }
 
     private func holdActivity(_ on: Bool) {
 #if os(macOS)
@@ -433,7 +480,12 @@ final class GuestSession: ObservableObject {
                 return
             }
             vmConfiguration = config
-            if let vm { files.target = VMFileService(vm.pointer) }
+            if let vm {
+                files.target = VMFileService(vm.pointer)
+                let p = VMPauser(vm.pointer)
+                pauser = p
+                pause.attach(p)
+            }
             adbNetwork.attach(vm)
         }
         guard let vm else { return }
@@ -504,6 +556,10 @@ final class GuestSession: ObservableObject {
         (files.target as? VMFileService)?.invalidate()
         files.target = GuestFilesUnavailable()
         adbNetwork.attach(nil)
+        // a pause or resume in progress ends first; none starts after
+        pauser?.invalidate()
+        pauser = nil
+        pause.attach(nil)
         van_vm_destroy(handle.pointer)
         vm = nil
     }

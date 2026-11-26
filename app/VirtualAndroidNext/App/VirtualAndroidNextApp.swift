@@ -81,10 +81,14 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             // no frames presented in the background (iOS refuses a
-            // background app's GPU work); in the session log: the guest's
-            // time there
-            guest.setForeground(phase != .background)
+            // background app's GPU work), and Android paused 2 s into it;
+            // in the session log: the guest's time there
             if guest.isActive { guest.log("app \(phase)") }
+            switch phase {
+            case .active: guest.scenePhase(.active)
+            case .inactive: guest.scenePhase(.inactive)
+            default: guest.scenePhase(.background)
+            }
         }
         // the "Fit this screen" display's size, before the first start
         .background(ScreenMetricsReader { model.measured($0) })

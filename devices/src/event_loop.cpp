@@ -37,6 +37,33 @@ bool EventLoop::started() const
 
 EventLoop::~EventLoop() { stop(); }
 
+void EventLoop::pause()
+{
+    std::lock_guard lock(mutex_);
+    paused_ = true;
+}
+
+void EventLoop::resume()
+{
+    {
+        std::lock_guard lock(mutex_);
+        paused_ = false;
+    }
+    wake_.notify_all();
+}
+
+bool EventLoop::paused() const
+{
+    std::lock_guard lock(mutex_);
+    return paused_;
+}
+
+uint64_t EventLoop::runs() const
+{
+    std::lock_guard lock(mutex_);
+    return runs_;
+}
+
 void EventLoop::post(std::function<void()> task)
 {
     {
@@ -81,9 +108,15 @@ void EventLoop::run()
 {
     std::unique_lock lock(mutex_);
     while (!stopping_) {
+        if (paused_) {
+            // held: no wake-up until the resume or the stop
+            wake_.wait(lock, [this] { return stopping_ || !paused_; });
+            continue;
+        }
         if (!tasks_.empty()) {
             auto task = std::move(tasks_.front());
             tasks_.pop_front();
+            runs_++;
             lock.unlock();
             task();
             task = nullptr;  // captures are destroyed without the loop lock
@@ -94,6 +127,7 @@ void EventLoop::run()
         if (!timers_.empty() && timers_.begin()->first.first <= now) {
             auto node = timers_.extract(timers_.begin());
             timer_deadline_.erase(node.key().second);
+            runs_++;
             lock.unlock();
             node.mapped()();
             node.mapped() = nullptr;

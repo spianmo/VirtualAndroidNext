@@ -63,6 +63,19 @@ public:
     void start();
     bool started() const;
 
+    // Holds the loop (the guest is paused): after the task or callback
+    // that runs now, none runs until resume(), and the thread waits without
+    // waking up. Tasks posted and timers armed meanwhile are kept, and a
+    // timer whose deadline passed meanwhile runs at the resume, as after a
+    // suspension of the process. stop() still stops a held loop. Returns at
+    // once; idempotent; any thread.
+    void pause();
+    void resume();
+    bool paused() const;
+    // Tasks and timer callbacks run so far (it does not move while held).
+    // Any thread.
+    uint64_t runs() const;
+
     bool on_loop_thread() const { return std::this_thread::get_id() == thread_id_; }
 
 private:
@@ -77,7 +90,9 @@ private:
     std::map<std::pair<uint64_t, uint64_t>, TimerCallback> timers_;  // (deadline, id)
     std::unordered_map<uint64_t, uint64_t> timer_deadline_;          // id -> deadline
     uint64_t next_id_ = 1;
+    uint64_t runs_ = 0;
     bool stopping_ = false;
+    bool paused_ = false;
     bool exited_ = false;
     std::thread::id thread_id_;
     std::thread thread_;

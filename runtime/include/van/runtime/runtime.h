@@ -135,6 +135,23 @@ public:
     // The adb forward's port (option adb.forward), 0 without one
     uint16_t adb_port() const;
 
+    // The guest is paused (its kernel's vCPUs parked: van_vm_pause()):
+    // the device loops hold (the queues' work, the models' timers, the
+    // pipe services' timers, the sound card's pacing), keeping what is
+    // posted and armed for the resume, and their threads wait without
+    // waking up. The host's ends that are not loops (the adb forward, the
+    // network backends, the console sinks) go on: what reaches the guest
+    // meanwhile waits in its queues. stop() lets held loops run again
+    // first. No-op before start() and after stop(); idempotent. Any
+    // thread (under current_lock(), shared).
+    void pause();
+    void resume();
+    bool paused() const { return paused_.load(std::memory_order_acquire); }
+    // The device loops' tasks and timer callbacks run so far (the virtio
+    // queues', the models', the sound card's): it does not move while
+    // paused. Any thread (under current_lock(), shared).
+    uint64_t loop_runs() const;
+
     const Config& config() const { return config_; }
     UserMode mode() const { return mode_; }
     devices::GuestMemory& memory() { return memory_; }
@@ -150,6 +167,10 @@ public:
     // timers that the guest's reply may need run on this thread; use a
     // thread of the extension's own (start_host_thread()).
     devices::EventLoop& loop() { return *device_loop_; }
+    // The virtio queues' loop and the sound card's (null without the
+    // sound device), for the pause's tests; extensions post to loop()
+    devices::EventLoop& virtio_loop() { return *virtio_loop_; }
+    devices::EventLoop* sound_loop() { return sound_loop_.get(); }
     const std::vector<uint8_t>& dtb() const { return dtb_; }
 
     // The endpoint for the console port of this name (on either console),
@@ -231,6 +252,7 @@ private:
     std::unique_ptr<WorkingSet> working_set_;
     bool started_ = false;
     bool stopped_ = false;
+    std::atomic<bool> paused_{false};
 };
 
 // The signal mask of a host thread (start_host_thread(), the loops, the

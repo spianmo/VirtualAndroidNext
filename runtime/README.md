@@ -144,6 +144,18 @@ frames).
 - `van_um_host_stop()` (the kernel's exit path; idempotent): extensions'
   `stop`, forwards, the network backends, the loops, then the board (and
   the Wi-Fi radio after it, which logs its counts), then disk flushes.
+- `Runtime::pause()` and `resume()` (the in-process guest's pause, with
+  its kernel's vCPUs parked): the three device loops (`van-virtio`,
+  `van-devices` with the pipe services' timers, the sound card's) hold,
+  keeping what is posted and armed for the resume, and their threads
+  wait without waking up (`runtime: paused: 3 device loops hold
+  (virtio, devices, sound)`, the loops held; `Runtime::loop_runs()`, the
+  loops' tasks and timer callbacks run, does not move meanwhile); the
+  host's ends that are no loops (the adb forward, the network backends,
+  the console sinks, the stdin pump) go on, and what they pass to the
+  guest meanwhile waits in its queues. `stop()` of a held runtime lets
+  the loops run again first, so the stop's work runs as for a guest
+  that runs.
 - `destroy_current()` (the freestanding kernel's host, when a run ended):
   stops the runtime if the kernel did not and deletes it, so the next run
   of the process makes a new one. `current_lock()` guards `current()`
@@ -676,6 +688,33 @@ go on the kernel's command line quoted, as van-run's.
   power cut for its file systems). The guest's RAM then leaves the
   process's footprint, and the engine goes with the run; the renderer
   stays. `van_vm_start()` then boots again in the same process.
+- A pause (`van_vm_pause(timeout_ms)`; an application in the background)
+  holds the run where it is, as a phone's suspend to RAM: the kernel's
+  host parks every vCPU (`van_kernel_host_pause()`, The freestanding
+  kernel, below), then the device loops hold (`Runtime::pause()`); no
+  guest code runs and the threads of the guest wait without waking up
+  (the renderer's threads are the guest's work: without posts they
+  wait; no frame comes, the last one stays). The guest's monotonic
+  clock stands still; at `van_vm_resume()` (the device loops first,
+  then the vCPUs) its boot and real-time clocks gain the time paused
+  (the guest's log: `host suspended for N s: the boot and real-time
+  clocks gained it`). The state stays the run's (`BOOTING`, `RUNNING`);
+  `van_vm_info` says `paused`, counts the pauses since the start, their
+  time, the vCPUs' engine runs and the device loops' runs (neither moves
+  while paused). The
+  host peripherals' pushes (sensors, location, camera frames) are
+  dropped while paused; the audio rings stay as they are. The adb
+  forward and adb on the network keep listening; what they pass to the
+  guest waits in its queues (a connection may wait for the resume, or
+  time out on the computer's side). A pause refused changes nothing:
+  `VAN_VM_PAUSE_E_NOT_RUNNING` (stopped, failed, stopping),
+  `VAN_VM_PAUSE_E_LOADING` (starting, a run's own end or between the runs
+  of a reboot: the caller may ask again; a run that ended for good, a
+  halt or a failure, is `NOT_RUNNING` at the next ask),
+  `VAN_VM_PAUSE_E_TIMEOUT` (not every vCPU parked at once in time: the
+  guest runs on); a second pause returns 0.
+  A stop while paused ends the run as from running, and the run's end
+  ends the pause. Nothing of the guest's settings or data changes.
 - Displays: each start's display is its instance's (boot.json's skin
   and density, as prepare made them); the process's renderer takes it at
   the run's start (Android extension, above), so a start after a stop, in
@@ -797,6 +836,31 @@ first run's renderer at its display (`van_vm_info`'s display, the frames
 and the surface of that size equal to the readback, `wm size` and `wm
 density` in the guest, the runtime log's line of the renderer of an
 earlier run), and the probe lives through all three.
+`runtime-vm-darwin-pause` (integration, macOS, `vm-test.py --pause 30`)
+pauses a booted guest for 30 s: a pause before the start refused as
+`NOT_RUNNING`; the pause holds (`van_vm_info` paused, state `RUNNING`), a
+second one answers at once; over the 30 s the probe's process takes at
+most 0.3 s of CPU time (`getrusage`, every thread; about 0.03 s on an M2
+Max, against about half a core running), no engine run starts, the
+device loops run nothing (`van_vm_info`'s `loop_runs`) and no frame
+comes; after the resume the pause is counted (one, its time), adb
+answers, the guest's boot clock (`/proc/uptime`) gained the host's time
+within 3 s and its monotonic clock (`/proc/timer_list`, adbd as root)
+left the pause out within 3 s, `kernel.log` has the host's pause and
+resume and the kernel's `host suspended for N s` with N the time paused,
+`runtime.log` the hold of the three device loops (`3 device loops hold
+(virtio, devices, sound)`) and their run, and they run again; a tap
+brings a frame; a
+stop while paused stops the guest, and a pause after it is refused.
+`runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
+`tests/vm/test_vm_image.cpp`) check the same API on the kernel host's
+stand-in image: refused before a start, `LOADING` or held right after
+it, held during the boot (`BOOTING`) with no engine run and no CPU time,
+resumed and counted, stopped while paused; a pause of vCPUs that never
+reach a stop point fails with `VAN_VM_PAUSE_E_TIMEOUT` and its reason,
+the guest running on; `-pause-end`: a pause while a run ends by itself
+(the image's end mode, which asks for a reboot) is `LOADING` with `the
+run ends by itself`, as is every ask over the reboots that follow.
 `runtime-android-renderer` (unit) checks the extension's side with the
 stand-in renderer: the display given to the kept renderer once per change,
 `renderer_serves()`, a refused display failing the run's start, a display
@@ -1977,6 +2041,36 @@ error (`van-kernel: a vCPU still runs; the kernel cannot run again in this
 process`), and the window, the engine and the device runtime stay
 (`van_kernel_host_running()` stays nonzero). The kernel's state is
 discarded.
+A pause (`van_kernel_host_pause(timeout_ms)`, any thread, one call at a
+time with the resume) parks every vCPU at the same stop points: a vCPU
+parked waits up to 2 ms for the others and otherwise goes back to the
+kernel to park again at its next stop point, as for a stop; once every
+vCPU that runs the kernel is parked at the same time the pause holds and
+each one stays parked, running no kernel code, until
+`van_kernel_host_resume()` (`van-kernel: paused: N vCPUs parked in N
+ms`). Meanwhile the guest's monotonic clock stands still (below), the
+platform timer is disarmed, and the heartbeat and the stall watchdog
+wait without waking up, so the kernel's host takes no CPU time; the
+device runtime is the caller's (the in-process guest pauses its loops:
+The in-process guest). The pause waits at most `timeout_ms` for the hold;
+otherwise it takes the request back, the vCPUs run on and it fails with
+`N of M vCPUs parked at once within T ms` (`van-kernel: no pause: ...;
+the kernel runs on`; `VAN_KERNEL_HOST_PAUSE_E_TIMEOUT`); it also fails,
+changing nothing, with no kernel running (`_NO_RUN`), before the
+kernel's entry (`_STARTING`, `the kernel has not started`), once a stop
+was asked for (`_STOPPING`, `the kernel is stopping`: a request or the
+kernel's fatal end) and when the run ends by itself, its vCPUs gone from
+the kernel before they parked (`_ENDING`, `the run ends by itself`: a
+halt, a reboot); a second pause returns 0. The resume counts the time
+since the pause as suspended time (`van-kernel: resumed after N ms
+paused (M ms suspended in all)`), arms
+the timer again and raises `VAN_BRIDGE_PENDING_RESUMED`. A stop request
+while paused ends the run as from running: the parked vCPUs take it at
+their stop points (`van-kernel: the run ended while paused, N ms after
+the pause`). A pause right after a resume holds as well: a vCPU that has
+not left its stop point since the resume is parked for it.
+`van_kernel_host_get_stats()` counts the pauses, their time, the vCPUs'
+engine runs of guest code and the vCPUs parked for a pause now.
 The kernel's fatal end (the bridge's `fatal()`, which a panic reaches:
 UML's panic notifier calls `os_dump_core()`) ends the run, not the
 process, when it comes on a vCPU outside an engine run: the host logs
@@ -2127,7 +2221,14 @@ The bridge's errors are Linux errno values on both.
   the system's sleep, logged (`van-kernel: the host's system slept for N
   ms (M ms in all)`), added to `time_suspended` and raised the same way
   (M is `time_suspended`). The time before the heartbeat starts
-  (loading) is not watched. Every vCPU has its own timer (`timer_set`
+  (loading) is not watched. A pause is a suspension the host knows of, as
+  a phone's suspend to RAM: from the pause the guest's monotonic clock
+  reads the time of the pause and no gap is looked for, and the resume
+  adds the host time since the pause to `time_suspended` and raises
+  `VAN_BRIDGE_PENDING_RESUMED` (the kernel's boot and real-time clocks
+  gain it, its monotonic clock does not), once, also when the process was
+  suspended during the pause (an iOS application in the background); the
+  system's sleep during a pause is the continuous clock's, as always. Every vCPU has its own timer (`timer_set`
   takes the vCPU); one platform timer is armed at the earliest deadline
   of them all and, when it fires, raises the timer bit of every vCPU
   whose deadline the guest's clock has reached (a period moves that

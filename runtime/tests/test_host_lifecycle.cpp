@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // runtime-host-lifecycle: the pieces of the host's lifecycle (roadmap H1)
-// that need no kernel: the guest's clock across suspensions of the process
-// and sleeps of the host's system (guest_clock.h, on host clocks the test
+// that need no kernel: the guest's clock across suspensions of the process,
+// pauses of the guest and sleeps of the host's system (guest_clock.h, on host clocks the test
 // moves, and on the platform's clocks), the platform timer
 // armed again from its own callback (as the host does when a deadline
 // armed before a suspension comes early), the vCPU hint's scheduling class
@@ -247,6 +247,152 @@ TEST(clock_counts_the_systems_sleep_as_suspended)
     c.watch();
     CHECK(c.suspended() == before + GuestClock::kSleep + kMs + kS);
     CHECK(c.now() == t2);
+}
+
+TEST(clock_stands_still_while_paused)
+{
+    // a pause of the guest (every vCPU parked): the monotonic clock stands
+    // at the time of the pause and goes on from it; the pause is suspended
+    // time (the kernel's boot and real-time clocks gain it), counted once
+    // also when the process was suspended in it (an iOS application in the
+    // background), and a sleep of the system in it is the sleep's
+    g_host = 9000 * kS;
+    g_sleep = 0;
+    g_suspended_calls = g_slept_calls = 0;
+    GuestClock c(host_now, on_suspended, host_continuous);
+    c.start();
+    g_host += 50 * kMs;
+    const uint64_t t0 = c.now();
+    CHECK(!c.paused());
+    CHECK(c.unpause() == 0);
+    c.pause();
+    CHECK(c.paused());
+    c.pause();  // a second pause() does nothing
+    for (int i = 0; i < 10; i++) {
+        g_host += 50 * kMs;
+        CHECK(c.now() == t0);
+    }
+    // the process suspended during the pause: no gap is looked for
+    g_host += 600 * kS;
+    c.watch();
+    CHECK(c.now() == t0);
+    CHECK(c.suspensions() == 0);
+    CHECK(g_suspended_calls == 0);
+    CHECK(c.to_host(t0) == 9000 * kS + 50 * kMs);
+    const uint64_t ns = c.unpause();
+    CHECK(ns == 600 * kS + 500 * kMs);
+    CHECK(!c.paused());
+    CHECK(c.pauses() == 1 && c.paused_ns() == ns);
+    CHECK(c.suspended() == ns);
+    CHECK(c.suspensions() == 0);
+    // the guest's clock goes on from the time of the pause
+    CHECK(c.now() == t0);
+    g_host += 30 * kMs;
+    CHECK(c.now() == t0 + 30 * kMs);
+    // a deadline armed before the pause is that much later in host time
+    CHECK(c.to_host(t0 + 30 * kMs) == g_host.load());
+    // a pause with a sleep of the system in it: the pause's host time is
+    // the monotonic clock's (no sleep in it), the sleep is the sleep's
+    c.pause();
+    g_host += 5 * kS;
+    g_sleep += 3600 * kS;
+    const uint64_t second = c.unpause();
+    CHECK(second == 5 * kS);
+    g_host += 50 * kMs;
+    c.watch();
+    CHECK(c.sleeps() == 1 && c.slept() == 3600 * kS);
+    CHECK(c.suspended() == ns + second + 3600 * kS);
+    CHECK(c.pauses() == 2 && c.paused_ns() == ns + second);
+    CHECK(c.now() == t0 + 30 * kMs + 50 * kMs);
+    // after the pause a suspension of the process counts as before
+    g_host += 10 * kS;
+    c.now();
+    CHECK(c.suspensions() == 1);
+    CHECK(c.suspended() == ns + second + 3600 * kS + 10 * kS - GuestClock::kHeartbeat);
+}
+
+TEST(clock_paused_while_others_read)
+{
+    // readers on other threads across pauses: never backwards, and still
+    // while paused
+    g_host = 11000 * kS;
+    GuestClock c(host_now, on_suspended);
+    c.start();
+    std::atomic<bool> stop{false};
+    std::atomic<int> backwards{0};
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; t++) {
+        readers.emplace_back([&] {
+            uint64_t last = 0;
+            while (!stop.load()) {
+                const uint64_t v = c.now();
+                if (v < last) backwards++;
+                last = v;
+            }
+        });
+    }
+    uint64_t moved_while_paused = 0;
+    for (int i = 0; i < 200; i++) {
+        c.pause();
+        const uint64_t at = c.now();
+        g_host += 2 * kS;
+        std::this_thread::yield();
+        moved_while_paused += c.now() - at;
+        c.unpause();
+        g_host += kMs;
+        std::this_thread::yield();
+    }
+    stop = true;
+    for (auto& r : readers) r.join();
+    CHECK(backwards.load() == 0);
+    CHECK(moved_while_paused == 0);
+    CHECK(c.pauses() == 200);
+    CHECK(c.suspensions() == 0);
+}
+
+// A reader that looked at the pause flag before the pause and at the host
+// clock after it (late meanwhile): the host time it read is not the guest's
+namespace {
+std::atomic<bool> g_late_reader_in_host{false}, g_late_reader_go{false};
+thread_local bool t_late_reader = false;
+uint64_t host_late_reader()
+{
+    if (t_late_reader) {
+        t_late_reader = false;
+        g_late_reader_in_host = true;
+        while (!g_late_reader_go.load()) std::this_thread::yield();
+    }
+    return g_host.load();
+}
+}  // namespace
+
+TEST(clock_read_late_across_the_start_of_a_pause)
+{
+    // the reader enters now() running, and reads the host clock only once
+    // the pause began and 2 s of host time went by: it gets the pause's
+    // time, and the clock still stands at it
+    g_host = 12000 * kS;
+    GuestClock c(host_late_reader, on_suspended);
+    c.start();
+    const uint64_t t0 = c.now();
+    uint64_t read = 0;
+    std::thread reader([&] {
+        t_late_reader = true;
+        read = c.now();
+    });
+    while (!g_late_reader_in_host.load()) std::this_thread::yield();
+    c.pause();
+    const uint64_t at = c.now();
+    g_host += 2 * kS;
+    g_late_reader_go = true;
+    reader.join();
+    CHECK(at == t0);
+    CHECK(read == at);
+    CHECK(c.now() == at);
+    c.unpause();
+    CHECK(c.now() == at);
+    CHECK(c.paused_ns() == 2 * kS);
+    CHECK(c.suspensions() == 0);
 }
 
 TEST(clock_on_the_platforms_clocks)

@@ -117,6 +117,43 @@ int64_t van_kernel_host_run(const struct van_kernel_host_options *options,
  */
 int van_kernel_host_request_stop(void);
 
+/* van_kernel_host_pause()'s failures; the kernel runs on as before */
+#define VAN_KERNEL_HOST_PAUSE_E_NO_RUN (-1)	/* no kernel runs (before a run, between two, after) */
+#define VAN_KERNEL_HOST_PAUSE_E_STARTING (-2)	/* the run's kernel has not been entered yet */
+#define VAN_KERNEL_HOST_PAUSE_E_STOPPING (-3)	/* a stop was asked for (a request, the kernel's fatal end) */
+#define VAN_KERNEL_HOST_PAUSE_E_ENDING (-4)	/* the run ends by itself: its vCPUs left (a halt, a reboot) */
+#define VAN_KERNEL_HOST_PAUSE_E_TIMEOUT (-5)	/* not every vCPU parked at once within timeout_ms */
+
+/*
+ * Pauses the running kernel (any thread): every vCPU parks at its next idle
+ * wait, engine run or timer change, as for a stop, and once all of them are
+ * parked at once they stay there, running no kernel code, until
+ * van_kernel_host_resume() (runtime/README.md, The freestanding kernel);
+ * meanwhile the guest's monotonic clock stands still, the platform timer is
+ * disarmed and the heartbeat and the stall watchdog wait. Waits at most
+ * timeout_ms for every vCPU to park: 0 once paused (also when it was
+ * already); else a VAN_KERNEL_HOST_PAUSE_E_* code with the reason in error
+ * ("no kernel runs", "the kernel has not started", "the kernel is
+ * stopping", "the run ends by itself", "N of M vCPUs parked at once within
+ * T ms"), and the kernel runs on as before. The device runtime is not
+ * paused (its caller's: the in-process guest pauses its loops). A stop
+ * request while paused ends the run as from running (the vCPUs leave at
+ * their stop points). One call at a time with van_kernel_host_resume()
+ * (they serialize).
+ */
+int van_kernel_host_pause(uint64_t timeout_ms, char *error, size_t error_size);
+
+/*
+ * Ends a pause (any thread): the time since the pause is suspended time,
+ * which the guest's monotonic clock leaves out and the kernel adds to its
+ * boot and real-time clocks (VAN_BRIDGE_PENDING_RESUMED), the timer is
+ * armed again and the vCPUs run on. 0, also when nothing was paused.
+ */
+int van_kernel_host_resume(void);
+
+/* Nonzero while the kernel is paused (any thread) */
+int van_kernel_host_paused(void);
+
 /*
  * Nonzero while a run is in progress, and for the rest of the process after
  * a run that returned with a vCPU that never left the kernel (any thread):
@@ -179,6 +216,19 @@ struct van_kernel_host_stats {
 	uint64_t vcpus_started;
 	uint64_t shootdowns;
 	uint64_t shootdown_stops;
+	/*
+	 * Pauses (van_kernel_host_pause() to its resume or the run's end) of
+	 * the process and their host time in ns (in suspended_ns); the vCPUs'
+	 * engine runs of guest code in the run in progress or the last one
+	 */
+	uint64_t pauses;
+	uint64_t paused_ns;
+	uint64_t engine_runs;
+	/*
+	 * The vCPUs parked at their stop points for a pause now (every vCPU
+	 * in the kernel while paused)
+	 */
+	uint64_t pause_parked;
 };
 
 /*

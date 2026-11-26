@@ -31,12 +31,13 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
-| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestStart.swift` the start they make, the permission prompts allowed |
+| `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestPauseDeviceUITests.swift` the iPhone's side of `scripts/device-pause-test.sh` (Android paused in the background); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone; `HomeUITests`, `LibraryUITests`, `GuestFilesUITests`, `GuestKeyboardUITests` (The guest on the iPhone) |
 | `scripts/device-adb-network-test.sh` | ADB over the network on the connected iPhone with this Mac's adb as the computer (The guest on the iPhone) |
+| `scripts/device-pause-test.sh` | Android paused in the background on the connected iPhone, checked in the guest and in the session log (The guest on the iPhone) |
 | `scripts/notices.py` | the notices of the embedded binaries: `stage` (by `build-core.sh --runtime`), `check` (by `install-device.sh`) |
 | `Tests/Scripts/` | `test_notices.py` (`app-notices`), `test_ui_results.py` (`app-ui-results`), `test_localization.py` (`app-localization`) |
 | `scripts/check-localization.py` | the String Catalogs, the Swift literals and the compiler's extracted keys (Localization) |
@@ -413,6 +414,41 @@ guest), development-signed with both kernel entitlements (Signing).
   (iOS refuses a background app's GPU work): the last one that came
   meanwhile is shown on return. The device stays awake while a guest runs
   (the idle timer is off).
+- Background: Android pauses while the app is in the background
+  (`GuestPauseController`, `GuestPause.swift`; `van_vm_pause()`,
+  runtime/README.md, The in-process guest). 2 s after the scene went to
+  the background (not while it is only inactive: Control Center, the
+  app switcher, a notification pulled down, nor for a shorter stay) the
+  guest's run pauses: every vCPU parked, the device loops held, no CPU
+  time taken, its monotonic clock still; the pause runs under a
+  background task of iOS's, begun when the app went to the background
+  and ended once the pause answered, so it completes before iOS
+  suspends the process. When the scene is active again the guest resumes
+  at once (its boot and real-time clocks gain the time paused, as after a
+  phone's suspend to RAM); the display shows the last frame at once and
+  the guest's fresh frames after the resume. A pause asked while the
+  kernel is loaded (a start, a reboot, also one Android asked for) is
+  asked again each second, up to 10 times while the app stays in the
+  background; a pause whose vCPUs do not all park within 5 s leaves
+  Android running (iOS then suspends the process with the guest in it,
+  as without the pause). The pause and the resume run in their order on
+  a queue of their own, never on the main thread: a return while a pause
+  still waits for the vCPUs resumes Android after it, and a new stay in
+  the background meanwhile has its own background task from its start
+  and its own pause once that one answered. ADB over the network stops listening in the background and
+  while paused, and listens again on the return. Stop, Restart and Close
+  work while paused (Stop and Restart end the paused run; the app ends
+  the guest when it quits). The session log has each pause and resume
+  with its time, how long the app had been in the background, and the
+  process's CPU time at the pause and over it (`pause: Android paused
+  after 2.0 s in the background, in N ms; ...`, `resume: Android resumed
+  in N ms after N s paused; the process's CPU time over the pause N s
+  (N% of a core) in N s in the background, N s to the resume`: the
+  background's share up to the scene's leaving it, then the whole, with
+  the app's own drawing on the return; `resume: the busiest threads in
+  the background: <thread> N s, ...`, the threads by their names), or why
+  Android runs on. There is no setting to keep Android running in the
+  background (iOS suspends a background app anyway).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
@@ -479,6 +515,7 @@ guest), development-signed with both kernel entitlements (Signing).
   (`ProcessInfo.thermalState`) at boot completion and 60 s later, the
   frames shown, the app's scene phase
   changes while a guest runs and the frames that came in the background,
+  each pause and resume of the guest (Background),
   the host peripherals' plan, the first vibrations and each bridge's
   state at the end (Host bridges); `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
@@ -496,6 +533,7 @@ app/scripts/device-ui-test.sh <output dir> [--adb-port 5555] [--files-apk <Basic
     [--build-only | --prebuilt]
 app/scripts/device-adb-network-test.sh build <output dir>
 app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <host:port>]
+app/scripts/device-pause-test.sh <output dir> [--image <name>] [--build-only | --prebuilt]
 ```
 
 - `push-image.sh` copies the image directory (1.8 GB for API 37.0 r6)
@@ -536,6 +574,21 @@ app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <ho
   127.0.0.1:5555; `iproxy -s 127.0.0.1 15555:5555` forwards it over USB to
   the Mac, where `runtime/scripts/adb.py --port 15555 shell <command>`
   reaches it.
+- `device-pause-test.sh` checks Android's pause in the background
+  (Background, above): it builds the app and `GuestPauseDeviceUITests`
+  alone, runs it on the iPhone (`TEST_RUNNER_VAN_UI_PAUSE=1`): the app
+  launched with `-VANAutoStart YES` and the guest's adb forward on the
+  device's 127.0.0.1:15573, the boot completed, the home button, the
+  guest's adb not answering within 10 s 20 s into the background, the app
+  activated after 60 s (`VAN_UI_PAUSE_SECONDS`), the same boot id, adb
+  answering, the guest's boot clock on by the time away (within 5 s) and,
+  where `su` runs, its monotonic clock by at most 10 s of it, then the
+  guest's Home key and new frames shown (the settings sheet's count);
+  then it copies the app's `session.log` and checks the background, the
+  pause within 3.5 s of it, the process's CPU time over the pause in the
+  background below 1% of a core and the resume, and prints the busiest
+  threads in the background. `--build-only` and `--prebuilt` as for
+  `device-ui-test.sh`.
 - `device-adb-network-test.sh` checks ADB over the network with the Mac
   as the computer on the iPhone's Wi-Fi: `build` builds the app and its UI
   tests (no device), `run` runs `GuestAdbNetworkDeviceUITests` on the
@@ -661,7 +714,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   landscape: the display's frame as before and the power button's icon
   turned a quarter (its image against the portrait one; a screenshot),
   then portrait again; the app in the background for 60 s (the home
-  button) and back: the guest still running, its boot completed and its
+  button; Android pauses there: Background) and back: the guest still
+  running, its boot completed and its
   boot id as before, the launcher with the focus after the Home key, the
   display lit and more frames than before the background (the settings
   sheet's Frames; a screenshot; an app XCUITest launched is not
@@ -2011,10 +2065,18 @@ reached the guest in a test (only the decision which keys go is
 checked); the Android keyboard has been tried by hand on an iPhone
 (chosen, before it became the default), not in a test there (LatinIME's
 latency on the phone, a hardware keyboard with
-`show_ime_with_hard_keyboard` 1). Not yet in the iOS app: the app's background beyond the
-display (no frame is presented there and the host bridges pause, but the
-guest is not quiesced when the app leaves the foreground, and nothing
-stops it when the app ends; iOS suspends it: H1). The host bridges pass
+`show_ime_with_hard_keyboard` 1). In the background Android pauses
+(Background, under The guest on the iPhone; `GuestPauseTests` on macOS:
+the scene phases to pauses and resumes, the delay, a brief background
+and Control Center not pausing, a return during the pause, the retries
+while the kernel loads, a timeout, a stop while paused, the background
+task's end and expiry; the pause itself on the Mac in
+`runtime-vm-darwin-pause`; on an iPhone 17 Pro Max, iOS 27.2,
+`device-pause-test.sh` passes: paused 2.3 s into the background, the
+guest's adb silent there, the same boot after 60 s, its boot clock on by
+the time away and its monotonic clock not, 0.84% of a core in the
+background while paused; with the app XCUITest launched, which iOS does
+not suspend). The host bridges pass
 `GuestBridgesTests` (macOS and the Simulator) and, in the Simulator,
 `GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
 location, the accelerometer of the turned Simulator with the guest screen

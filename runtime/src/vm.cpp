@@ -73,6 +73,15 @@ struct van_vm {
     bool clipboard_set = false;
     std::atomic<bool> stop_requested{false};
     std::atomic<uint64_t> frames{0};
+    // a pause (van_vm_pause() to van_vm_resume() or the run's end): its
+    // start and the pauses since the start with their time (mu); paused
+    // mirrors it for the pushes, which take no lock
+    std::mutex pause_calls;  // one pause or resume at a time
+    bool pause_held = false;
+    std::chrono::steady_clock::time_point paused_at{};
+    uint32_t pauses = 0;
+    uint64_t paused_ms = 0;
+    std::atomic<bool> paused{false};
     uint32_t display_width = 0, display_height = 0, display_dpi = 0;
     bool has_host = false;  // van_vm_set_host()'s, for the next start
     van_vm_host host{};
@@ -184,6 +193,20 @@ void kernel_log(void*, const char* text, uint64_t len)
     }
 }
 
+// ---- pauses ----
+
+// The pause in progress ends (its resume, its run's end): its time counted
+void end_pause(van_vm* vm)
+{
+    std::lock_guard lock(vm->mu);
+    if (!vm->pause_held) return;
+    vm->pause_held = false;
+    vm->paused.store(false, std::memory_order_release);
+    vm->paused_ms += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - vm->paused_at)
+            .count());
+}
+
 // ---- the boot thread ----
 
 void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
@@ -212,6 +235,8 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
         o.log_opaque = nullptr;
         char error[512] = {};
         const int64_t rc = van_kernel_host_run(&o, error, sizeof(error));
+        // a pause ends with its run (a stop while paused)
+        end_pause(vm);
         // every carrier ended: nothing logs any more; else the log stays
         // open for the vCPU that still runs (for the process)
         if (!van_kernel_host_running()) {
@@ -466,6 +491,10 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;
+    vm->pauses = 0;
+    vm->paused_ms = 0;
+    vm->pause_held = false;
+    vm->paused.store(false);
     vm->error.clear();
     vm->state = VAN_VM_STARTING;
     lock.unlock();
@@ -544,15 +573,99 @@ VAN_VM_EXPORT int van_vm_get_info(van_vm* vm, van_vm_info* info)
         std::snprintf(info->error, sizeof(info->error), "%s", vm->error.c_str());
     }
     info->frames = vm->frames.load();
+    {
+        std::lock_guard lock(vm->mu);
+        info->paused = vm->pause_held ? 1 : 0;
+        info->pauses = vm->pauses;
+        info->paused_ms = vm->paused_ms;
+        if (vm->pause_held)
+            info->paused_ms += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                         std::chrono::steady_clock::now() - vm->paused_at)
+                                                         .count());
+    }
     info->vcpus = static_cast<uint32_t>(vm->vcpus);
     van_kernel_host_stats st{};
     st.size = sizeof(st);
-    if (van_kernel_host_get_stats(&st) == 0) info->vcpus_started = static_cast<uint32_t>(st.vcpus_started);
+    if (van_kernel_host_get_stats(&st) == 0) {
+        info->vcpus_started = static_cast<uint32_t>(st.vcpus_started);
+        info->engine_runs = st.engine_runs;
+    }
     std::snprintf(info->renderer, sizeof(info->renderer), "%s", android::renderer_name().c_str());
     with_runtime([&](Runtime& rt) {
         info->adb_port = rt.adb_port();
+        info->loop_runs = rt.loop_runs();
         return 0;
     });
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_pause(van_vm* vm, uint32_t timeout_ms, char* error, size_t error_size)
+{
+    if (!vm) return -1;
+    std::lock_guard calls(vm->pause_calls);
+    {
+        std::lock_guard lock(vm->mu);
+        if (vm->pause_held) return 0;
+        if (!vm->booting || vm->state == VAN_VM_STOPPED || vm->state == VAN_VM_FAILED) {
+            set_error(error, error_size, "the guest does not run");
+            return VAN_VM_PAUSE_E_NOT_RUNNING;
+        }
+        if (vm->state == VAN_VM_STOPPING || vm->stop_requested.load()) {
+            set_error(error, error_size, "the guest is stopping");
+            return VAN_VM_PAUSE_E_NOT_RUNNING;
+        }
+        if (vm->state == VAN_VM_STARTING || vm->state == VAN_VM_REBOOTING) {
+            set_error(error, error_size, "the guest's kernel is loading");
+            return VAN_VM_PAUSE_E_LOADING;
+        }
+    }
+    char why[256] = {};
+    const int kernel = van_kernel_host_pause(timeout_ms, why, sizeof(why));
+    if (kernel != 0) {
+        set_error(error, error_size, why);
+        if (kernel == VAN_KERNEL_HOST_PAUSE_E_TIMEOUT) return VAN_VM_PAUSE_E_TIMEOUT;
+        // the run ends or has not begun: a stop's (nothing to pause), else
+        // a run's own end (a reboot; a halt or a failure is the state the
+        // next ask finds) or the time between two runs or before one
+        return vm->stop_requested.load() ? VAN_VM_PAUSE_E_NOT_RUNNING : VAN_VM_PAUSE_E_LOADING;
+    }
+    // no kernel code runs: the device loops hold too, if the runtime is
+    // still the paused run's (a run's end clears the kernel's pause before
+    // its runtime goes, and a later run's runtime comes after that; a
+    // runtime that stopped holds nothing)
+    with_runtime([](Runtime& rt) {
+        if (van_kernel_host_paused()) rt.pause();
+        return 0;
+    });
+    std::lock_guard lock(vm->mu);
+    // a stop meanwhile ended the run and its pause (the run's end clears
+    // the kernel's pause before the boot thread's end_pause())
+    if (!van_kernel_host_paused()) {
+        set_error(error, error_size, "the guest is stopping");
+        return VAN_VM_PAUSE_E_NOT_RUNNING;
+    }
+    vm->pause_held = true;
+    vm->paused.store(true, std::memory_order_release);
+    vm->paused_at = std::chrono::steady_clock::now();
+    vm->pauses++;
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_resume(van_vm* vm)
+{
+    if (!vm) return -1;
+    std::lock_guard calls(vm->pause_calls);
+    {
+        std::lock_guard lock(vm->mu);
+        if (!vm->pause_held) return 0;
+    }
+    // the loops first: the vCPUs' first device work finds them running
+    with_runtime([](Runtime& rt) {
+        rt.resume();
+        return 0;
+    });
+    van_kernel_host_resume();
+    end_pause(vm);
     return 0;
 }
 
@@ -656,19 +769,25 @@ VAN_VM_EXPORT int van_vm_set_host(van_vm* vm, const van_vm_host* host, char* err
     return 0;
 }
 
+// The pushes are dropped while the guest is paused (nothing reads them)
+static bool pushes_dropped(van_vm* vm) { return vm->paused.load(std::memory_order_acquire); }
+
 VAN_VM_EXPORT int van_vm_sensor_event(van_vm* vm, int32_t sensor, const float* values, uint32_t count)
 {
+    if (vm && pushes_dropped(vm)) return 0;
     return vm && android::sensor_event(sensor, values, count) ? 0 : -1;
 }
 
 VAN_VM_EXPORT int van_vm_location_update(van_vm* vm, const van_vm_location* fix)
 {
+    if (vm && fix && pushes_dropped(vm)) return 0;
     return vm && fix && android::location_update(*fix) ? 0 : -1;
 }
 
 VAN_VM_EXPORT int van_vm_camera_frame(van_vm* vm, uint32_t index, const uint8_t* nv21, size_t len, uint32_t width,
                                       uint32_t height, int64_t timestamp_ns)
 {
+    if (vm && nv21 && pushes_dropped(vm)) return 0;
     return vm && android::camera_frame(index, nv21, len, width, height, timestamp_ns) ? 0 : -1;
 }
 
