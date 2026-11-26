@@ -1649,7 +1649,9 @@ on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
 the iPhone's low window with the app's defaults (no hardware timeout
 multiplier) and SELinux enforcing, and checks with the guest's tools
-(`tests/bridges/bridges-check.py`):
+(`tests/bridges/bridges-check.py`; on API 33 to 35 the stages those
+levels have, which `--stages` names: no modem, cellular, calls, uwb and
+keyboard stages, on 33 no bluetooth stage either: the script's header):
 
 - bluetooth (first, by default): the controller (Bluetooth, above) turned
   on by the stack's own enable at boot (`dumpsys bluetooth_manager`:

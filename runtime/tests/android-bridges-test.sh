@@ -333,6 +333,15 @@
 #                           [--stages "<names>"] [--keyboard default|host|guest]
 #                           [--bluetooth on|off] [--sim on|off]
 #
+# On the older supported levels (images/README.md, Support) not every stage
+# applies: API 33 to 35 have no radio HAL on the modem port (no modem,
+# cellular and calls stages) and no UWB port (no uwb), and their image's
+# show_ime_with_hard_keyboard is 1 (no keyboard stage: runtime-vm-darwin's
+# checks cover their keyboard); API 33's Bluetooth logs no discovery state
+# (no bluetooth stage); a caller names the others with --stages. The
+# camera providers' instances are read from an <fqname> or, on 33 and 34,
+# an interface's <instance>.
+#
 # --bluetooth off: the synthetic host offers no LE central
 # (VAN_BRIDGES_BLUETOOTH=off), as the app's Bluetooth switch off: the
 # controller has no radio, and the default stages leave out bluetooth-le.
@@ -671,8 +680,14 @@ stage_camera() {
 	local fq_r fq_g n try pics xy t new
 	[ "$(adb 'getprop vendor.qemu.sf.fake_camera' | tr -d '\r\n')" = none ] ||
 		fail "vendor.qemu.sf.fake_camera is not none"
-	fq_r=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml' | sed -n 's|.*<fqname>ICameraProvider/\(.*\)</fqname>.*|\1|p')
-	fq_g=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider*google*.xml' | sed -n 's|.*<fqname>ICameraProvider/\(.*\)</fqname>.*|\1|p')
+	# a provider's instance: its <fqname> (ICameraProvider/<instance>), or
+	# on older vendors (API 33, 34) its interface's <instance>
+	fq_r=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml' | tr -d '\r\n' |
+		sed -n -e 's|.*<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p;t' \
+			-e 's|.*<name>ICameraProvider</name> *<instance>\([^<]*\)</instance>.*|\1|p')
+	fq_g=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider*google*.xml' | tr -d '\r\n' |
+		sed -n -e 's|.*<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p;t' \
+			-e 's|.*<name>ICameraProvider</name> *<instance>\([^<]*\)</instance>.*|\1|p')
 	[ -n "$fq_r" ] && [ -n "$fq_g" ] || fail "no VINTF instances of the camera providers"
 	adb 'dumpsys media.camera' >"$out/camera-0.txt"
 	python3 -I -B "$check" providers "$out/camera-0.txt" "$fq_r" "$fq_g" || fail "camera providers"
