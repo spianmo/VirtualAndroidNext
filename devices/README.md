@@ -157,8 +157,9 @@ memory the device does not own); the device calls it with its lock held.
   malformed rings or chains set DEVICE_NEEDS_RESET and raise the config
   interrupt; status 0 resets. Edge mode pulses the line when new
   interrupt-status bits appear (stock DT flag 1). Notifications run on the
-  vCPU thread, or on an `Executor` if one is given; host events use
-  `run_locked()`.
+  vCPU thread, or on an `Executor` if one is given (after the device's
+  `queue_notify_inline()` on the vCPU thread, for work its driver spins
+  for); host events use `run_locked()`.
 - **virtio-blk**: IN, OUT, FLUSH, GET_ID (20-byte serial), DISCARD and
   WRITE_ZEROES (with UNMAP), read-only, seg_max, blk_size, topology, MQ
   advertisement. `FileBlockBackend` (pread/pwrite, hole punching) and
@@ -219,7 +220,9 @@ memory the device does not own); the device calls it with its lock held.
   the guest's buffer until then (the guest's writes block); a console port
   returns every buffer at once, as QEMU does (Linux's hvc `put_chars()`
   spins for it with interrupts off), and buffers up to `port_buffer` bytes,
-  dropping guest output beyond that. A handler may remove its own port
+  dropping guest output beyond that; with an executor the notifying vCPU
+  returns them while the buffer has half of its room or more and the
+  handler gets their bytes on the executor. A handler may remove its own port
   from a callback (freed after the outermost call). Hotplug sends
   PORT_ADD / PORT_REMOVE. `stock_ports(api)`: 31+ hvc0 and hvc1 (console
   ports 0, 1) and "bluetooth"; 36+ also "uwb" (console port 2, hvc2) before

@@ -69,9 +69,10 @@ public:
         // asserted while the interrupt status is non-zero.
         IrqTrigger trigger = IrqTrigger::Edge;
         // If set, queue notifications are handled on this executor instead of
-        // the notifying vCPU thread. A task the executor destroys without
-        // running (it stopped) releases its bookkeeping, and the next
-        // QueueNotify posts a new one.
+        // the notifying vCPU thread (after the device's queue_notify_inline()
+        // on that thread). A task the executor destroys without running (it
+        // stopped) releases its bookkeeping, and the next QueueNotify posts a
+        // new one.
         Executor* executor = nullptr;
         uint32_t vendor_id = kQemuVendorId;
     };

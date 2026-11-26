@@ -333,6 +333,7 @@ void VirtioMmioTransport::kick(unsigned index)
         device_->queue_notify(*this, index);
         return;
     }
+    device_->queue_notify_inline(*this, index);
     if (!q.kick_pending.expired()) {
         return;  // a posted task will see this notification's buffers
     }

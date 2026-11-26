@@ -583,6 +583,44 @@ void VirtioConsole::drain_out(VirtioTransport& t, ConsolePort& p)
     }
 }
 
+// A console port's output on the notifying vCPU: its buffers are returned
+// and their bytes kept for the handler, which the executor's drain_out()
+// gives them to, while the host buffer has half of its room or more (below
+// that the executor returns them after delivering, as without it).
+void VirtioConsole::take_console_out(VirtioTransport& t, ConsolePort& p)
+{
+    DescriptorChain chain;
+    bool pushed = false;
+    while (!p.removed_ && p.held_data_.size() - p.held_off_ <= options_.port_buffer / 2) {
+        SplitVirtqueue* q = t.queue(console::out_queue(p.id()));
+        if (!q) break;
+        const SplitVirtqueue::Pop r = q->pop(chain);
+        if (r == SplitVirtqueue::Pop::Empty) break;
+        if (r == SplitVirtqueue::Pop::Error) {
+            t.device_error(q->error().c_str());
+            return;
+        }
+        std::vector<uint8_t> data(chain.readable_bytes);
+        const size_t got = chain.read(t.memory(), 0, data.data(), data.size());
+        data.resize(got);
+        q->push(chain.head, 0);
+        pushed = true;
+        // Nobody on the host side: the data is dropped, as QEMU does.
+        if (p.handler_ && p.config_.host_open && !data.empty()) buffer_console(p, std::move(data));
+    }
+    if (pushed) t.notify_used(console::out_queue(p.id()));
+}
+
+void VirtioConsole::queue_notify_inline(VirtioTransport& t, unsigned index)
+{
+    Scope scope(*this);
+    if (index == console::kControlIn || index == console::kControlOut || index % 2 == 0) return;
+    auto it = ports_.find(index < 2 ? 0 : index / 2 - 1);
+    if (it == ports_.end()) return;
+    ConsolePort& p = *it->second;
+    if (p.config_.console && !p.delivering_) take_console_out(t, p);
+}
+
 void VirtioConsole::activate(VirtioTransport& t)
 {
     Scope scope(*this);
