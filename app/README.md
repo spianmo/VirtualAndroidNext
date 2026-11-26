@@ -1041,9 +1041,17 @@ to the run in progress.
   manufacturer and service data, TX power, connectable; the runtime
   rebuilds the guest's reports and coalesces a peripheral's identical
   ones). A connection the guest asks for connects that peripheral, reads
-  its whole database (services, included services, characteristics,
-  descriptors; at most 20 s, else the attempt fails) and gives it with the
-  ATT MTU (`maximumWriteValueLength(.withoutResponse)` + 3); the guest's
+  its whole database (the primary services, the secondary services their
+  includes name, the includes, characteristics, descriptors; at most
+  512 services and 20 s, else the attempt fails) and gives it with the
+  ATT MTU (`maximumWriteValueLength(.withoutResponse)` + 3). Each of Core
+  Bluetooth's connection answers is matched with the connect or cancel it
+  answers (`GuestBluetoothConnections`): a connection the guest asks again
+  while the cancel of its last one is unanswered (the peripheral still
+  disconnecting) is made once that cancel is answered, and that answer
+  ends nothing the guest asked after it; a cancel unanswered for 10 s is
+  settled by the peripheral's state (disconnected), else after 30 s. The
+  guest's
   GATT requests are Core Bluetooth's reads, writes with and without a
   response (those waiting for the peripheral queued, at most 64) and
   notify switches, each result with the ATT error Core Bluetooth gives
@@ -1054,9 +1062,12 @@ to the run in progress.
   link. Pairing: iOS pairs with a peripheral by itself (its own alert)
   when a characteristic needs it; Android's own pairing is refused. The
   peripherals' ids are the process's (one per Core Bluetooth identifier);
-  the guest sees random addresses of the runtime's, new at each boot, and
-  never a name or address of this device. `session.log` has the bridge's
-  counts at the end of a run.
+  the bridge holds the peripherals seen in the last 5 minutes or in use
+  (a connection asked for one let go retrieves it by its identifier),
+  and the runtime keeps at most 1024 (devices/README.md); the guest sees
+  random addresses of the runtime's, new at each boot, and never a name
+  or address of this device. `session.log` has the bridge's counts at the
+  end of a run.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays (Bluetooth's scan and links are iOS's to

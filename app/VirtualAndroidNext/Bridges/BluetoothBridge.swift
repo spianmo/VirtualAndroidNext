@@ -8,8 +8,11 @@
 // duplicates, each advertisement pushed (van_vm_bluetooth_advertisement:
 // advertisementData as it is, the runtime rebuilds the guest's reports);
 // its connection attempts (bluetooth_connect) connect the peripheral of
-// that id, read its whole GATT database (services, included services,
-// characteristics, descriptors; at most 20 s) and push it with the ATT MTU
+// that id (each of Core Bluetooth's answers matched with the connect or
+// cancel it answers: GuestBluetoothConnections, BluetoothState.swift),
+// read its whole GATT database (the primary services, the secondary ones
+// their includes name, the includes, characteristics, descriptors:
+// GuestGattServices; at most 20 s) and push it with the ATT MTU
 // (maximumWriteValueLength(.withoutResponse) + 3); its GATT requests
 // (bluetooth_gatt) are reads, writes (with or without a response) and
 // notify switches of those characteristics and descriptors, each result
@@ -18,8 +21,11 @@
 // for is a notification or indication. iOS gives an application only the
 // LE central role: no classic Bluetooth (BR/EDR) and no peripheral role.
 // The peripherals' ids are this process's (one per CBPeripheral
-// identifier, from 1); the guest never sees them (the runtime gives each a
-// random static address of its own). The runtime calls on the device
+// identifier, from 1, kept for the process's life); the guest never sees
+// them (the runtime gives each a random static address of its own). The
+// CBPeripherals held are those seen in the last 5 minutes or in use
+// (GuestBluetoothRecent); a connect to one let go retrieves it by its
+// identifier. The runtime calls on the device
 // models' event loop: every call only records and hops to this bridge's
 // queue, where the manager's delegate calls come too. A run's end
 // (stopAll) cancels everything; a plan without Bluetooth (setAllowed)
@@ -212,6 +218,11 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     static let discoveryLimit: TimeInterval = 20
     /// Writes without a response waiting for the peripheral, at most
     static let writeQueueLimit = 64
+    /// A cancel unanswered this long is settled by the peripheral's state
+    /// (disconnected), else after cancelChecks such waits regardless
+    /// (GuestBluetoothConnections.overdue)
+    static let cancelLimit: TimeInterval = 10
+    static let cancelChecks = 3
 
     private let output: GuestSinkBox
     private let queue = DispatchQueue(label: "VirtualAndroidNext.bluetooth")
@@ -220,16 +231,17 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     private var allowed = false
     private var scanWanted = false
     private var scanning = false
-    private var wanted: Set<UInt64> = []
+    private var connections = GuestBluetoothConnections()
     private var ids: [UUID: UInt64] = [:]
-    private var known: [UInt64: CBPeripheral] = [:]
+    private var identifiers: [UInt64: UUID] = [:]
+    private var recent = GuestBluetoothRecent<CBPeripheral>()
     private var nextId: UInt64 = 1
     private var links: [UInt64: Link] = [:]
     private var permissionWaiters: [CheckedContinuation<GuestPermission, Never>] = []
     private var discoveries = 0
     private var counts = (advertisements: 0, connects: 0, connected: 0, requests: 0, notifications: 0)
 
-    /// A connected (or connecting) peripheral's link
+    /// A peripheral the guest wants connected: its attempt, then its link
     private final class Link {
         let id: UInt64
         let peripheral: CBPeripheral
@@ -241,6 +253,8 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         var characteristics: [UInt32: CBCharacteristic] = [:]
         var descriptors: [UInt32: CBDescriptor] = [:]
         var characteristicIds: [ObjectIdentifier: UInt32] = [:]
+        /// The services whose includes and characteristics were asked for
+        var explored: Set<ObjectIdentifier> = []
         // the requests waiting for Core Bluetooth's answer, by object
         var reads: [ObjectIdentifier: [UInt64]] = [:]
         var writes: [ObjectIdentifier: [UInt64]] = [:]
@@ -307,9 +321,7 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     func stopAll() {
         queue.async { [self] in
             scanWanted = false
-            for link in links.values { central?.cancelPeripheralConnection(link.peripheral) }
-            links.removeAll()
-            wanted.removeAll()
+            cancelAll()
             apply()
         }
     }
@@ -317,7 +329,8 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     /// One line for the session log
     var status: String {
         queue.sync {
-            "bluetooth \(allowed ? "on" : "off"): scan \(scanning ? "on" : "off"), \(known.count) peripherals seen, "
+            "bluetooth \(allowed ? "on" : "off"): scan \(scanning ? "on" : "off"), \(ids.count) peripherals seen "
+                + "(\(recent.count) held), "
                 + "\(links.count) linked; \(counts.advertisements) advertisements, \(counts.connects) connects "
                 + "(\(counts.connected) connected), \(counts.requests) GATT requests, \(counts.notifications) notifications"
         }
@@ -335,17 +348,17 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     func guestConnect(_ peripheral: UInt64, on: Bool) {
         queue.async { [self] in
             if on {
-                guard allowed, let p = known[peripheral] else {
+                guard allowed, let p = held(peripheral) else {
                     sink?.bluetoothDisconnected(peripheral, reason: .failed)
                     return
                 }
                 counts.connects += 1
-                wanted.insert(peripheral)
                 if links[peripheral] == nil { links[peripheral] = Link(id: peripheral, peripheral: p) }
-                connectWanted()
+                act(peripheral, p, connections.want(peripheral, true))
             } else {
-                wanted.remove(peripheral)
-                if let link = links.removeValue(forKey: peripheral) { central?.cancelPeripheralConnection(link.peripheral) }
+                let p = links.removeValue(forKey: peripheral)?.peripheral ?? recent[peripheral]
+                let action = connections.want(peripheral, false)
+                if let p { act(peripheral, p, action) }
             }
         }
     }
@@ -409,18 +422,47 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
             central.stopScan()
         }
         scanning = on
-        if !allowed {
-            for link in links.values { central.cancelPeripheralConnection(link.peripheral) }
-            links.removeAll()
-            wanted.removeAll()
+        if !allowed { cancelAll() }
+    }
+
+    /// Every attempt and link cancelled, nothing wanted
+    private func cancelAll() {
+        let peripherals = links.mapValues(\.peripheral)
+        links.removeAll()
+        for (id, action) in connections.stopAll() {
+            if let p = peripherals[id] ?? recent[id] { act(id, p, action) }
         }
     }
 
-    private func connectWanted() {
-        guard let central, central.state == .poweredOn else { return }
-        for id in wanted {
-            guard let link = links[id], !link.connected, link.peripheral.state == .disconnected else { continue }
-            central.connect(link.peripheral, options: nil)
+    /// What Core Bluetooth is asked now (GuestBluetoothConnections): a
+    /// cancel of a peripheral already disconnected gets no answer (settled
+    /// at once); another is checked after cancelLimit
+    private func act(_ id: UInt64, _ p: CBPeripheral, _ action: GuestBluetoothConnections.Action?) {
+        guard let action, let central, central.state == .poweredOn else { return }
+        switch action {
+        case .connect:
+            central.connect(p, options: nil)
+        case .cancel(let number):
+            if p.state == .disconnected {
+                act(id, p, connections.overdue(id, cancel: number, settled: true))
+                return
+            }
+            central.cancelPeripheralConnection(p)
+            check(id, cancel: number, waits: 1)
+        }
+    }
+
+    /// A cancel still unanswered after `waits` cancelLimits: settled once
+    /// the peripheral is disconnected, or after cancelChecks
+    private func check(_ id: UInt64, cancel number: Int, waits: Int) {
+        queue.asyncAfter(deadline: .now() + Self.cancelLimit) { [self] in
+            guard connections.asked[id] == .cancel(number) else { return }
+            // held while asked (inUse)
+            let p = links[id]?.peripheral ?? recent[id]
+            let settled = waits >= Self.cancelChecks || p.map { $0.state == .disconnected } ?? true
+            guard settled else { return check(id, cancel: number, waits: waits + 1) }
+            let action = connections.overdue(id, cancel: number, settled: true)
+            if let p { act(id, p, action) }
         }
     }
 
@@ -429,7 +471,22 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         let id = nextId
         nextId += 1
         ids[p.identifier] = id
+        identifiers[id] = p.identifier
         return id
+    }
+
+    private func inUse(_ id: UInt64) -> Bool {
+        links[id] != nil || connections.wanted.contains(id) || connections.asked[id] != nil
+    }
+
+    /// The peripheral of an id: held, else retrieved by its identifier (one
+    /// let go)
+    private func held(_ id: UInt64) -> CBPeripheral? {
+        if let p = recent[id] { return p }
+        guard let central, central.state == .poweredOn, let identifier = identifiers[id],
+              let p = central.retrievePeripherals(withIdentifiers: [identifier]).first else { return nil }
+        recent.saw(id, p, at: ProcessInfo.processInfo.systemUptime, inUse: inUse)
+        return p
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -441,15 +498,17 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         if central.state == .poweredOn {
             scanning = false
             apply()
-            connectWanted()
+            for id in connections.power(true) {
+                if let p = links[id]?.peripheral { act(id, p, .connect) }
+            }
         } else {
             scanning = false
             // the radio went off (or was refused): every link and attempt ends
-            for (id, link) in links {
-                sink?.bluetoothDisconnected(id, reason: link.reported ? .timeout : .failed)
+            for id in connections.power(false) {
+                let link = links.removeValue(forKey: id)
+                sink?.bluetoothDisconnected(id, reason: link?.reported == true ? .timeout : .failed)
             }
             links.removeAll()
-            wanted.removeAll()
         }
     }
 
@@ -457,7 +516,7 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard allowed, scanning else { return }
         let id = id(of: peripheral)
-        known[id] = peripheral
+        recent.saw(id, peripheral, at: ProcessInfo.processInfo.systemUptime, inUse: inUse)
         counts.advertisements += 1
         sink?.bluetoothAdvertisement(GuestBluetoothAdvertisement.from(advertisementData, peripheral: id,
                                                                       rssi: RSSI.intValue,
@@ -466,8 +525,11 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         let id = id(of: peripheral)
-        guard wanted.contains(id), let link = links[id] else {
-            central.cancelPeripheralConnection(peripheral)
+        let answer = connections.didConnect(id)
+        act(id, peripheral, answer.then)
+        guard answer.link else { return }
+        guard let link = links[id] else {
+            act(id, peripheral, connections.drop(id))
             return
         }
         link.connected = true
@@ -476,17 +538,24 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: (any Error)?) {
-        let id = id(of: peripheral)
-        guard wanted.remove(id) != nil else { return }
-        links.removeValue(forKey: id)
-        sink?.bluetoothDisconnected(id, reason: .failed)
+        ended(peripheral) { _ in .failed }
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
                         error: (any Error)?) {
+        ended(peripheral) { link in link?.reported == true ? GuestBluetoothReason.ofDisconnect(error) : .failed }
+    }
+
+    /// Core Bluetooth ended an attempt or a link: the guest's (pushed), or
+    /// one it cancelled (then the connect it asked meanwhile)
+    private func ended(_ peripheral: CBPeripheral, reason: (Link?) -> GuestBluetoothReason) {
         let id = id(of: peripheral)
-        guard wanted.remove(id) != nil, let link = links.removeValue(forKey: id) else { return }
-        sink?.bluetoothDisconnected(id, reason: link.reported ? GuestBluetoothReason.ofDisconnect(error) : .failed)
+        let answer = connections.didEnd(id)
+        if answer.ended {
+            let link = links.removeValue(forKey: id)
+            sink?.bluetoothDisconnected(id, reason: reason(link))
+        }
+        act(id, peripheral, answer.then)
     }
 
     // ---- the database ----
@@ -496,15 +565,36 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         link.discovering = true
         link.generation = discoveries
         link.pending = 1
+        link.explored.removeAll()
         link.peripheral.discoverServices(nil)
         let id = link.id, generation = link.generation
         queue.asyncAfter(deadline: .now() + Self.discoveryLimit) { [self] in
             guard let l = links[id], l.discovering, l.generation == generation else { return }
             // too slow: the attempt failed (or the change is not reported)
-            central?.cancelPeripheralConnection(l.peripheral)
-            links.removeValue(forKey: l.id)
-            wanted.remove(l.id)
-            sink?.bluetoothDisconnected(l.id, reason: l.reported ? .remote : .failed)
+            drop(l, reason: l.reported ? .remote : .failed)
+        }
+    }
+
+    /// The bridge ends the guest's attempt or link itself
+    private func drop(_ link: Link, reason: GuestBluetoothReason) {
+        links.removeValue(forKey: link.id)
+        act(link.id, link.peripheral, connections.drop(link.id))
+        sink?.bluetoothDisconnected(link.id, reason: reason)
+    }
+
+    /// The services of the link's database: the primary ones, then the
+    /// secondary ones their includes name (GuestGattServices)
+    private func services(of link: Link) -> [GuestGattServices.Entry<CBService>] {
+        GuestGattServices.gather(link.peripheral.services ?? [], uuid: { $0.uuid.data },
+                                 includes: { $0.includedServices ?? [] })
+    }
+
+    /// Each service not explored yet: its includes and characteristics asked for
+    private func explore(_ link: Link) {
+        for entry in services(of: link) where link.explored.insert(ObjectIdentifier(entry.service)).inserted {
+            link.pending += 2
+            link.peripheral.discoverIncludedServices(nil, for: entry.service)
+            link.peripheral.discoverCharacteristics(nil, for: entry.service)
         }
     }
 
@@ -514,14 +604,12 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
         link.pending -= 1
         guard link.pending <= 0, link.discovering else { return }
         link.discovering = false
-        let services = link.peripheral.services ?? []
-        let index = Dictionary(services.enumerated().map { (ObjectIdentifier($0.element), $0.offset) },
-                               uniquingKeysWith: { a, _ in a })
-        let model = services.map { s in
+        let entries = services(of: link)
+        let services = entries.map(\.service)
+        let model = entries.map { e in
             GuestGattDatabase.Service(
-                uuid: s.uuid.data, primary: s.isPrimary,
-                includes: (s.includedServices ?? []).compactMap { index[ObjectIdentifier($0)] },
-                characteristics: (s.characteristics ?? []).map { c in
+                uuid: e.service.uuid.data, primary: e.primary, includes: e.includes,
+                characteristics: (e.service.characteristics ?? []).map { c in
                     GuestGattDatabase.Characteristic(uuid: c.uuid.data, properties: UInt32(c.properties.rawValue),
                                                      descriptors: (c.descriptors ?? []).map(\.uuid.data))
                 })
@@ -547,23 +635,17 @@ final class BluetoothBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDel
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: (any Error)?) {
         guard let link = link(of: peripheral), link.discovering else { return }
         if error != nil, !link.reported {
-            central?.cancelPeripheralConnection(peripheral)
-            links.removeValue(forKey: link.id)
-            wanted.remove(link.id)
-            sink?.bluetoothDisconnected(link.id, reason: .failed)
+            drop(link, reason: .failed)
             return
         }
-        for s in peripheral.services ?? [] {
-            link.pending += 2
-            peripheral.discoverIncludedServices(nil, for: s)
-            peripheral.discoverCharacteristics(nil, for: s)
-        }
+        explore(link)
         discovered(link)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverIncludedServicesFor service: CBService,
                     error: (any Error)?) {
         guard let link = link(of: peripheral), link.discovering else { return }
+        explore(link)  // a secondary service it names
         discovered(link)
     }
 
