@@ -493,6 +493,8 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     vm->boots = 0;
     vm->pauses = 0;
     vm->paused_ms = 0;
+    vm->pause_held = false;
+    vm->paused.store(false);
     vm->error.clear();
     vm->state = VAN_VM_STARTING;
     lock.unlock();
@@ -625,12 +627,19 @@ VAN_VM_EXPORT int van_vm_pause(van_vm* vm, uint32_t timeout_ms, char* error, siz
         if (reason == "the kernel is stopping") return VAN_VM_PAUSE_E_NOT_RUNNING;
         return VAN_VM_PAUSE_E_TIMEOUT;
     }
-    // no kernel code runs: the device loops hold too
+    // no kernel code runs: the device loops hold too (a runtime that
+    // stopped meanwhile holds nothing)
     with_runtime([](Runtime& rt) {
         rt.pause();
         return 0;
     });
     std::lock_guard lock(vm->mu);
+    // a stop meanwhile ended the run and its pause (the run's end clears
+    // the kernel's pause before the boot thread's end_pause())
+    if (!van_kernel_host_paused()) {
+        set_error(error, error_size, "the guest is stopping");
+        return VAN_VM_PAUSE_E_NOT_RUNNING;
+    }
     vm->pause_held = true;
     vm->paused.store(true, std::memory_order_release);
     vm->paused_at = std::chrono::steady_clock::now();
