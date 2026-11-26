@@ -26,6 +26,12 @@ console_ports = hvc hvc hvc:uwb port:bluetooth
 console2 = 1
 console2_ports = - port:modem
 
+# The image's c2.goldfish H.264 and HEVC decoders on the host's decoders
+# (android.hardware.media.c2-service-goldfish registers a family when its
+# ro.boot.qemu.hwcodec.<family> is 2); VP8/VP9 (vpxdec) stay the guest's.
+[options]
+host_codecs = props:qemu.hwcodec.avcdec=2 props:qemu.hwcodec.hevcdec=2
+
 [transport]
 pipe_device = goldfish_pipe_dprctd
 services_fallback = none

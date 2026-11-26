@@ -1814,6 +1814,15 @@ is cards (`UI/Device/`, one file each):
   Android's Bluetooth is always on (without its controller Android's
   Bluetooth HAL aborts again and again); the Bluetooth switch only gives
   it this iPhone's LE central or not.
+- Video (`VideoCard`), where this iPhone decodes H.264 and HEVC in
+  hardware (`HostVideoDecoding.hardware`) and the image's profile has the
+  `host_codecs` launch option (`van_img_profile_has_option()`; API 37.0):
+  Hardware video decoding (`DeviceSettings.hostVideoDecoding`, on by
+  default; `device.hostVideoDecoding`), which has prepare switch the
+  image's `c2.goldfish` H.264 and HEVC decoders on, decoding with the
+  iPhone's VideoToolbox (runtime/README.md, Host video decoding); it
+  applies at the next start. Off, or elsewhere, the guest decodes in
+  software as before.
 - Backup (`BackupCard`): the device's data in this iPhone's iCloud and
   computer backups (off by default; Data).
 - Erase (`EraseCard`): after a confirmation, the device's data made anew

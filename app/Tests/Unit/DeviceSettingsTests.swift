@@ -304,6 +304,40 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(wrong.ramMiB, 2048)
     }
 
+    /// Host video decoding: each device's switch, on by default (also in
+    /// a device entry from before it), off where written so; prepare gets
+    /// the profile's host_codecs option where the switch is on and this
+    /// device decodes in hardware, never without a device
+    func testHostVideoDecodingSwitch() throws {
+        XCTAssertTrue(DeviceSettings().hostVideoDecoding)
+        let before = try JSONDecoder().decode(DeviceSettings.self, from: Data(#"{"vcpus": 2}"#.utf8))
+        XCTAssertTrue(before.hostVideoDecoding, "an entry from before the switch: on")
+        let wrongType = try JSONDecoder().decode(DeviceSettings.self, from: Data(#"{"hostVideoDecoding": "no"}"#.utf8))
+        XCTAssertTrue(wrongType.hostVideoDecoding, "a value of the wrong type: the default")
+        var off = DeviceSettings()
+        off.hostVideoDecoding = false
+        let data = try JSONEncoder().encode(off)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["hostVideoDecoding"] as? Bool, false)
+        XCTAssertEqual(try JSONDecoder().decode(DeviceSettings.self, from: data), off)
+
+        let s = AppSettings()
+        XCTAssertTrue(s.prepareSettings(device: DeviceSettings(), hostDecodes: true).hostCodecs)
+        XCTAssertFalse(s.prepareSettings(device: off, hostDecodes: true).hostCodecs, "the switch off")
+        XCTAssertFalse(s.prepareSettings(device: DeviceSettings(), hostDecodes: false).hostCodecs,
+                       "no hardware decoding on this device")
+        XCTAssertFalse(s.prepareSettings(hostDecodes: true).hostCodecs, "no device")
+    }
+
+    /// The image profiles offer the option where the image's decoders were
+    /// checked: API 37.0
+    func testHostVideoDecodingProfiles() throws {
+        let profiles = try Fixtures.profiles()
+        XCTAssertTrue(profiles.hasOption(profile: "api37.0", option: HostVideoDecoding.option))
+        XCTAssertFalse(profiles.hasOption(profile: "api33", option: HostVideoDecoding.option))
+        XCTAssertFalse(profiles.hasOption(profile: "no-such-profile", option: HostVideoDecoding.option))
+    }
+
     /// A settings.json of the app before per-device settings keeps every
     /// value: its RAM becomes the RAM of every device without own settings
     func testSettingsFromBeforeDevicesHadTheirOwn() throws {

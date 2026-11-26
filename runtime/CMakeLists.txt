@@ -106,7 +106,7 @@ if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/apk_profile.cpp
         android/bluetooth.cpp android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
         android/guest_files.cpp android/guest_keyboard.cpp android/guest_notifications.cpp
-        android/userdata_grow.cpp)
+        android/userdata_grow.cpp android/host_codecs.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
     # by android/overlays/build-overlay.py, and guest_notifications.cpp the
     # notification helper's, by android/helpers/build-helper.py (checked in)
@@ -714,6 +714,21 @@ if(TARGET van_runtime_android)
     add_dependencies(van-runtime-test-android-renderer van_runtime_test_fake_gfx)
     van_target_defaults(van-runtime-test-android-renderer)
     van_add_test(NAME runtime-android-renderer SUITE unit COMMAND van-runtime-test-android-renderer)
+
+    # The host video decoders (android/host_codecs.h, a process of its own):
+    # the plan from the boot properties, the media sub-device served on the
+    # board's goldfish_address_space, pictures to the renderer on a host
+    # thread, the pause and the report
+    add_executable(van-runtime-test-android-host-codecs tests/test_android_host_codecs.cpp)
+    target_link_libraries(van-runtime-test-android-host-codecs PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    target_include_directories(van-runtime-test-android-host-codecs PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    target_compile_definitions(van-runtime-test-android-host-codecs PRIVATE
+        "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
+    add_dependencies(van-runtime-test-android-host-codecs van_runtime_test_fake_gfx)
+    van_target_defaults(van-runtime-test-android-host-codecs)
+    van_add_test(NAME runtime-android-host-codecs SUITE unit COMMAND van-runtime-test-android-host-codecs)
 
     # The Android extension's adb client of the guest's adbd
     # (android/guest_adb.h): its messages, and a shell command over a

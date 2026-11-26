@@ -265,6 +265,21 @@ bool van_img_profile_default(const van_img_profiles *profiles, const char *profi
     return true;
 }
 
+bool van_img_profile_has_option(const van_img_profiles *profiles, const char *profile_id, const char *option)
+{
+    if (!profiles || !profile_id || !option)
+        return false;
+    const Profile *p = profiles->set.by_id(profile_id);
+    std::string k = std::string("options.") + option;
+    if (!p || !p->has(k))
+        return false;
+    try {
+        return !parse_option_effects(p->get(k)).empty();
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
 van_img_catalog *van_img_catalog_new(void) { return new (std::nothrow) van_img_catalog(); }
 
 void van_img_catalog_free(van_img_catalog *cat) { delete cat; }
@@ -674,6 +689,7 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
         if (args->selinux)
             s.selinux = args->selinux;
         s.no_boot_animation = args->no_boot_animation;
+        s.host_codecs = args->host_codecs;
         s.hw_timeout_multiplier = args->hw_timeout_multiplier;
         for (std::size_t i = 0; i < args->debug_prop_count; i++)
             s.debug_props[args->debug_prop_keys[i] ? args->debug_prop_keys[i] : ""] =

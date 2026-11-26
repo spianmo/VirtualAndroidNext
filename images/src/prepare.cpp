@@ -341,6 +341,8 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     };
     // A profile whose no_boot_animation is "none" keeps the boot animation.
     b.boot_animation = !(settings.no_boot_animation && apply_option("no_boot_animation"));
+    if (settings.host_codecs)
+        apply_option("host_codecs");
 
     // Debug ramdisk fragment: first-stage init copies /adb_debug.prop to
     // /debug_ramdisk when /force_debuggable exists; second-stage init loads

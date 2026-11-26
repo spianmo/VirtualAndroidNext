@@ -39,7 +39,18 @@
 //              share of its power at 1 kHz, Goertzel, a pure tone 1.0, the
 //              frames in runs of at least 32 silent ones and its 20 ms
 //              windows with an RMS of at least 30 and at least 0.9 of their
-//              power at 1 kHz), and every 10 s the totals
+//              power at 1 kHz), and every 10 s the totals; each sound
+//              that starts after at least 50 ms of near silence (channel
+//              0 under 64, then at least 2000) a line "audio: onset at
+//              mono <ns> real <ns>, frame <f>, chunk <c> at <i>, read at
+//              mono <ns>": the host's CLOCK_MONOTONIC and CLOCK_REALTIME
+//              at which a speaker that plays each read from its time on
+//              plays the sound's first frame (the read's time + i / rate),
+//              the speaker's frame count of the stream, where in the read
+//              it came and the read's own time (the A/V and latency
+//              measurements; the drain reads at once what the ring holds,
+//              so neither the speaker ring's target nor a real speaker's
+//              IO buffer and route latency are in them)
 //   vibrate    every call a line "vibrate <ms> ms, amplitude <a>, marker
 //              <m>, at <realtime> ms": m counts the calls (from 1), and the
 //              light sensor's value is the last call's marker, pushed at
@@ -452,6 +463,8 @@ void feed()
     // ... and its 20 ms windows (tonal: rms at least 30, 0.9 at 1 kHz)
     uint32_t win_frames = 0, windows = 0, tonal = 0;
     double win_energy = 0, h1 = 0, h2 = 0;
+    // ... and its onsets: frames of near silence before, the stream's frames
+    uint64_t quiet_frames = 0, stream_frames = 0;
     // the microphone's stream: when it began, the frames written since
     Clock::time_point mic_since{};
     uint64_t mic_written = 0;
@@ -763,13 +776,35 @@ void feed()
         if (!audio_on[VAN_VM_AUDIO_OUT] || !was_on[VAN_VM_AUDIO_OUT]) {
             block_frames = block_silent = zero_run = win_frames = windows = tonal = 0;
             block_energy = g1 = g2 = win_energy = h1 = h2 = 0;
+            quiet_frames = stream_frames = 0;
         }
         if (audio_on[VAN_VM_AUDIO_OUT] && audio_ch[VAN_VM_AUDIO_OUT] && out_rate) {
             const uint32_t ch = audio_ch[VAN_VM_AUDIO_OUT];
             const double coeff = 2 * std::cos(2 * kPi * 1000.0 / out_rate);
             for (;;) {
                 const size_t n = a.host_read(pcm.data(), 4800, ch);
+                timespec read_mono{}, read_real{};
+                if (n) {
+                    clock_gettime(CLOCK_MONOTONIC, &read_mono);
+                    clock_gettime(CLOCK_REALTIME, &read_real);
+                }
                 for (size_t f = 0; f < n; f++) {
+                    const int v = pcm[f * ch];
+                    if (std::abs(v) < 64) {
+                        quiet_frames++;
+                    } else {
+                        if (std::abs(v) >= 2000 && quiet_frames >= out_rate / 20) {
+                            const long long mono = static_cast<long long>(read_mono.tv_sec) * 1000000000LL +
+                                                   read_mono.tv_nsec;
+                            const long long real = static_cast<long long>(read_real.tv_sec) * 1000000000LL +
+                                                   read_real.tv_nsec;
+                            const long long in_read = static_cast<long long>(f) * 1000000000LL / out_rate;
+                            say("audio: onset at mono %lld real %lld, frame %llu, chunk %zu at %zu, read at mono %lld",
+                                mono + in_read, real + in_read, static_cast<unsigned long long>(stream_frames + f), n,
+                                f, mono);
+                        }
+                        if (std::abs(v) >= 2000) quiet_frames = 0;
+                    }
                     bool zero = true;
                     for (uint32_t c = 0; c < ch; c++) {
                         speaker_nonzero += pcm[f * ch + c] != 0;
@@ -807,6 +842,7 @@ void feed()
                     block_energy = g1 = g2 = 0;
                 }
                 speaker_frames += n;
+                stream_frames += n;
                 if (n < 4800) break;
             }
         }

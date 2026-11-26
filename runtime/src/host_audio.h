@@ -23,6 +23,20 @@
 // The board's virtio-snd reaches the rings through HostAudioBackend (its
 // devices::virtio::SoundBackend), so the sound device's thread is the
 // thread of its transport's queue work or of its pacing timer.
+//
+// The OUT ring's host side keeps the ring's fill (before each of the
+// host's calls) near a target, so the sound the host plays is that much
+// behind the device, not whatever the ring held when the host's engine
+// started or drifted to (the device writes on the host's clock, the host's
+// audio hardware reads on its own). The target is kOutTargetMs, or the
+// host's largest call of the last 1 to 2 s plus kOutHeadroomMs when that is
+// more (a host that asks for 21 ms a call needs more than 20 ms there),
+// kOutMaxTargetMs at most: above the target by more than kOutBandMs, digital silence at the ring's
+// head is skipped; a fill whose mean (over about a second) stays outside
+// the band is corrected by one frame in 1000 at most (0.1 %: one frame
+// more or less read, spread over the call by linear interpolation); a
+// fill more than kOutResyncMs above the target (the host stalled or its
+// engine started again) is cut to the target at once. Counted (out_stats()).
 #pragma once
 
 #include <atomic>
@@ -43,6 +57,13 @@ inline constexpr uint32_t kMaxRate = 48000;
 inline constexpr uint32_t kMaxChannels = 2;
 // A ring holds at most this much of its stream (rate * channels / 10 samples)
 inline constexpr uint32_t kRingMs = 100;
+// The OUT ring's fill the host side keeps to (see above)
+inline constexpr uint32_t kOutTargetMs = 20;
+inline constexpr uint32_t kOutHeadroomMs = 15;  // above the host's largest call
+inline constexpr uint32_t kOutMaxTargetMs = 60;  // kRingMs - kOutResyncMs
+inline constexpr uint32_t kOutBandMs = 5;
+inline constexpr uint32_t kOutResyncMs = 40;
+inline constexpr uint32_t kOutCorrectionPerFrames = 1000;  // at most one frame in this many
 
 // A single-producer, single-consumer ring of int16 samples, of a fixed
 // capacity (a power of two), filled up to a limit, for one stream at a
@@ -68,6 +89,10 @@ public:
     size_t read(int16_t* samples, size_t n, size_t unit, uint16_t gen);
     // Samples of stream gen the consumer may read now
     size_t available(uint16_t gen) const;
+    // Consumer: as read(), without taking them (peek) or without copying
+    // them (skip)
+    size_t peek(int16_t* samples, size_t n, size_t unit, uint16_t gen) const;
+    size_t skip(size_t n, size_t unit, uint16_t gen);
 
 private:
     static constexpr unsigned kGenShift = 48;
@@ -81,6 +106,20 @@ private:
     std::atomic<uint64_t> head_{0};
     std::atomic<uint64_t> tail_{0};     // samples read (consumer)
     std::atomic<uint64_t> discard_{0};  // where the head's generation begins
+};
+
+// The OUT ring's host side, since the last attach()
+struct OutStats {
+    uint64_t frames = 0;           // read by the host
+    uint64_t short_frames = 0;     // asked for while on and not there (the host plays silence)
+    uint64_t silence_skipped = 0;  // frames of digital silence skipped above the band
+    uint64_t resync_frames = 0;    // frames cut above kOutResyncMs
+    uint64_t dropped = 0;          // corrections: one frame more read
+    uint64_t repeated = 0;         // corrections: one frame less read
+    uint32_t fill_us = 0;          // the mean fill now (the last stream's)
+    uint32_t max_fill_us = 0;      // the highest fill a read found
+    uint32_t target_us = 0;        // the target now (the last stream's)
+    uint32_t max_call_frames = 0;  // the host's largest call
 };
 
 class HostAudio {
@@ -120,6 +159,8 @@ public:
 
     // Whether a stream of the direction is on (for tests and logs)
     bool streaming(Direction dir) const;
+    // The OUT ring's host side (any thread; relaxed counts)
+    OutStats out_stats() const;
 
 private:
     struct Stream {
@@ -128,8 +169,34 @@ private:
         // generation << 8 | on (0x80) | channels: what the host's side and
         // the device's copies go by
         std::atomic<uint64_t> state{0};
+        std::atomic<uint32_t> rate{0};  // the stream's, stored before its state
         uint64_t generation = 0;  // under mu_
     };
+    // The OUT ring's host side (its one thread): the stream it paces, the
+    // mean fill (frames), the correction's credit, the host's largest calls
+    // (this window's, the last one's; a window is a second of frames), a
+    // scratch of one ring
+    struct OutPacer {
+        OutPacer();
+        uint16_t gen = 0;
+        bool known = false;
+        bool fresh = false;  // the mean starts at the target
+        double mean = 0;
+        double credit = 0;
+        size_t call_max = 0, call_max_last = 0;
+        uint64_t window = 0;
+        std::unique_ptr<int16_t[]> scratch;
+        size_t scratch_samples = 0;
+    };
+    struct OutCounts {
+        std::atomic<uint64_t> frames{0}, short_frames{0}, silence_skipped{0}, resync_frames{0}, dropped{0},
+            repeated{0};
+        std::atomic<uint32_t> fill_us{0}, max_fill_us{0}, target_us{0}, max_call_frames{0};
+    };
+    // A host's call of the stream: a new stream's pacer starts over; its
+    // largest calls
+    void note_call(size_t frames, uint16_t gen, uint32_t rate);
+    size_t paced_read(int16_t* pcm, size_t frames, size_t channels, uint16_t gen, uint32_t rate);
     static constexpr uint64_t kOn = 0x80;
 
     void stop_locked(Direction dir);
@@ -139,6 +206,8 @@ private:
     Listener listener_ = nullptr;
     void* opaque_ = nullptr;
     Stream streams_[2];
+    OutPacer pacer_;
+    OutCounts out_;
 };
 
 // The process's

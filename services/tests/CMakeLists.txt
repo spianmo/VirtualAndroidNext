@@ -17,6 +17,7 @@ set(VAN_SERVICES_TESTS
     registry
     vsock_e2e
     goldfish_e2e
+    media_codecs
 )
 foreach(name IN LISTS VAN_SERVICES_TESTS)
     add_executable(van-services-test-${name} test_${name}.cpp)
@@ -27,3 +28,16 @@ foreach(name IN LISTS VAN_SERVICES_TESTS)
     van_target_defaults(van-services-test-${name})
     van_add_test(NAME services-${name} SUITE unit COMMAND van-services-test-${name})
 endforeach()
+
+# The VideoToolbox decoders against a reference decode of streams the test
+# encodes itself (Apple hosts).
+if(APPLE)
+    add_executable(van-services-test-media_videotoolbox test_media_videotoolbox.cpp)
+    target_include_directories(van-services-test-media_videotoolbox PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/support"
+        "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    target_link_libraries(van-services-test-media_videotoolbox PRIVATE van::services)
+    van_target_defaults(van-services-test-media_videotoolbox)
+    van_add_test(NAME services-media_videotoolbox SUITE unit COMMAND van-services-test-media_videotoolbox
+                 TIMEOUT 120)
+endif()

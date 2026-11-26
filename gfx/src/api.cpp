@@ -157,6 +157,23 @@ VAN_GFX_EXPORT int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t
     return g.renderer->set_display(width, height, dpi ? dpi : 320) ? 0 : -1;
 }
 
+VAN_GFX_EXPORT int van_gfx_update_color_buffer(uint32_t handle, uint32_t width, uint32_t height,
+                                               const uint8_t* i420, size_t size)
+{
+    if (!handle || !i420 || !width || !height || width > VAN_GFX_MAX_DISPLAY || height > VAN_GFX_MAX_DISPLAY ||
+        size < size_t{width} * height + 2 * (size_t{width / 2} * (height / 2))) {
+        return -1;
+    }
+    Global& g = global();
+    Renderer* r;
+    {
+        std::lock_guard lock(g.mu);
+        if (g.phase != Phase::Running) return -1;
+        r = g.renderer;
+    }
+    return r->update_color_buffer(handle, width, height, i420, size) ? 0 : -1;
+}
+
 VAN_GFX_EXPORT int van_gfx_teardown(uint32_t timeout_ms)
 {
     Global& g = global();

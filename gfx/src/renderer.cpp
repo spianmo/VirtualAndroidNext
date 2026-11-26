@@ -12,6 +12,20 @@
 
 #include "gfxstream/host/features.h"
 #include "render-utils/render_api.h"
+
+// gfxstream's FrameBuffer, of which the prefix installs no header: the two
+// members update_color_buffer() calls, as the backend library exports them
+// (patches/0001-bound-guest-dma.patch adds updateColorBufferDma; HandleType
+// and GLenum are 32-bit unsigned). Linking fails against a backend without
+// them.
+namespace gfxstream::host {
+class FrameBuffer {
+public:
+    static FrameBuffer* getFB();
+    bool updateColorBufferDma(uint32_t colorbuffer, int x, int y, int width, int height, uint32_t format,
+                              uint32_t type, const void* pixels, uint64_t pixelsSize);
+};
+}  // namespace gfxstream::host
 #ifdef __APPLE__
 #include "present_surface.h"
 #endif
@@ -385,6 +399,31 @@ bool Renderer::read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint
     *width = w;
     *height = h;
     return true;
+}
+
+bool Renderer::update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t* i420,
+                                   size_t size)
+{
+    // under the read lock, as a read: stop() waits for it before the
+    // renderer goes
+    std::lock_guard read_lock(read_mu_);
+    gfxstream::RendererPtr renderer;
+    {
+        std::lock_guard lock(mu_);
+        renderer = renderer_;
+    }
+    if (!renderer) return false;
+    // The bounded update of the guest's rcUpdateColorBufferDMA
+    // (patches/0001-bound-guest-dma.patch): gfxstream sizes the read from
+    // the color buffer's own format (a YUV color buffer's planes as its
+    // converter uploads them, any other format width x height x 4 for the
+    // RGBA passed) and refuses it, reading nothing, if that is more than
+    // |size|; the virtio ops' update_color_buffer has no such bound. A YUV
+    // color buffer takes its framework format's bytes whatever the GL format
+    // says (the emulator's MediaHostRenderer passes RGBA too).
+    gfxstream::host::FrameBuffer* fb = gfxstream::host::FrameBuffer::getFB();
+    return fb && fb->updateColorBufferDma(handle, 0, 0, static_cast<int>(width), static_cast<int>(height), kGlRgba,
+                                          kGlUnsignedByte, i420, uint64_t{size});
 }
 
 int Renderer::read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)

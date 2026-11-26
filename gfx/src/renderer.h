@@ -52,6 +52,9 @@ public:
     // Display 0's config (size, density), its pose and the readback's size
     // (van_gfx_set_display(): between guests); false once stopped.
     bool set_display(uint32_t width, uint32_t height, uint32_t dpi);
+    // van_gfx_update_color_buffer() (any thread but a render thread): at
+    // most |size| bytes of |i420| read; false if the color buffer needs more
+    bool update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t* i420, size_t size);
 
     // Stops every channel, joins the render threads and destroys the
     // renderer on a helper thread; false if that took longer than |timeout|

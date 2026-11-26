@@ -4,11 +4,13 @@
 // VirtualAndroid project's hw/android/goldfish_address_space.c; the
 // shared-slots sub-device follows the emulator's protocol
 // (address_space_shared_slots_host_memory_allocator.cpp) with its own
-// allocator.
+// allocator; the media sub-device follows its block layout
+// (address_space_host_media.cpp) and hands each request to the host.
 #include "van/devices/goldfish/address_space.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cinttypes>
 #include <cstring>
 #include <sys/mman.h>
@@ -84,8 +86,9 @@ GoldfishAddressSpace::GoldfishAddressSpace(const GuestMemory& memory, AddressSpa
 
 GoldfishAddressSpace::~GoldfishAddressSpace()
 {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
     reset_locked();
+    run_closes(lock);
 }
 
 uint64_t GoldfishAddressSpace::align_up(uint64_t value) const
@@ -130,7 +133,7 @@ bool GoldfishAddressSpace::fits_guest_range_locked(uint64_t offset, uint64_t siz
     return true;
 }
 
-bool GoldfishAddressSpace::add_block_locked(uint32_t handle, uint64_t offset, uint64_t size)
+bool GoldfishAddressSpace::add_block_locked(uint32_t handle, uint64_t offset, uint64_t size, Kind kind)
 {
     const uint64_t a = std::max<uint64_t>(host_memory_.alignment(), 1);
     if (!size || offset % a || size % a || offset >= options_.area_size ||
@@ -143,7 +146,7 @@ bool GoldfishAddressSpace::add_block_locked(uint32_t handle, uint64_t offset, ui
     b.size = size;
     b.handle = handle;
     b.host = host;
-    b.kind = Kind::Allocator;
+    b.kind = kind;
     blocks_.emplace(offset, std::move(b));
     return true;
 }
@@ -161,7 +164,8 @@ void GoldfishAddressSpace::free_block_locked(std::map<uint64_t, Block>::iterator
 }
 
 // By handle: its allocator blocks. By range: what lies in a guest range
-// (allocator blocks, renderer memory); shared blocks never do.
+// (allocator blocks, media blocks, renderer memory); shared blocks never do.
+// A media block goes through its release (a ping may still use it).
 void GoldfishAddressSpace::free_blocks_locked(bool by_handle, uint32_t handle, uint64_t start, uint64_t end)
 {
     for (auto it = blocks_.begin(); it != blocks_.end();) {
@@ -169,8 +173,117 @@ void GoldfishAddressSpace::free_blocks_locked(bool by_handle, uint32_t handle, u
         const Block& b = cur->second;
         const bool hit = by_handle ? b.kind == Kind::Allocator && b.handle == handle
                                    : b.kind != Kind::Shared && cur->first < end && start < cur->first + b.size;
-        if (hit) free_block_locked(cur);
+        if (!hit) continue;
+        if (b.kind == Kind::Media) {
+            release_media_locked(b.client);  // may free cur; `it` stays valid
+        } else {
+            free_block_locked(cur);
+        }
     }
+}
+
+// ---- media blocks ----
+
+// A client's media block is released: it leaves its handle (a new handle
+// of that number gets a block and a client of its own), is freed now
+// unless a ping uses it (then by the last one), and its close() queued.
+void GoldfishAddressSpace::release_media_locked(uint64_t client)
+{
+    auto it = media_.find(client);
+    if (it == media_.end()) return;
+    auto id = media_ids_.find(it->second.handle);
+    if (id != media_ids_.end() && id->second == client) media_ids_.erase(id);
+    if (it->second.dead) return;  // its last ping frees it
+    it->second.dead = true;
+    if (!it->second.busy) finish_media_locked(it);
+}
+
+void GoldfishAddressSpace::release_handle_media_locked(uint32_t handle)
+{
+    auto id = media_ids_.find(handle);
+    if (id != media_ids_.end()) release_media_locked(id->second);
+}
+
+void GoldfishAddressSpace::finish_media_locked(std::map<uint64_t, Media>::iterator it)
+{
+    auto b = blocks_.find(it->second.offset);
+    if (b != blocks_.end() && b->second.kind == Kind::Media) {
+        auto r = ranges_.find(b->first);
+        if (r != ranges_.end() && r->second.host) ranges_.erase(r);  // its hold since a reset
+        free_block_locked(b);
+    }
+    if (media_host_) pending_close_.push_back(it->first);
+    media_.erase(it);
+}
+
+// The selecting ping: the block at the guest range's start, a new client.
+bool GoldfishAddressSpace::select_media_locked(uint32_t handle, const PingInfo& info)
+{
+    const uint64_t base = options_.area_base;
+    if (!media_host_ || info.offset < base) return false;
+    const uint64_t offset = info.offset - base;
+    if (!add_block_locked(handle, offset, align_up(kMediaBlockSize), Kind::Media)) return false;
+    const uint64_t id = next_media_id_++;
+    blocks_[offset].client = id;
+    media_[id] = Media{offset, handle, 0, false};
+    media_ids_[handle] = id;
+    return true;
+}
+
+// A request: the host serves it with the lock released; the block stays
+// until the last ping of it returns.
+void GoldfishAddressSpace::media_ping_locked(uint32_t handle, uint64_t metadata, std::unique_lock<std::mutex>& lock)
+{
+    auto id = media_ids_.find(handle);
+    auto it = id == media_ids_.end() ? media_.end() : media_.find(id->second);
+    if (it == media_.end() || it->second.dead || !media_host_) {
+        log(LogLevel::GuestError, "goldfish_address_space", "media request on handle %u without its block", handle);
+        return;
+    }
+    auto b = blocks_.find(it->second.offset);
+    if (b == blocks_.end()) return;
+    uint8_t* block = static_cast<uint8_t*>(b->second.host);
+    const uint64_t size = b->second.size;
+    const uint64_t client = it->first;
+    AddressSpaceMediaHost* host = media_host_;
+    it->second.busy++;
+    media_calls_++;
+    lock.unlock();
+    host->ping(client, metadata, block, size);
+    lock.lock();
+    media_calls_--;
+    it = media_.find(client);  // the map may have changed meanwhile; the client's entry stays while busy
+    if (it != media_.end() && --it->second.busy == 0 && it->second.dead) finish_media_locked(it);
+    media_idle_.notify_all();
+}
+
+void GoldfishAddressSpace::run_closes(std::unique_lock<std::mutex>& lock)
+{
+    while (!pending_close_.empty() && media_host_) {
+        std::vector<uint64_t> closes;
+        closes.swap(pending_close_);
+        AddressSpaceMediaHost* host = media_host_;
+        media_calls_++;
+        lock.unlock();
+        for (uint64_t c : closes) host->close(c);
+        lock.lock();
+        media_calls_--;
+        media_idle_.notify_all();
+    }
+    pending_close_.clear();
+}
+
+bool GoldfishAddressSpace::set_media_host(AddressSpaceMediaHost* host)
+{
+    std::unique_lock lock(mutex_);
+    if (host == media_host_) return true;
+    media_host_ = host;
+    pending_close_.clear();
+    if (!media_idle_.wait_for(lock, std::chrono::seconds(2), [&] { return media_calls_ == 0; })) {
+        log(LogLevel::Warning, "goldfish_address_space", "the media host still runs %u calls", media_calls_);
+        return false;
+    }
+    return true;
 }
 
 // ---- shared slots ----
@@ -354,7 +467,8 @@ uint64_t GoldfishAddressSpace::hma_locked(uint32_t handle, const PingInfo& info)
     const uint64_t base = options_.area_base;
     switch (info.metadata) {
     case hma_cmd::kAllocate:
-        if (info.offset >= base && add_block_locked(handle, info.offset - base, align_up(info.size))) {
+        if (info.offset >= base &&
+            add_block_locked(handle, info.offset - base, align_up(info.size), Kind::Allocator)) {
             return 0;
         }
         break;
@@ -405,34 +519,38 @@ uint64_t GoldfishAddressSpace::shared_slots_locked(uint32_t handle, PingInfo& in
     return ~uint64_t{0};
 }
 
-void GoldfishAddressSpace::ping_locked(uint32_t handle)
+void GoldfishAddressSpace::ping_locked(uint32_t handle, std::unique_lock<std::mutex>& lock)
 {
     auto ctx = contexts_.find(handle);
     if (ctx == contexts_.end() || !ctx->second.ping_info_addr) {
         log(LogLevel::GuestError, "goldfish_address_space", "ping on bad handle %u", handle);
         return;
     }
+    const uint64_t ping_addr = ctx->second.ping_info_addr;
     PingInfo info;
-    if (!read_ping(memory_, ctx->second.ping_info_addr, info)) {
+    if (!read_ping(memory_, ping_addr, info)) {
         log(LogLevel::GuestError, "goldfish_address_space", "ping info page unmapped");
         return;
     }
     if (ctx->second.type == as_type::kNone) {
         // The first ping selects the sub-device.
         const auto type = static_cast<int64_t>(info.metadata);
-        if (type == as_type::kHostMemoryAllocator || type == as_type::kSharedSlotsHostMemoryAllocator) {
+        if (type == as_type::kHostMemoryAllocator || type == as_type::kSharedSlotsHostMemoryAllocator ||
+            (type == as_type::kMedia && select_media_locked(handle, info))) {
             ctx->second.type = type;
             info.metadata = 0;
         } else {
             log(LogLevel::Info, "goldfish_address_space", "sub-device type %" PRId64 " not provided", type);
             info.metadata = ~uint64_t{0};
         }
+    } else if (ctx->second.type == as_type::kMedia) {
+        media_ping_locked(handle, info.metadata, lock);  // metadata goes back unchanged
     } else if (ctx->second.type == as_type::kSharedSlotsHostMemoryAllocator) {
         info.metadata = shared_slots_locked(handle, info);
     } else {
         info.metadata = hma_locked(handle, info);
     }
-    write_ping(memory_, ctx->second.ping_info_addr, info);
+    write_ping(memory_, ping_addr, info);
 }
 
 uint32_t GoldfishAddressSpace::run_command_locked(uint32_t cmd)
@@ -466,6 +584,7 @@ uint32_t GoldfishAddressSpace::run_command_locked(uint32_t cmd)
         return 0;
     case as_cmd::kDestroyHandle:
         free_blocks_locked(true, handle_, 0, 0);
+        release_handle_media_locked(handle_);
         for (auto it = slots_.begin(); it != slots_.end();) {
             auto cur = it++;
             if (cur->second.handle == handle_) release_slot_locked(cur);
@@ -529,7 +648,7 @@ void GoldfishAddressSpace::mmio_write(uint64_t offset, unsigned size, uint64_t v
         log(LogLevel::GuestError, "goldfish_address_space", "write 0x%" PRIx64 " size %u", offset, size);
         return;
     }
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
     switch (offset) {
     case kCommand:
         status_ = run_command_locked(static_cast<uint32_t>(value));
@@ -551,7 +670,7 @@ void GoldfishAddressSpace::mmio_write(uint64_t offset, unsigned size, uint64_t v
         break;
     case kPing:
     case kPingWithData:
-        ping_locked(static_cast<uint32_t>(value));
+        ping_locked(static_cast<uint32_t>(value), lock);
         break;
     case kPingInfoAddrLow:
         set_low(ping_info_addr_, value);
@@ -577,13 +696,21 @@ void GoldfishAddressSpace::mmio_write(uint64_t offset, unsigned size, uint64_t v
         log(LogLevel::GuestError, "goldfish_address_space", "write of register 0x%" PRIx64, offset);
         break;
     }
+    if (!pending_close_.empty()) run_closes(lock);
 }
 
 void GoldfishAddressSpace::reset_locked()
 {
     slots_.clear();
-    while (!blocks_.empty()) free_block_locked(blocks_.begin());
+    while (!media_ids_.empty()) release_handle_media_locked(media_ids_.begin()->first);
+    // a media block a ping still uses stays until that ping returns
+    for (auto it = blocks_.begin(); it != blocks_.end();) {
+        auto cur = it++;
+        if (cur->second.kind != Kind::Media) free_block_locked(cur);
+    }
     ranges_.clear();
+    // and keeps its area from the new guest's ranges until it goes
+    for (const auto& [offset, b] : blocks_) ranges_.emplace(offset, Range{b.size, true});
     contexts_.clear();
     status_ = 0;
     guest_page_size_ = 0;
@@ -597,8 +724,9 @@ void GoldfishAddressSpace::reset_locked()
 
 void GoldfishAddressSpace::reset()
 {
-    std::lock_guard lock(mutex_);
+    std::unique_lock lock(mutex_);
     reset_locked();
+    run_closes(lock);
 }
 
 size_t GoldfishAddressSpace::handle_count() const
@@ -631,6 +759,14 @@ size_t GoldfishAddressSpace::slot_count() const
 {
     std::lock_guard lock(mutex_);
     return slots_.size();
+}
+
+size_t GoldfishAddressSpace::media_block_count() const
+{
+    std::lock_guard lock(mutex_);
+    size_t n = 0;
+    for (const auto& [offset, b] : blocks_) n += b.kind == Kind::Media;
+    return n;
 }
 
 }  // namespace van::devices::goldfish
