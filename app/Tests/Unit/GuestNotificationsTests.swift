@@ -10,7 +10,11 @@
 // Android's screen shows or iOS refuses, and none of what was there before
 // the channel connected; Android's silent ones and those past 5 a minute of
 // an app quiet, past 20 a minute of an app none; a tap's identifier back to
-// its key), van_vm_notification's fields as events, the bridge on the main
+// its key), Android's image of a notification (a PNG or JPEG within 65535
+// bytes and of a kind of vm.h's, else none; written as the attachment's
+// file; carried by each delivery, its id part of the content),
+// van_vm_notification's fields as events (its image copied; none past the
+// bound or without the struct's fields), the bridge on the main
 // queue to a centre (a fake), the switch (off by default, its plan only
 // with iOS's permission, iOS asked only for it), the van_vm_host of a plan
 // (ON with the callback, else OFF) and the card's line for the helper
@@ -147,6 +151,93 @@ final class GuestNotificationsTests: XCTestCase {
         XCTAssertEqual(r.first?.passive, false)
     }
 
+    // ---- Android's image ----
+
+    private static let pngBytes = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]
+                                       + Array("IHDR".utf8) + [0, 0, 0, 144, 0, 0, 0, 144, 8, 6, 0, 0, 0])
+    private static let jpegBytes = Data([0xff, 0xd8, 0xff, 0xe0, 0, 16] + Array("JFIF".utf8) + [0, 1, 1, 0])
+
+    private func image(_ data: Data = pngBytes, id: String = "0123456789abcdef0123456789abcdef",
+                       kind: UInt32 = 1) -> GuestNotificationImage? {
+        GuestNotificationImage(data: data, id: id, kind: kind)
+    }
+
+    func testImagesChecked() throws {
+        let png = try XCTUnwrap(image())
+        XCTAssertEqual(png.format, .png)
+        XCTAssertEqual(png.kind, .large)
+        XCTAssertEqual(png.fileExtension, "png")
+        XCTAssertEqual(png.typeIdentifier, "public.png")
+        let jpeg = try XCTUnwrap(image(Self.jpegBytes, kind: 4))
+        XCTAssertEqual(jpeg.format, .jpeg)
+        XCTAssertEqual(jpeg.kind, .picture)
+        XCTAssertEqual(jpeg.fileExtension, "jpg")
+        XCTAssertEqual(jpeg.typeIdentifier, "public.jpeg")
+        XCTAssertEqual(image(kind: 2)?.kind, .sender)
+        XCTAssertEqual(image(kind: 3)?.kind, .app)
+        // none: empty, past 65535 bytes, not a PNG or JPEG, another kind, no id
+        XCTAssertNil(image(Data()))
+        var big = Self.pngBytes
+        big.append(Data(count: GuestNotificationImage.maxBytes + 1 - big.count))
+        XCTAssertEqual(big.count, 65536)
+        XCTAssertNil(image(big))
+        XCTAssertNotNil(image(big.prefix(65535)))
+        XCTAssertNil(image(Data("GIF89a and more".utf8)))
+        XCTAssertNil(image(kind: 0))
+        XCTAssertNil(image(kind: 5))
+        XCTAssertNil(image(id: ""))
+    }
+
+    func testAttachmentFileWritten() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("van-images-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let png = try XCTUnwrap(image())
+        let a = try png.write(into: dir)
+        XCTAssertEqual(a.pathExtension, "png")
+        XCTAssertEqual(a.deletingLastPathComponent().standardizedFileURL, dir.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: a), Self.pngBytes)
+        // one file per attachment (iOS moves each into its store)
+        let b = try png.write(into: dir)
+        XCTAssertNotEqual(a, b)
+        let jpeg = try XCTUnwrap(image(Self.jpegBytes, kind: 4)).write(into: dir, name: "n")
+        XCTAssertEqual(jpeg.lastPathComponent, "n.jpg")
+        XCTAssertEqual(try Data(contentsOf: jpeg), Self.jpegBytes)
+        XCTAssertEqual(GuestNotificationImage.attachmentIdentifier, "android-image")
+        XCTAssertEqual(GuestNotificationImage.directory.lastPathComponent, "android-notification-images")
+        // what a run left goes at the next launch
+        GuestNotificationImage.removeFiles(in: dir)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+    }
+
+    func testDeliveriesCarryTheImage() throws {
+        var m = ready()
+        let png = try XCTUnwrap(image(kind: 3))
+        func post(_ key: String, text: String = "Hi", image: GuestNotificationImage?, flags: UInt32 = 0)
+            -> GuestNotificationEvent {
+            .posted(GuestNotification(key: key, package: "com.example.chat", app: "Chat", title: "Ann", text: text,
+                                      postTimeMs: 1, flags: flags, image: image))
+        }
+        let a = delivered(m.handle(post("k", image: png), now: t0))
+        XCTAssertEqual(a.count, 1)
+        XCTAssertEqual(a.first?.image, png)
+        XCTAssertEqual(a.first?.identifier, "van.notification.k")
+        XCTAssertEqual(a.first?.thread, "com.example.chat")
+        // the same content and image: once; another image (its id): again, the same identifier
+        XCTAssertEqual(m.handle(post("k", image: png), now: t0), [])
+        let other = try XCTUnwrap(image(id: "ffffffffffffffffffffffffffffffff", kind: 1))
+        let b = delivered(m.handle(post("k", image: other), now: t0))
+        XCTAssertEqual(b.map(\.identifier), ["van.notification.k"])
+        XCTAssertEqual(b.first?.image?.kind, .large)
+        // none: a delivery without an attachment
+        let c = delivered(m.handle(post("k2", image: nil), now: t0))
+        XCTAssertEqual(c.count, 1)
+        XCTAssertNil(c.first?.image)
+        // a history one updating a copy iOS has (quietly) keeps its image
+        let d = delivered(m.handle(post("k2", text: "new", image: png, flags: 2), now: t0))
+        XCTAssertEqual(d.first?.passive, true)
+        XCTAssertEqual(d.first?.image, png)
+    }
+
     func testTapsAndIdentifiers() {
         let m = ready()
         XCTAssertEqual(m.tapped("van.notification.0|com.example.chat|1|null|10100"), "0|com.example.chat|1|null|10100")
@@ -199,6 +290,34 @@ final class GuestNotificationsTests: XCTestCase {
                        .posted(GuestNotification(key: "k", package: "pkg", app: "App", title: "", text: "X 中文",
                                                  postTimeMs: 1795663502615, flags: 3)))
         XCTAssertNil(with(VAN_VM_NOTIFICATION_POSTED) { $0.kind = 77 })
+        // its image, copied; none past the bound, without the struct's fields, or of no image
+        let png = [UInt8](Self.pngBytes)
+        func withImage(_ bytes: [UInt8], size: UInt64? = nil, kind: UInt32 = 3,
+                       _ body: (inout van_vm_notification) -> Void = { _ in }) -> GuestNotificationImage? {
+            bytes.withUnsafeBufferPointer { b in
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".withCString { id in
+                    let e = with(VAN_VM_NOTIFICATION_POSTED) { n in
+                        n.image = b.baseAddress
+                        n.image_size = size ?? UInt64(b.count)
+                        n.image_id = id
+                        n.image_kind = kind
+                        body(&n)
+                    }
+                    if case .posted(let p) = e { return p.image }
+                    return nil
+                }
+            }
+        }
+        let got = withImage(png)
+        XCTAssertEqual(got?.data, Self.pngBytes)
+        XCTAssertEqual(got?.id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        XCTAssertEqual(got?.kind, .app)
+        XCTAssertNil(withImage(png, size: 65536))
+        XCTAssertNil(withImage(png, size: 0))
+        XCTAssertNil(withImage(png, kind: 0))
+        XCTAssertNil(withImage(Array("not an image".utf8)))
+        XCTAssertNil(withImage(png) { $0.size = UInt64(MemoryLayout<van_vm_notification>.offset(of: \.image)!) })
+        XCTAssertNil(withImage(png) { $0.image = nil })
     }
 
     @MainActor

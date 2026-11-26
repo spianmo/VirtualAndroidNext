@@ -156,7 +156,10 @@ thread per app, the key replaced, the same content once, removals, the
 channel's list and the helper off, turned off in Android's Settings or
 the run's end removing every copy, nothing while Android's screen shows
 or iOS refuses nor of what was there before the channel connected, the
-rate limit, a tap's key, `van_vm_notification`'s fields, the bridge to
+rate limit, a tap's key, Android's image checked (PNG or JPEG, the
+bound, vm.h's kinds), its attachment file written, each delivery with
+its image and its id part of the content, `van_vm_notification`'s fields
+with the image copied (none past the bound or without the fields), the bridge to
 a fake centre from another thread, the switch off by default with its
 plan only with iOS's permission, the `van_vm_host` of a plan and the
 card's line), `GuestFingerprintTests` (Face ID automatically's state machine: one
@@ -1054,8 +1057,19 @@ to the run in progress.
   Android showed already when the helper's channel connected (after a
   boot those are old); one thread per Android app (`threadIdentifier`
   the package), the app's name the title, the notification's title the
-  subtitle, its text the body; the same key replaced (its identifier
-  `van.notification.<key>`), the same content once; per Android app and
+  subtitle, its text the body, and Android's image of it
+  (`van_vm_notification.image`: a big-picture notification's picture,
+  else its large icon, its conversation's sender's avatar or the Android
+  app's icon; runtime/README.md, Host bridges) as the attachment
+  (`GuestNotificationImage`: a PNG or JPEG of at most 65535 bytes written
+  to a file in the app's temporary directory, `android-notification-images`,
+  which iOS moves into its store; iOS shows it on the right and larger
+  when the notification is expanded; the left icon is always this app's:
+  iOS has no other); a missing, oversized or unreadable image, or one
+  iOS refuses (the request is sent again without it), leaves the copy
+  without one; the same key replaced (its identifier
+  `van.notification.<key>`), the same content (its image's id with it)
+  once; per Android app and
   minute at most 5 alerting copies (a banner and a sound), the rest of
   its first 20 quiet (`interruptionLevel` passive: into the list only),
   any more dropped; Android's silent ones (low importance, Do Not
@@ -1063,7 +1077,10 @@ to the run in progress.
   removes the copy; the helper's list at a (re)connection removes the
   copies of notifications no longer in it; the helper off or turned off
   in Android's Settings, the run's end and the app's launch (an earlier
-  process's copies) remove every copy. In the foreground on another tab
+  process's copies, and the images' files left) remove every copy. iOS's
+  communication notifications (the sender's avatar on the left) are not
+  used: they need the Communication Notifications capability in the
+  team's provisioning profile. In the foreground on another tab
   a copy shows as a banner (`GuestNotificationTaps`, the app's
   notification delegate, installed in the app's `init`). A tap on a copy
   opens the Device tab and Android's screen and passes the key to the
@@ -1076,7 +1093,8 @@ to the run in progress.
   again; Android's Settings > Notifications > Device & app notifications
   turns it back on) or Android cannot take the helper (`Not available in
   this Android`); the session log has the helper's state, each of the
-  first 10 notifications (package and flags, no content), the count in
+  first 10 notifications (package, flags and its image's kind, format and
+  size, no content), the count in
   iOS's centre after each copy (its delivered list), taps and their
   outcomes. Notifications arrive only while Android runs: iOS suspends
   the app in the background, and with it Android.
