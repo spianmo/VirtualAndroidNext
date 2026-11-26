@@ -591,15 +591,15 @@ namespace {
 class FakeMediaHost final : public AddressSpaceMediaHost {
 public:
     struct Ping {
-        uint32_t handle;
+        uint64_t client;
         uint64_t metadata;
         uint8_t* block;
         uint64_t size;
     };
-    void ping(uint32_t handle, uint64_t metadata, uint8_t* block, uint64_t size) override
+    void ping(uint64_t client, uint64_t metadata, uint8_t* block, uint64_t size) override
     {
         std::unique_lock lock(mu);
-        pings.push_back(Ping{handle, metadata, block, size});
+        pings.push_back(Ping{client, metadata, block, size});
         std::memcpy(block + (((metadata >> 8) & 0xff) << 20), &metadata, sizeof(metadata));
         if (hold) {
             held = true;
@@ -608,10 +608,10 @@ public:
             held = false;
         }
     }
-    void close(uint32_t handle) override
+    void close(uint64_t client) override
     {
         std::lock_guard lock(mu);
-        closes.push_back(handle);
+        closes.push_back(client);
     }
     bool wait_held()
     {
@@ -629,16 +629,21 @@ public:
         std::lock_guard lock(mu);
         return pings.size();
     }
-    std::vector<uint32_t> close_list()
+    std::vector<uint64_t> close_list()
     {
         std::lock_guard lock(mu);
         return closes;
+    }
+    uint64_t last_client()
+    {
+        std::lock_guard lock(mu);
+        return pings.empty() ? 0 : pings.back().client;
     }
 
     std::mutex mu;
     std::condition_variable cv;
     std::vector<Ping> pings;
-    std::vector<uint32_t> closes;
+    std::vector<uint64_t> closes;
     bool hold = false;
     bool held = false;
 };
@@ -688,7 +693,7 @@ TEST(media_block_and_requests)
     const uint64_t md = media_metadata(2, 16, 2);  // H.264, slot 16, DecodeImage
     CHECK_EQ(rig.guest.ping(f, offset, 0, md), md);  // metadata comes back unchanged
     REQUIRE(media.ping_count() == 1u);
-    CHECK_EQ(media.pings[0].handle, f.handle);
+    CHECK_EQ(media.pings[0].client, 1u);  // the device's first client
     CHECK_EQ(media.pings[0].metadata, md);
     CHECK(media.pings[0].block == block);
     CHECK(media.pings[0].size >= kMediaBlockSize);
@@ -705,11 +710,12 @@ TEST(media_block_and_requests)
     rig.guest.ping(g2, offset2, 0, media_metadata(3, 0, 0));
     REQUIRE(media.ping_count() == 2u);
     CHECK(media.pings[1].block == rig.dev.host_address(kAreaBase + offset2));
+    CHECK_EQ(media.pings[1].client, 2u);
 
-    // DESTROY_HANDLE: the host closes the handle, then its block goes.
+    // DESTROY_HANDLE: the host closes the client, then its block goes.
     const int unmaps = rig.host.unmaps;
     rig.guest.release(f);
-    CHECK(media.close_list() == std::vector<uint32_t>{f.handle});
+    CHECK(media.close_list() == std::vector<uint64_t>{1});
     CHECK_EQ(rig.dev.media_block_count(), 1u);
     CHECK_EQ(rig.host.unmaps, unmaps + 1);
     CHECK(rig.dev.host_address(kAreaBase + offset) == nullptr);
@@ -740,7 +746,7 @@ TEST(media_selection_bounds)
     CHECK_EQ(rig.dev.media_block_count(), 1u);
     // A request without its block (the range freed) reaches no host.
     REQUIRE(rig.guest.deallocate(boff) == 0);
-    CHECK(media.close_list() == std::vector<uint32_t>{f.handle});
+    CHECK(media.close_list() == std::vector<uint64_t>{1});  // failed selections make no client
     CHECK_EQ(rig.dev.media_block_count(), 0u);
     rig.guest.ping(f, boff, 0, media_metadata(2, 0, 2));
     CHECK_EQ(media.ping_count(), 0u);
@@ -773,7 +779,7 @@ TEST(media_release_during_a_ping)
     media.release();
     vcpu.join();
     CHECK_EQ(rig.host.unmaps, unmaps + 1);
-    CHECK(media.close_list() == std::vector<uint32_t>{f.handle});
+    CHECK(media.close_list() == std::vector<uint64_t>{1});
     CHECK_EQ(rig.dev.media_block_count(), 0u);
     rig.dev.set_media_host(nullptr);
 }
@@ -808,4 +814,76 @@ TEST(media_reset_and_detach)
     AsDriver::File d;
     uint64_t od = 0;
     CHECK(!open_media(rig, d, od));
+}
+
+// A reset while a ping runs, then a new guest whose handle has the old
+// one's number: the new handle's block is a client of its own, the old
+// ping's return frees only the old block, each block is freed and closed
+// once
+TEST(media_reset_during_a_ping_then_the_handle_reused)
+{
+    Rig rig;
+    FakeMediaHost media;
+    rig.dev.set_media_host(&media);
+    rig.guest.probe();
+    AsDriver::File f;
+    uint64_t offset = 0;
+    REQUIRE(open_media(rig, f, offset));
+    media.hold = true;
+    std::thread vcpu([&] { rig.guest.ping(f, offset, 0, media_metadata(2, 0, 3)); });
+    REQUIRE(media.wait_held());
+    rig.dev.reset();
+    CHECK_EQ(rig.dev.media_block_count(), 1u);  // the ping still uses it
+    CHECK(media.close_list().empty());
+    // the new guest: the same handle number, a block of its own
+    rig.guest.probe();
+    AsDriver::File g;
+    uint64_t og = 0;
+    REQUIRE(open_media(rig, g, og));
+    std::printf("old handle %u, new handle %u\n", f.handle, g.handle);
+    CHECK_EQ(g.handle, f.handle);
+    CHECK(og != offset);  // the old block keeps its area until its ping returns
+    CHECK_EQ(rig.dev.media_block_count(), 2u);
+    CHECK_EQ(rig.dev.range_count(), 2u);  // the new guest's range and the old block's hold
+    media.release();
+    vcpu.join();
+    // the old block went with its ping, its area free again; the new one stays
+    CHECK_EQ(rig.dev.media_block_count(), 1u);
+    CHECK_EQ(rig.dev.range_count(), 1u);
+    CHECK(media.close_list() == std::vector<uint64_t>{1});
+    rig.guest.ping(g, og, 0, media_metadata(2, 0, 2));
+    CHECK_EQ(media.last_client(), 2u);
+    rig.guest.release(g);
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    CHECK((media.close_list() == std::vector<uint64_t>{1, 2}));
+    CHECK_EQ(rig.dev.block_count(), 0u);
+    rig.dev.set_media_host(nullptr);
+}
+
+// A detach that finds a call still running after its 2 s says so (the
+// caller keeps the host alive); once the call returns the device calls the
+// host no more
+TEST(media_detach_reports_a_call_that_still_runs)
+{
+    Rig rig;
+    FakeMediaHost media;
+    CHECK(rig.dev.set_media_host(&media));
+    rig.guest.probe();
+    AsDriver::File f;
+    uint64_t offset = 0;
+    REQUIRE(open_media(rig, f, offset));
+    media.hold = true;
+    std::thread vcpu([&] { rig.guest.ping(f, offset, 0, media_metadata(2, 0, 3)); });
+    REQUIRE(media.wait_held());
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(!rig.dev.set_media_host(nullptr));
+    const auto waited = std::chrono::steady_clock::now() - t0;
+    CHECK(waited >= std::chrono::milliseconds(1900) && waited < std::chrono::seconds(5));
+    media.release();
+    vcpu.join();
+    rig.guest.ping(f, offset, 0, media_metadata(2, 0, 2));
+    rig.guest.release(f);
+    CHECK_EQ(media.ping_count(), 1u);
+    CHECK(media.close_list().empty());
+    CHECK(rig.dev.set_media_host(nullptr));  // already detached
 }

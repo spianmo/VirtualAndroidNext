@@ -227,7 +227,7 @@ std::unique_ptr<DecoderFactory> make_synthetic_factory() { return std::make_uniq
 
 struct MediaCodecService::Context {
     std::mutex mu;
-    uint32_t handle = 0;
+    uint64_t client = 0;
     uint64_t id = 0;
     Codec codec = Codec::H264;
     uint32_t version = 100;  // 100: images to guest memory; 200: to host colour buffers
@@ -264,11 +264,11 @@ void MediaCodecService::bad(const char* what)
     }
 }
 
-MediaCodecService::ContextPtr MediaCodecService::find(uint32_t handle, uint64_t id)
+MediaCodecService::ContextPtr MediaCodecService::find(uint64_t client, uint64_t id)
 {
     std::lock_guard lock(mu_);
-    auto h = handles_.find(handle);
-    if (h == handles_.end()) return nullptr;
+    auto h = clients_.find(client);
+    if (h == clients_.end()) return nullptr;
     auto c = h->second.find(id);
     return c == h->second.end() ? nullptr : c->second;
 }
@@ -279,7 +279,7 @@ std::unique_ptr<Decoder> MediaCodecService::make_decoder(Codec codec, uint32_t w
     return factory_->create(codec, width, height);
 }
 
-void MediaCodecService::ping(uint32_t handle, uint64_t metadata, uint8_t* block, uint64_t size)
+void MediaCodecService::ping(uint64_t client, uint64_t metadata, uint8_t* block, uint64_t size)
 {
     const auto type = static_cast<uint8_t>(metadata >> 56);
     const uint64_t slot_index = (metadata >> 8) & 0xff;
@@ -305,7 +305,7 @@ void MediaCodecService::ping(uint32_t handle, uint64_t metadata, uint8_t* block,
     }
     const auto codec = static_cast<Codec>(type);
     if (op == static_cast<uint8_t>(Op::InitContext)) {
-        init_context(handle, codec, slot);
+        init_context(client, codec, slot);
         return;
     }
     if (op > static_cast<uint8_t>(Op::SendMetadata)) {
@@ -314,10 +314,10 @@ void MediaCodecService::ping(uint32_t handle, uint64_t metadata, uint8_t* block,
     }
     const uint64_t id = param(slot, 0);
     if (op == static_cast<uint8_t>(Op::DestroyContext)) {
-        destroy_context(handle, id);
+        destroy_context(client, id);
         return;
     }
-    ContextPtr c = find(handle, id);
+    ContextPtr c = find(client, id);
     if (!c || c->codec != codec) {
         bad("no such decoder");
         // what the guest reads back: its input consumed (it would send the
@@ -355,7 +355,7 @@ void MediaCodecService::ping(uint32_t handle, uint64_t metadata, uint8_t* block,
     }
 }
 
-void MediaCodecService::init_context(uint32_t handle, Codec codec, uint8_t* slot)
+void MediaCodecService::init_context(uint64_t client, Codec codec, uint8_t* slot)
 {
     const auto version = static_cast<uint32_t>(param(slot, 0));
     const auto width = static_cast<uint32_t>(param(slot, 1));
@@ -373,19 +373,19 @@ void MediaCodecService::init_context(uint32_t handle, Codec codec, uint8_t* slot
         return;
     }
     auto c = std::make_shared<Context>();
-    c->handle = handle;
+    c->client = client;
     c->codec = codec;
     c->version = version;
     c->width = width;
     c->height = height;
     {
         std::lock_guard lock(mu_);
-        auto& contexts = handles_[handle];
+        auto& contexts = clients_[client];
         if (stats_.contexts_live >= limits_.live_contexts || contexts.size() >= kMaxContexts) {
             stats_.contexts_refused++;
             if (log_) log_("media: " + std::string(codec_name(codec)) + " decoder refused: " +
                            std::to_string(stats_.contexts_live) + " decoders live");
-            if (contexts.empty()) handles_.erase(handle);
+            if (contexts.empty()) clients_.erase(client);
             return;
         }
         c->id = next_id_++;
@@ -551,19 +551,19 @@ void MediaCodecService::retire(std::vector<ContextPtr> gone)
     }
 }
 
-void MediaCodecService::destroy_context(uint32_t handle, uint64_t id)
+void MediaCodecService::destroy_context(uint64_t client, uint64_t id)
 {
     std::vector<ContextPtr> gone;
     {
         std::lock_guard lock(mu_);
-        auto h = handles_.find(handle);
-        if (h != handles_.end()) {
+        auto h = clients_.find(client);
+        if (h != clients_.end()) {
             auto c = h->second.find(id);
             if (c != h->second.end()) {
                 gone.push_back(c->second);
                 h->second.erase(c);
             }
-            if (h->second.empty()) handles_.erase(h);
+            if (h->second.empty()) clients_.erase(h);
         }
     }
     if (gone.empty()) {
@@ -573,15 +573,15 @@ void MediaCodecService::destroy_context(uint32_t handle, uint64_t id)
     retire(std::move(gone));
 }
 
-void MediaCodecService::close(uint32_t handle)
+void MediaCodecService::close(uint64_t client)
 {
     std::vector<ContextPtr> gone;
     {
         std::lock_guard lock(mu_);
-        auto h = handles_.find(handle);
-        if (h == handles_.end()) return;
+        auto h = clients_.find(client);
+        if (h == clients_.end()) return;
         for (auto& [id, c] : h->second) gone.push_back(c);
-        handles_.erase(h);
+        clients_.erase(h);
     }
     retire(std::move(gone));
 }
@@ -591,10 +591,10 @@ void MediaCodecService::close_all()
     std::vector<ContextPtr> gone;
     {
         std::lock_guard lock(mu_);
-        for (auto& [handle, contexts] : handles_) {
+        for (auto& [client, contexts] : clients_) {
             for (auto& [id, c] : contexts) gone.push_back(c);
         }
-        handles_.clear();
+        clients_.clear();
     }
     retire(std::move(gone));
 }
@@ -605,7 +605,7 @@ void MediaCodecService::suspend()
     {
         std::lock_guard lock(mu_);
         stats_.suspends++;
-        for (auto& [handle, contexts] : handles_) {
+        for (auto& [client, contexts] : clients_) {
             for (auto& [id, c] : contexts) live.push_back(c);
         }
     }
@@ -623,7 +623,7 @@ ServiceStats MediaCodecService::stats() const
         std::lock_guard lock(mu_);
         s = stats_;
         s.decoders = retired_;
-        for (const auto& [handle, contexts] : handles_) {
+        for (const auto& [client, contexts] : clients_) {
             for (const auto& [id, c] : contexts) live.push_back(c);
         }
     }

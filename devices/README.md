@@ -380,14 +380,21 @@ memory the device does not own); the device calls it with its lock held.
     `AddressSpaceMediaHost`, `set_media_host()`): the selecting ping's
     offset is the start of a range the guest reserved for its block
     (`kMediaBlockSize`: 4 KiB of parameters, 16 MiB of input, 16 MiB of
-    output), which the device backs with host memory; every later ping of
-    the handle is a request the host serves on the pinging thread with the
-    device lock released (`ping(handle, metadata, block, size)`; the ping's
-    metadata goes back unchanged), several at once on several threads. The
-    block goes with `DESTROY_HANDLE`, `DEALLOCATE_BLOCK` of its range or a
-    reset, after the host's `close(handle)` and only once no ping of it
-    runs; a detached host (`set_media_host(nullptr)`, which waits at most
-    2 s for its calls) is never called again.
+    output), which the device backs with host memory. The block is a
+    client of the host with an id of its own (from 1, never reused, unlike
+    handle numbers after a reset); every later ping of the handle is a
+    request the host serves on the pinging thread with the device lock
+    released (`ping(client, metadata, block, size)`; the ping's metadata
+    goes back unchanged). The device does not serialise them (the stock
+    guest driver writes `PING` under its device-wide lock, so its pings
+    come one at a time). The block goes with `DESTROY_HANDLE`,
+    `DEALLOCATE_BLOCK` of its range or a reset, after the host's
+    `close(client)` and only once no ping of it runs; after a reset its
+    area stays the device's until then, so a new guest's ranges and
+    blocks never alias it. A detached host (`set_media_host(nullptr)`,
+    which waits at most 2 s for its calls) is never called again; the
+    call answers false when one still runs after that, and the caller
+    then keeps the host alive.
 - **PL031**: counter on the `Clock`, match interrupt through the `Scheduler`.
 - **Console port protocols** (the host end of a port, bytes in and reply
   bytes out, any split of the guest's bytes; no threads, no timers, no

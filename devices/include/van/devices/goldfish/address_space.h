@@ -37,7 +37,8 @@
 // the start of a range the guest reserved for its block (kMediaBlockSize:
 // parameters, input, output; goldfish_media_utils.cpp), which the device
 // backs with host memory; every later ping is a request the host serves on
-// the pinging thread, with the device lock released (metadata unchanged).
+// the pinging thread, with the device lock released (metadata unchanged),
+// under the block's client id (never reused, unlike the handle's number).
 #pragma once
 
 #include <condition_variable>
@@ -141,20 +142,24 @@ public:
 };
 
 // The host side of the Media sub-device (the emulator's host media codecs).
+// A client is one media block (one handle's selection): its id is the
+// device's, from 1, never reused (a reset's new handles reuse the handles'
+// numbers, not the ids).
 class AddressSpaceMediaHost {
 public:
     virtual ~AddressSpaceMediaHost() = default;
-    // One request of a handle's codec process, on the thread that wrote
+    // One request of a client (a codec process), on the thread that wrote
     // PING and without the device lock: metadata as the guest wrote it,
-    // block the host memory of the handle's media block (size bytes, at
-    // least kMediaBlockSize), valid until the call returns. Pings of one
-    // handle may run at the same time on several threads.
-    virtual void ping(uint32_t handle, uint64_t metadata, uint8_t* block, uint64_t size) = 0;
-    // The handle's block is gone (DESTROY_HANDLE, DEALLOCATE_BLOCK of its
-    // range, reset): drop what the handle had. Never during a ping of the
-    // handle, never twice for one block; its memory is freed afterwards.
-    // Without the device lock.
-    virtual void close(uint32_t handle) = 0;
+    // block the host memory of its media block (size bytes, at least
+    // kMediaBlockSize), valid until the call returns. The device does not
+    // serialise them (the stock guest driver writes PING under its own
+    // device-wide lock, so its pings come one at a time).
+    virtual void ping(uint64_t client, uint64_t metadata, uint8_t* block, uint64_t size) = 0;
+    // The client's block is gone (DESTROY_HANDLE, DEALLOCATE_BLOCK of its
+    // range, reset): drop what it had. Never during a ping of the client,
+    // once per client; its memory is freed afterwards. Without the device
+    // lock.
+    virtual void close(uint64_t client) = 0;
 };
 
 struct PingInfo {
@@ -212,9 +217,10 @@ public:
     // The Media sub-device's host; nullptr (the default): type 1 is not
     // provided. Detaching waits (at most 2 s) until no call of the old host
     // runs, then the device never calls it again (close() is not called for
-    // the handles that remain: the host's own teardown drops them). Any
-    // thread.
-    void set_media_host(AddressSpaceMediaHost* host);
+    // the clients that remain: the host's own teardown drops them). False
+    // if a call of the old host still runs after the 2 s: the caller must
+    // keep the host alive (it returns on its own). Any thread.
+    bool set_media_host(AddressSpaceMediaHost* host);
 
     // Device reset: all blocks, ranges and handles are released (the media
     // host's close() for each media block).
@@ -240,23 +246,25 @@ private:
         External,   // renderer memory, in a guest range
         Media,      // a media block, in a guest range
     };
-    // A handle's media block: freed when nothing pings it (busy == 0)
-    // after it was released (dead).
+    // A client's media block: freed when nothing pings it (busy == 0)
+    // after it was released (dead), which takes it from its handle.
     struct Media {
         uint64_t offset = 0;  // area offset of its Block
+        uint32_t handle = 0;
         uint32_t busy = 0;
         bool dead = false;
     };
     struct Block {
         uint64_t size = 0;
         uint32_t handle = 0;  // Allocator: the handle that allocated it
+        uint64_t client = 0;  // Media: its client
         void* host = nullptr;
         Kind kind = Kind::Allocator;
         std::map<uint64_t, uint64_t> free;  // Shared: free area offset -> size
     };
     struct Range {
         uint64_t size = 0;
-        bool host = false;  // a shared block's, not the guest's
+        bool host = false;  // the device's (a shared block, a media block a reset left to its ping), not the guest's
     };
     struct Slot {
         uint64_t size = 0;
@@ -268,8 +276,9 @@ private:
     void ping_locked(uint32_t handle, std::unique_lock<std::mutex>& lock);
     bool select_media_locked(uint32_t handle, const PingInfo& info);
     void media_ping_locked(uint32_t handle, uint64_t metadata, std::unique_lock<std::mutex>& lock);
-    void release_media_locked(uint32_t handle);
-    void finish_media_locked(std::unordered_map<uint32_t, Media>::iterator it);
+    void release_media_locked(uint64_t client);
+    void release_handle_media_locked(uint32_t handle);
+    void finish_media_locked(std::map<uint64_t, Media>::iterator it);
     // The media host's close() for the blocks released under the lock.
     void run_closes(std::unique_lock<std::mutex>& lock);
     uint64_t hma_locked(uint32_t handle, const PingInfo& info);
@@ -304,11 +313,13 @@ private:
     std::map<uint64_t, Range> ranges_;  // area offset -> range (ALLOCATE_BLOCK, shared blocks)
     std::map<uint64_t, Block> blocks_;  // area offset -> host memory
     std::map<uint64_t, Slot> slots_;    // area offset -> shared-slots allocation
-    std::unordered_map<uint32_t, Media> media_;  // handle -> its media block
+    std::map<uint64_t, Media> media_;                   // client id -> its media block (live and dead)
+    std::unordered_map<uint32_t, uint64_t> media_ids_;  // handle -> its live block's client id
+    uint64_t next_media_id_ = 1;                        // never reset
     AddressSpaceMediaHost* media_host_ = nullptr;
     uint32_t media_calls_ = 0;           // threads inside the media host
     std::condition_variable media_idle_;
-    std::vector<uint32_t> pending_close_;  // released media blocks' handles
+    std::vector<uint64_t> pending_close_;  // released media blocks' clients
 };
 
 }  // namespace van::devices::goldfish

@@ -9,7 +9,8 @@
 // of device/generic/goldfish) and runs them on a Decoder from a
 // DecoderFactory: VideoToolbox on Apple hosts, a synthetic one for tests.
 //
-// Per handle (one codec process), up to kMaxContexts decoders, each in a
+// Per client (the device's id of one codec process's media block), up to
+// kMaxContexts decoders, each in a
 // 1 MiB slot of the process's media block: parameters are u64 words at
 // slot + 8n, results at slot + 256, the bitstream and a guest-memory image
 // at slot + offset (a parameter; the guest gives 4096). Every offset and
@@ -182,7 +183,7 @@ struct ServiceStats {
 };
 
 struct ServiceLimits {
-    uint32_t live_contexts = 16;  // decoders at once, all handles (the guest's: 4 per codec)
+    uint32_t live_contexts = 16;  // decoders at once, all clients (the guest's: 4 per codec)
 };
 
 class MediaCodecService final : public devices::goldfish::AddressSpaceMediaHost {
@@ -205,12 +206,12 @@ public:
     MediaCodecService(const MediaCodecService&) = delete;
     MediaCodecService& operator=(const MediaCodecService&) = delete;
 
-    void ping(uint32_t handle, uint64_t metadata, uint8_t* block, uint64_t size) override;
-    void close(uint32_t handle) override;
+    void ping(uint64_t client, uint64_t metadata, uint8_t* block, uint64_t size) override;
+    void close(uint64_t client) override;
 
     // The guest pauses: every decoder's suspend(). Any thread.
     void suspend();
-    // Every context of every handle goes (the run's end). Any thread.
+    // Every context of every client goes (the run's end). Any thread.
     void close_all();
 
     ServiceStats stats() const;
@@ -220,10 +221,10 @@ private:
     struct Context;
     using ContextPtr = std::shared_ptr<Context>;
 
-    ContextPtr find(uint32_t handle, uint64_t id);
-    void init_context(uint32_t handle, Codec codec, uint8_t* slot);
+    ContextPtr find(uint64_t client, uint64_t id);
+    void init_context(uint64_t client, Codec codec, uint8_t* slot);
     void reset_context(Context& c, uint8_t* slot);
-    void destroy_context(uint32_t handle, uint64_t id);
+    void destroy_context(uint64_t client, uint64_t id);
     void decode(Context& c, uint8_t* slot, uint64_t slot_offset, uint64_t size);
     void get_image(Context& c, uint8_t* slot, uint64_t slot_offset, uint64_t size);
     std::unique_ptr<Decoder> make_decoder(Codec codec, uint32_t width, uint32_t height);
@@ -236,7 +237,7 @@ private:
     Limits limits_;
 
     mutable std::mutex mu_;
-    std::unordered_map<uint32_t, std::unordered_map<uint64_t, ContextPtr>> handles_;
+    std::unordered_map<uint64_t, std::unordered_map<uint64_t, ContextPtr>> clients_;  // the device's clients
     uint64_t next_id_ = 1;
     ServiceStats stats_;
     DecoderStats retired_;

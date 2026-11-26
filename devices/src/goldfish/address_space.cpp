@@ -175,7 +175,7 @@ void GoldfishAddressSpace::free_blocks_locked(bool by_handle, uint32_t handle, u
                                    : b.kind != Kind::Shared && cur->first < end && start < cur->first + b.size;
         if (!hit) continue;
         if (b.kind == Kind::Media) {
-            release_media_locked(b.handle);  // may free cur; `it` stays valid
+            release_media_locked(b.client);  // may free cur; `it` stays valid
         } else {
             free_block_locked(cur);
         }
@@ -184,32 +184,49 @@ void GoldfishAddressSpace::free_blocks_locked(bool by_handle, uint32_t handle, u
 
 // ---- media blocks ----
 
-// The handle's media block is released: freed now unless a ping uses it
-// (then by the last one), and its handle's close() queued.
-void GoldfishAddressSpace::release_media_locked(uint32_t handle)
+// A client's media block is released: it leaves its handle (a new handle
+// of that number gets a block and a client of its own), is freed now
+// unless a ping uses it (then by the last one), and its close() queued.
+void GoldfishAddressSpace::release_media_locked(uint64_t client)
 {
-    auto it = media_.find(handle);
+    auto it = media_.find(client);
     if (it == media_.end()) return;
+    auto id = media_ids_.find(it->second.handle);
+    if (id != media_ids_.end() && id->second == client) media_ids_.erase(id);
+    if (it->second.dead) return;  // its last ping frees it
     it->second.dead = true;
     if (!it->second.busy) finish_media_locked(it);
 }
 
-void GoldfishAddressSpace::finish_media_locked(std::unordered_map<uint32_t, Media>::iterator it)
+void GoldfishAddressSpace::release_handle_media_locked(uint32_t handle)
+{
+    auto id = media_ids_.find(handle);
+    if (id != media_ids_.end()) release_media_locked(id->second);
+}
+
+void GoldfishAddressSpace::finish_media_locked(std::map<uint64_t, Media>::iterator it)
 {
     auto b = blocks_.find(it->second.offset);
-    if (b != blocks_.end() && b->second.kind == Kind::Media) free_block_locked(b);
+    if (b != blocks_.end() && b->second.kind == Kind::Media) {
+        auto r = ranges_.find(b->first);
+        if (r != ranges_.end() && r->second.host) ranges_.erase(r);  // its hold since a reset
+        free_block_locked(b);
+    }
     if (media_host_) pending_close_.push_back(it->first);
     media_.erase(it);
 }
 
-// The selecting ping: the block at the guest range's start.
+// The selecting ping: the block at the guest range's start, a new client.
 bool GoldfishAddressSpace::select_media_locked(uint32_t handle, const PingInfo& info)
 {
     const uint64_t base = options_.area_base;
     if (!media_host_ || info.offset < base) return false;
     const uint64_t offset = info.offset - base;
     if (!add_block_locked(handle, offset, align_up(kMediaBlockSize), Kind::Media)) return false;
-    media_[handle] = Media{offset, 0, false};
+    const uint64_t id = next_media_id_++;
+    blocks_[offset].client = id;
+    media_[id] = Media{offset, handle, 0, false};
+    media_ids_[handle] = id;
     return true;
 }
 
@@ -217,7 +234,8 @@ bool GoldfishAddressSpace::select_media_locked(uint32_t handle, const PingInfo& 
 // until the last ping of it returns.
 void GoldfishAddressSpace::media_ping_locked(uint32_t handle, uint64_t metadata, std::unique_lock<std::mutex>& lock)
 {
-    auto it = media_.find(handle);
+    auto id = media_ids_.find(handle);
+    auto it = id == media_ids_.end() ? media_.end() : media_.find(id->second);
     if (it == media_.end() || it->second.dead || !media_host_) {
         log(LogLevel::GuestError, "goldfish_address_space", "media request on handle %u without its block", handle);
         return;
@@ -226,14 +244,15 @@ void GoldfishAddressSpace::media_ping_locked(uint32_t handle, uint64_t metadata,
     if (b == blocks_.end()) return;
     uint8_t* block = static_cast<uint8_t*>(b->second.host);
     const uint64_t size = b->second.size;
+    const uint64_t client = it->first;
     AddressSpaceMediaHost* host = media_host_;
     it->second.busy++;
     media_calls_++;
     lock.unlock();
-    host->ping(handle, metadata, block, size);
+    host->ping(client, metadata, block, size);
     lock.lock();
     media_calls_--;
-    it = media_.find(handle);  // the map may have changed meanwhile
+    it = media_.find(client);  // the map may have changed meanwhile; the client's entry stays while busy
     if (it != media_.end() && --it->second.busy == 0 && it->second.dead) finish_media_locked(it);
     media_idle_.notify_all();
 }
@@ -241,12 +260,12 @@ void GoldfishAddressSpace::media_ping_locked(uint32_t handle, uint64_t metadata,
 void GoldfishAddressSpace::run_closes(std::unique_lock<std::mutex>& lock)
 {
     while (!pending_close_.empty() && media_host_) {
-        std::vector<uint32_t> closes;
+        std::vector<uint64_t> closes;
         closes.swap(pending_close_);
         AddressSpaceMediaHost* host = media_host_;
         media_calls_++;
         lock.unlock();
-        for (uint32_t h : closes) host->close(h);
+        for (uint64_t c : closes) host->close(c);
         lock.lock();
         media_calls_--;
         media_idle_.notify_all();
@@ -254,15 +273,17 @@ void GoldfishAddressSpace::run_closes(std::unique_lock<std::mutex>& lock)
     pending_close_.clear();
 }
 
-void GoldfishAddressSpace::set_media_host(AddressSpaceMediaHost* host)
+bool GoldfishAddressSpace::set_media_host(AddressSpaceMediaHost* host)
 {
     std::unique_lock lock(mutex_);
-    if (host == media_host_) return;
+    if (host == media_host_) return true;
     media_host_ = host;
     pending_close_.clear();
     if (!media_idle_.wait_for(lock, std::chrono::seconds(2), [&] { return media_calls_ == 0; })) {
         log(LogLevel::Warning, "goldfish_address_space", "the media host still runs %u calls", media_calls_);
+        return false;
     }
+    return true;
 }
 
 // ---- shared slots ----
@@ -563,7 +584,7 @@ uint32_t GoldfishAddressSpace::run_command_locked(uint32_t cmd)
         return 0;
     case as_cmd::kDestroyHandle:
         free_blocks_locked(true, handle_, 0, 0);
-        release_media_locked(handle_);
+        release_handle_media_locked(handle_);
         for (auto it = slots_.begin(); it != slots_.end();) {
             auto cur = it++;
             if (cur->second.handle == handle_) release_slot_locked(cur);
@@ -681,16 +702,15 @@ void GoldfishAddressSpace::mmio_write(uint64_t offset, unsigned size, uint64_t v
 void GoldfishAddressSpace::reset_locked()
 {
     slots_.clear();
-    for (auto it = media_.begin(); it != media_.end();) {
-        auto cur = it++;
-        release_media_locked(cur->first);
-    }
+    while (!media_ids_.empty()) release_handle_media_locked(media_ids_.begin()->first);
     // a media block a ping still uses stays until that ping returns
     for (auto it = blocks_.begin(); it != blocks_.end();) {
         auto cur = it++;
         if (cur->second.kind != Kind::Media) free_block_locked(cur);
     }
     ranges_.clear();
+    // and keeps its area from the new guest's ranges until it goes
+    for (const auto& [offset, b] : blocks_) ranges_.emplace(offset, Range{b.size, true});
     contexts_.clear();
     status_ = 0;
     guest_page_size_ = 0;

@@ -110,7 +110,8 @@ The image's `c2.goldfish.{h264,hevc}.decoder`
 (`android.hardware.media.c2-service-goldfish`, registered when
 `ro.boot.qemu.hwcodec.<avcdec|hevcdec>` is `2`) decode on the host through
 goldfish_address_space's media sub-device (devices/README.md): one handle
-and one media block per codec process, every operation a ping whose
+and one media block (the service's client, by the device's id) per codec
+process, every operation a ping whose
 metadata is `type << 56 | slot << 8 | op` (types H.264 2, HEVC 3; ops
 InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
 5, SendMetadata 6). `MediaCodecService` is that sub-device's host:
@@ -119,7 +120,7 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   slot + 8n, results at slot + 256. InitContext (version 100: images to
   guest memory, 200: to host colour buffers; width, height at most 8192)
   answers a decoder id, 0 when refused (bad parameters, 16 decoders live in
-  all, 32 in the handle). DecodeImage (id, input offset, size, time stamp)
+  all, 32 in the client). DecodeImage (id, input offset, size, time stamp)
   always answers the whole input consumed (the guest sends the rest again
   otherwise) and 0 or -1; GetImage (id, output offset, colour buffer id)
   answers the image's size, width, height, time stamp and colour
@@ -137,7 +138,7 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   `ColorBufferWriter` (the runtime's renderer), which gets the picture
   itself (it may keep it past a late return) and answers once the colour
   buffer holds it; else the picture goes into guest memory.
-- `close(handle)` (the codec process's handle or block went), `close_all()`
+- `close(client)` (the codec process's handle or block went), `close_all()`
   (the run's end) and the destructor drop the decoders; `suspend()` (the
   guest paused) makes each decoder release its host session and turn held
   pictures black (counted in `DecoderStats::suspends`); it decodes again
@@ -162,8 +163,9 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   served.
 
 Requests run on the pinging vCPU with the device's lock released; one
-decoder's requests are serialised by its own lock, decoders of a handle and
-of several handles run at once.
+decoder's requests are serialised by its own lock, decoders of a client and
+of several clients may run at once (the stock guest driver sends one request
+at a time: it writes `PING` under its device-wide lock).
 
 ## Threading
 
@@ -210,14 +212,14 @@ ctest --test-dir .build/services -R '^services-' --output-on-failure
 ```
 
 `services-media_codecs` runs the guest decoders' protocol on the synthetic
-decoder (bounds, several decoders and handles, 100 decoders made and
+decoder (bounds, several decoders and clients, 100 decoders made and
 destroyed, threads); `services-media_videotoolbox` (Apple hosts) encodes
 H.264 and HEVC streams with B pictures itself and checks that every
 picture comes out in display order with the bytes of a reference decode
 straight through VideoToolbox (converted to I420 by the test's own code)
 and within 30 dB of the source in each plane, to guest memory and to
 colour buffers, that no session or memory stays after 100 decoders and a
-handle's close, that a pause releases the session at once (the decoder
+client's close, that a pause releases the session at once (the decoder
 still there) and gives black pictures until the next key frame, and the
 bounds on parameter sets and on pictures.
 
