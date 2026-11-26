@@ -383,9 +383,11 @@ void check_stream(Codec codec, uint32_t w, uint32_t h)
     std::vector<Got> writes;
     std::vector<Got> to_cb;
     MediaCodecService svc(make_videotoolbox_factory(), [&](uint32_t handle, uint32_t ww, uint32_t hh,
-                                                           const uint8_t* i420, size_t size) {
+                                                           std::shared_ptr<const van::services::media::Picture> pic) {
         if (handle != 5 || ww != w || hh != h) return false;
-        writes.push_back(Got{0, Bytes(i420, i420 + size)});
+        Bytes image(i420_size(ww, hh));
+        if (!pic->write_i420(image.data(), ww, hh)) return false;
+        writes.push_back(Got{pic->pts, std::move(image)});
         return true;
     });
     const auto got = play(svc, codec, s, w, h, 100, nullptr, nullptr);

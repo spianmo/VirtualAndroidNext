@@ -7,6 +7,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -104,6 +105,7 @@ struct Rig {
         std::vector<uint8_t> data;
     };
     std::vector<Write> writes;
+    std::mutex log_mu;
     std::vector<std::string> logs;
     bool writer_fails = false;
     std::unique_ptr<MediaCodecService> svc;
@@ -112,12 +114,18 @@ struct Rig {
     {
         svc = std::make_unique<MediaCodecService>(
             make_synthetic_factory(),
-            [this](uint32_t handle, uint32_t w, uint32_t h, const uint8_t* i420, size_t size) {
+            [this](uint32_t handle, uint32_t w, uint32_t h, std::shared_ptr<const Picture> pic) {
                 if (writer_fails) return false;
-                writes.push_back(Write{handle, w, h, std::vector<uint8_t>(i420, i420 + size)});
+                std::vector<uint8_t> data(i420_size(w, h));
+                if (!pic->write_i420(data.data(), w, h)) return false;
+                writes.push_back(Write{handle, w, h, std::move(data)});
                 return true;
             },
-            [this](const std::string& l) { logs.push_back(l); }, limits);
+            [this](const std::string& l) {
+                std::lock_guard lock(log_mu);  // requests of several threads log
+                logs.push_back(l);
+            },
+            limits);
     }
 };
 

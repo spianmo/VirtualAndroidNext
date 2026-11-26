@@ -132,8 +132,10 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   one (a broken unit, no parameter sets yet, waiting for a key frame after
   a pause), so each of the guest's works finishes. Pictures are tight I420
   of the decoder's announced size (cropped or padded with black). A
-  version 200 GetImage that names a colour buffer goes through the
-  `ColorBufferWriter` (the runtime's renderer), else into guest memory.
+  version 200 GetImage that names a colour buffer goes to the
+  `ColorBufferWriter` (the runtime's renderer), which gets the picture
+  itself (it may keep it past a late return) and answers once the colour
+  buffer holds it; else the picture goes into guest memory.
 - `close(handle)` (the codec process's handle or block went), `close_all()`
   (the run's end) and the destructor drop the decoders; `suspend()` (the
   guest paused) makes each decoder release its host session and turn held

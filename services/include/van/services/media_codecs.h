@@ -175,11 +175,14 @@ struct ServiceLimits {
 
 class MediaCodecService final : public devices::goldfish::AddressSpaceMediaHost {
 public:
-    // Writes a tight I420 picture (i420_size(width, height) bytes) into the
-    // host colour buffer `handle` (the guest's gralloc buffer of that
-    // size); false if it could not. On the pinging thread.
-    using ColorBufferWriter =
-        std::function<bool(uint32_t handle, uint32_t width, uint32_t height, const uint8_t* i420, size_t size)>;
+    // Writes the picture as width x height I420 (Picture::write_i420())
+    // into the host colour buffer `handle` (the guest's gralloc buffer of
+    // that size) and returns once it is there; false if it could not. On
+    // the pinging thread; the writer may keep the picture past its return
+    // (a renderer's thread that is late).
+    using ColorBufferWriter = std::function<bool(uint32_t handle, uint32_t width, uint32_t height,
+                                                 std::shared_ptr<const Picture> picture)>;
+    // One line; from any thread that pings, several at once.
     using LogFn = std::function<void(const std::string& line)>;
 
     using Limits = ServiceLimits;

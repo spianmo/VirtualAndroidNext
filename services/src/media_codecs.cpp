@@ -212,7 +212,6 @@ struct MediaCodecService::Context {
     std::deque<std::unique_ptr<Picture>> blanks;  // without a decoder
     DecoderStats own;                             // without a decoder
     ColorAspects metadata;                        // SendMetadata's, for unspecified fields
-    std::vector<uint8_t> scratch;                 // a colour buffer's picture
     uint64_t to_guest = 0, to_color_buffer = 0, cb_failures = 0;
 
     DecoderStats stats() const
@@ -457,11 +456,11 @@ void MediaCodecService::get_image(Context& c, uint8_t* slot, uint64_t slot_offse
     }
     const uint32_t w = c.width, h = c.height;
     const size_t bytes = i420_size(w, h);
+    const uint64_t pts = pic->pts;
+    ColorAspects col = pic->color;
     bool written = false;
     if (c.version == 200 && cb > 0 && writer_) {
-        c.scratch.resize(bytes);
-        written = pic->write_i420(c.scratch.data(), w, h) &&
-                  writer_(static_cast<uint32_t>(cb), w, h, c.scratch.data(), bytes);
+        written = writer_(static_cast<uint32_t>(cb), w, h, std::shared_ptr<const Picture>(std::move(pic)));
         if (written) {
             c.to_color_buffer++;
         } else {
@@ -475,13 +474,12 @@ void MediaCodecService::get_image(Context& c, uint8_t* slot, uint64_t slot_offse
     }
     // the picture's work finishes in the guest also when it was not written
     // (a colour buffer that went away): its time stamp, the stream's colour
-    ColorAspects col = pic->color;
     if (col.primaries == 2) col.primaries = c.metadata.primaries ? c.metadata.primaries : 2;
     if (col.transfer == 2) col.transfer = c.metadata.transfer ? c.metadata.transfer : 2;
     result<int32_t>(slot, 0, static_cast<int32_t>(bytes));
     result<uint32_t>(slot, 8, w);
     result<uint32_t>(slot, 16, h);
-    result<uint64_t>(slot, 24, pic->pts);
+    result<uint64_t>(slot, 24, pts);
     result<uint32_t>(slot, 32, col.primaries);
     result<uint32_t>(slot, 40, col.range);
     result<uint32_t>(slot, 48, col.transfer);
