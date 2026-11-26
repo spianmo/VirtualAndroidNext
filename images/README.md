@@ -9,7 +9,7 @@ offers every arm64-v8a image and defaults to Android 17
 
 | Path | Contents |
 |---|---|
-| `include/van/images.h` | C API for Swift (version 10): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`, and whether a launch option changes its images' boot inputs, `van_img_profile_has_option()`), catalog, filters, default, licences, verify + install, image store, prepare, snapshots of an instance's storage (`van_img_snapshot*`), mkext4, the userdata disk's growth (`van_img_userdata_*`) |
+| `include/van/images.h` | C API for Swift (version 8): profiles (with a profile's integer `[defaults]` entry, `van_img_profile_default()`, and whether a launch option changes its images' boot inputs, `van_img_profile_has_option()`), catalog, filters, default, licences, verify + install, image store, prepare, snapshots of an instance's storage (`van_img_snapshot*`), mkext4, the userdata disk's growth (`van_img_userdata_*`) |
 | `include/van/images/*.hpp` | C++ API of the same functions, plus `BootInputs` (the boot.json reader for the runtime) |
 | `src/` | `van_images`: XML reader, catalog, profiles, zip reader, SHA-1/CRC32C, installer, image store, ext4 writer, cpio/bootconfig writers, boot.json, JSON, the userdata disk's growth, snapshots (`snapshot.cpp`; the restore's swap and the sparse copy in `snapshot_swap.hpp`) |
 | `profiles/` | one `api<level>.profile` per API level 28..37.0, plus the `*.inc` files they include |

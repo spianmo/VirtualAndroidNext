@@ -31,8 +31,8 @@ extern "C" {
  *    _grow_retry, _grow_cancel; VAN_IMG_ERR_BUSY, VAN_IMG_ERR_NO_SPACE)
  * 7: snapshots of an instance's storage (van_img_snapshots_*, van_img_snapshot_*;
  *    VAN_IMG_ERR_OTHER_IMAGE)
- * 10: van_img_prepare_args.host_codecs, van_img_profile_has_option */
-#define VAN_IMG_API_VERSION 10
+ * 8: van_img_prepare_args.host_codecs, van_img_profile_has_option */
+#define VAN_IMG_API_VERSION 8
 
 enum {
     VAN_IMG_OK = 0,
