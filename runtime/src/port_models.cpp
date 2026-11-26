@@ -123,10 +123,21 @@ bool ModemEndpoint::radio_on() const
     return modem_.radio_on();
 }
 
+uint64_t ModemEndpoint::data_calls() const
+{
+    std::lock_guard lock(mu_);
+    return modem_.data_calls();
+}
+
 std::string ModemEndpoint::summary() const
 {
-    return "modem: " + std::to_string(modem_.commands()) + " commands (not supported " +
-           std::to_string(modem_.unsupported()) + "), radio " + (modem_.radio_on() ? "on" : "off");
+    std::string s = "modem: " + std::to_string(modem_.commands()) + " commands (not supported " +
+                    std::to_string(modem_.unsupported()) + "), radio " + (modem_.radio_on() ? "on" : "off");
+    if (modem_.sim()) {
+        s += "; virtual SIM: " + std::to_string(modem_.data_calls()) + " data calls, " +
+             std::to_string(modem_.dials()) + " dials refused, " + std::to_string(modem_.sms()) + " SMS taken";
+    }
+    return s;
 }
 
 // ---- the UWB controller ----

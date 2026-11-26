@@ -164,9 +164,9 @@ microphone at real time with coalesced timer fires and after a stall,
 the decision before a boot (what is asked, the plan, the fingerprint's
 finger and its button's check by the device's biometrics: at once only
 without Face ID or Touch ID set up, the passcode after a lockout, no
-touch where iOS Settings refuse them; Speaker, Motion and Vibration
-off), the
-`van_vm_host` of a plan and its callbacks reaching the bridges with
+touch where iOS Settings refuse them; Speaker, Motion, Vibration and the
+virtual SIM off), the
+`van_vm_host` of a plan (`cellular` version 6's) and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
 battery's, location's and haptics' conversions (a vibration under 30
 ms a transient, a longer one continuous, the intensity the amplitude's),
@@ -894,12 +894,12 @@ to the run in progress.
   silence), the location with When In Use (else no fix), the motion
   sensors as switched and among them the barometer with Motion & Fitness
   (asked with Motion on where the device has an altimeter; else the
-  guest's barometer stays at rest), the speaker, the network and the
-  vibration as switched (they need no permission), Bluetooth LE with the
-  Bluetooth permission (asked with the Bluetooth switch on where the
-  device has Bluetooth: a central manager made then shows iOS's prompt;
-  refused or unanswered, the guest's Bluetooth controller has no radio;
-  none in the Simulator).
+  guest's barometer stays at rest), the speaker, the network, the
+  virtual SIM and the vibration as switched (they need no permission),
+  Bluetooth LE with the Bluetooth permission (asked with the Bluetooth
+  switch on where the device has Bluetooth: a central manager made then
+  shows iOS's prompt; refused or unanswered, the guest's Bluetooth
+  controller has no radio; none in the Simulator).
   While the guest runs nothing asks but iOS's local network prompt, which
   iOS shows at the guest's first connection to a local device and no API
   asks for ahead (Network, below). A build without the guest asks
@@ -918,7 +918,8 @@ to the run in progress.
   the guest's sensors keep the stock values at rest and Motion & Fitness
   is not asked, `network` the guest's Wi-Fi finds no access point (and
   the runtime makes neither of the Wi-Fi's guest changes, the captive
-  portal mode and the rejoin: runtime/README.md, Guest settings),
+  portal mode and the rejoin: runtime/README.md, Guest settings; the
+  virtual SIM's mobile data stays while `cellular` is on),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
   them; `van_vm_host.vibrate` stays, so the runtime still makes the
   guest's haptics changes, `vibrate_input_devices` and the keyboard
@@ -926,7 +927,9 @@ to the run in progress.
   `autoFingerprint` no Face ID automatically (below: the guest's
   requests are not read; the panel's key still touches the sensor),
   `bluetooth` no host Bluetooth (`van_vm_host.bluetooth` 0: Android's
-  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth). The card
+  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth),
+  `cellular` the guest's modem has no SIM card (`van_vm_host.cellular` 0:
+  "No service", the runtime's modem without a SIM). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera and front camera,
@@ -1002,7 +1005,8 @@ to the run in progress.
   runtime/README.md, Sound).
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
-  1; runtime/README.md, The Wi-Fi); off, its radio finds no network. The
+  1; runtime/README.md, The Wi-Fi); off, its radio finds no network (the
+  virtual SIM's mobile data, below, stays while that switch is on). The
   guest's first connection to a device on the local network brings iOS's
   local network prompt (`NSLocalNetworkUsageDescription`); without it the
   guest reaches the internet but no local device. With the network the
@@ -1015,6 +1019,23 @@ to the run in progress.
   again, once per boot, while the guest's Wi-Fi is on and where the join
   changes nothing else of the network). The guest detects no captive
   portal; iOS handles a portal of the iPhone's own network.
+- Virtual SIM (the switch `cellular`): on, the guest's modem has the
+  runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
+  runtime/README.md, Host bridges): a SIM ("Virtual SIM" on "Virtual
+  Network", the stock emulator's network code 310 260; its IMSI, a
+  made-up ICCID and a number of a fiction range; Android shows the
+  SIM's operator as T-Mobile, the image's carrier configuration for
+  310 260), registered at home over LTE with full bars, and mobile data
+  on the guest's eth0 through a slirp network of its own, so Android
+  has the iPhone's connection as cellular data too (also with its Wi-Fi
+  off, and with the Wi-Fi network switch off); no real calls or SMS: a
+  call ends at once, an SMS is taken and dropped (Android shows it
+  sent). The captive portal mode is the Wi-Fi network's guest change
+  only: where the guest's data never had it (no start with the Wi-Fi
+  network on), Android validates the mobile data with Google's probes,
+  and where those cannot reach Google it stays unvalidated (still
+  carrying the traffic). Off, no SIM card: "No service", as without the
+  modem's SIM.
 - Fingerprint: the fingerprint key of the guest screen's panel
   (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
   the guest's sensor (`van_vm_fingerprint_touch()`, half a second), as
@@ -1468,7 +1489,11 @@ is cards (`UI/Device/`, one file each):
   the barometer is off in iOS's Settings, with Open Settings), Wi-Fi
   network (with the note that the guest's captive portal detection is
   off, so the Wi-Fi validates and stays connected also where Google
-  cannot be reached: runtime/README.md, Guest settings), Vibration
+  cannot be reached: runtime/README.md, Guest settings, and that off
+  leaves the Virtual SIM's mobile data), Virtual SIM
+  (with the note that it is a virtual SIM whose mobile data goes
+  through this iPhone's connection, and that it makes no real calls
+  and sends no SMS: Virtual SIM, above), Vibration
   (with the note that the guest's keyboard's key presses play as taps:
   Host bridges, Haptics and Switches), Face ID automatically and Bluetooth (below);
   each with a state line: off in iOS's Settings with an Open Settings link when iOS refused the
@@ -1499,8 +1524,8 @@ is cards (`UI/Device/`, one file each):
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
-  screen's settings paste iOS's text), Time zone (the iPhone's, set at
-  each start) and Cellular (no SIM: the modem answers, no carrier).
+  screen's settings paste iOS's text) and Time zone (the iPhone's, set at
+  each start).
   Android's Bluetooth is always on (without its controller Android's
   Bluetooth HAL aborts again and again); the Bluetooth switch only gives
   it this iPhone's LE central or not.
@@ -1658,11 +1683,11 @@ Storage sheet: `storage.size`, `storage.slider`, `storage.usage`,
 `storage.growing`, `storage.noRoot`, `storage.noSpace`, `storage.error`),
 `device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
-network, vibration, autoFingerprint, bluetooth>` (the switches; `.state` their state lines,
+network, cellular, vibration, autoFingerprint, bluetooth>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.keyboard` (its
 choices in GuestKeyboardChoice's order: the iOS keyboard, the Android
 keyboard), `device.feature.<battery, fingerprint, clipboard,
-timezone, cellular>`,
+timezone>`,
 `device.snapshots`, `device.manageSnapshots`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,

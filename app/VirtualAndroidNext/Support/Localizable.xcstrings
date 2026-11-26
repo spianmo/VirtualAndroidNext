@@ -1350,6 +1350,17 @@
         }
       }
     },
+    "Android has a virtual SIM, its mobile data through this %@'s connection. It makes no real calls and sends no SMS: a call ends at once, a message goes nowhere. Off: no SIM." : {
+      "comment" : "Device features; the host device's model",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 有一张虚拟 SIM 卡，移动数据通过此 %@ 的网络连接。它不能拨打真实电话，也不能发送短信：通话会立即结束，信息不会发出。关闭后，没有 SIM 卡。"
+          }
+        }
+      }
+    },
     "Android has drawn no screen yet." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1583,13 +1594,13 @@
         }
       }
     },
-    "Android's Wi-Fi reaches the internet through this %@'s connection. Its captive portal detection is off, so the Wi-Fi validates and stays connected also where Google cannot be reached. Off: Android has no network." : {
+    "Android's Wi-Fi reaches the internet through this %@'s connection. Its captive portal detection is off, so the Wi-Fi validates and stays connected also where Google cannot be reached. Off: Android's Wi-Fi finds no network (the Virtual SIM's mobile data stays while it is on)." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 的 Wi-Fi 通过此 %@ 的网络连接访问互联网。它的强制门户检测已关闭，因此在无法访问 Google 的地方，Wi-Fi 也能通过验证并保持连接。关闭后，Android 没有网络。"
+            "value" : "Android 的 Wi-Fi 通过此 %@ 的网络连接访问互联网。它的强制门户检测已关闭，因此在无法访问 Google 的地方，Wi-Fi 也能通过验证并保持连接。关闭后，Android 的 Wi-Fi 找不到网络（虚拟 SIM 卡开启时，其移动数据仍可用）。"
           }
         }
       }
@@ -2340,16 +2351,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "目录缓存"
-          }
-        }
-      }
-    },
-    "Cellular" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "蜂窝网络"
           }
         }
       }
@@ -3982,16 +3983,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 %@ 没有面容 ID 或触控 ID"
-          }
-        }
-      }
-    },
-    "No SIM: the modem answers, without a carrier" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无 SIM 卡：调制解调器会应答，但没有运营商"
           }
         }
       }
@@ -7244,6 +7235,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "振动次数"
+          }
+        }
+      }
+    },
+    "Virtual SIM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "虚拟 SIM 卡"
           }
         }
       }

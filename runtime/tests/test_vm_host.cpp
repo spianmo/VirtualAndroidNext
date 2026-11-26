@@ -5,10 +5,11 @@
 // extra bytes not read; a version 1 caller's struct, which ends before
 // vibrate, gives vibrate as 0, a version 2 caller's fingerprint_request,
 // a caller's of the version before the keyboard's (kHostKeyboardVersion),
-// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT), refused for a
-// version outside 1 to this runtime's, a size below its version's, a
-// sensor the guest's HAL lacks and each bad value (a keyboard past the
-// guest's among them); the host sensor of each guest sensor (the
+// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT, and of the version
+// before the cellular's no virtual SIM), refused for a version outside 1
+// to this runtime's, a size below its version's, a sensor the guest's HAL
+// lacks and each bad value (a keyboard past the guest's and a cellular
+// past 1 among them); the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
@@ -156,6 +157,29 @@ TEST(host_copied_by_size)
     CHECK(refused(with, "keyboard is"));
     with.keyboard = UINT32_MAX;
     CHECK(refused(with, "keyboard is"));
+    // the struct of the version before the cellular's (the bluetooth's)
+    // ends before cellular: no virtual SIM; the cellular's version needs
+    // its whole struct; cellular is 0 or 1
+    constexpr uint32_t cv = kHostCellularVersion;
+    static_assert(kHostSizes[cv - 1] == offsetof(van_vm_host, bluetooth_gatt) + sizeof(void*));
+    van_vm_host no_sim = h;
+    no_sim.version = cv - 1;
+    no_sim.size = kHostSizes[cv - 1];
+    no_sim.cellular = 1;
+    REQUIRE(copy_host(no_sim, &out, &why));
+    CHECK_EQ(out.cellular, 0u);
+    CHECK_EQ(out.camera_count, 1u);
+    van_vm_host sim = no_sim;
+    sim.version = cv;
+    CHECK(refused(sim, ("smaller than version " + std::to_string(cv) + "'s").c_str()));
+    sim.size = kHostSizes[cv];
+    REQUIRE(copy_host(sim, &out, &why));
+    CHECK_EQ(out.cellular, 1u);
+    sim.cellular = 0;
+    REQUIRE(copy_host(sim, &out, &why));
+    CHECK_EQ(out.cellular, 0u);
+    sim.cellular = 2;
+    CHECK(refused(sim, "cellular is"));
 }
 
 TEST(vibrator_calls)
@@ -447,8 +471,12 @@ TEST(host_bluetooth)
     REQUIRE(copy_host(v4, &out, &why));
     CHECK(out.bluetooth == 0 && !out.bluetooth_scan && !out.bluetooth_connect && !out.bluetooth_gatt);
     van_vm_host v5 = h;
+    v5.version = kHostBluetoothVersion;
     v5.size = kHostSizeV4;
     CHECK(refused(v5, "smaller than version 5"));
+    v5.size = kHostSizeV5;
+    REQUIRE(copy_host(v5, &out, &why));
+    CHECK(out.bluetooth == 1 && out.bluetooth_gatt == h.bluetooth_gatt);
     van_vm_host bad = h;
     bad.bluetooth = 2;
     CHECK(refused(bad, "bluetooth is 0 or 1"));

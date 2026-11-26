@@ -4,7 +4,10 @@
 // guest (the devices' console guest on fake guest memory, notifications on
 // the caller's thread): the modem on a generic port and the UWB
 // controller on a console port answer byte for byte, whatever the guest's
-// writes split; garbage gets its error and the stream stays framed; while
+// writes split (the modem also with the virtual SIM: its pushes, a data
+// call, an SMS PDU in two writes, the trace with the number and the PDU
+// left out, its counts at the stop); garbage gets its error and the
+// stream stays framed; while
 // the guest reads nothing the replies wait and, past the endpoint's bound,
 // the guest's writes wait too, then all flow once it reads; the guest's
 // close drops a partial command, the waiting replies and the bytes it
@@ -12,6 +15,7 @@
 // thread reads the counts and stops the endpoints while the guest's thread
 // talks (also under ThreadSanitizer on the build server).
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
@@ -64,10 +68,13 @@ std::string bytes(std::initializer_list<int> b)
 }
 
 struct Rig {
-    explicit Rig(size_t port_buffer = 64 * 1024)
+    explicit Rig(size_t port_buffer = 64 * 1024, bool sim = false)
         : con(options(port_buffer)), t(guest.memory, dev::IrqLine(&irqs, 97), &con), g(t, guest, 4)
     {
-        modem = std::make_shared<ModemEndpoint>([this](const std::string& l) { log.push_back(l); });
+        ModemEndpoint::Trace tr;
+        if (sim) tr = [this](std::string_view line, std::string_view reply) { trace.emplace_back(line, reply); };
+        modem = std::make_shared<ModemEndpoint>([this](const std::string& l) { log.push_back(l); },
+                                                dev::modem::AtModem::Options{sim}, std::move(tr));
         uwb = std::make_shared<UwbEndpoint>([this](const std::string& l) { log.push_back(l); });
         con.port(kModemPort)->set_handler(modem);
         modem->attached(*con.port(kModemPort));
@@ -101,6 +108,7 @@ struct Rig {
     std::shared_ptr<ModemEndpoint> modem;
     std::shared_ptr<UwbEndpoint> uwb;
     std::vector<std::string> log;
+    std::vector<std::pair<std::string, std::string>> trace;
     bool ok = false;
 };
 
@@ -131,6 +139,36 @@ TEST(the_modem_on_a_generic_port)
     CHECK_EQ(r.modem->commands(), uint64_t{9});
     CHECK_EQ(r.modem->unsupported(), uint64_t{2});
     CHECK_EQ(r.modem->pending(), size_t{0});
+}
+
+TEST(the_virtual_sim_on_a_generic_port)
+{
+    Rig r(64 * 1024, true);
+    REQUIRE(r.ok);
+    CHECK(r.modem->sim());
+    r.g.open_port(kModemPort, true);
+    CHECK_BYTES(r.talk(kModemPort, "ATE0Q0V1\rAT+CMEE=1\rAT+CREG=2\rAT+CPIN?\r"),
+                "\rOK\r\rOK\r\rOK\r\r+CPIN: READY\rOK\r");
+    // the radio on: the registration and the signal pushed after the result
+    CHECK_BYTES(r.talk(kModemPort, "AT+CFUN=1\r"),
+                "\rOK\r+CREG: 1,\"0001\",\"00000001\",7\r"
+                "+CSQ: 99,99,2147483647,2147483647,2147483647,2147483647,2147483647,25,85,7,150,15\r");
+    // a data call; an SMS whose PDU comes in two writes
+    CHECK_BYTES(r.talk(kModemPort, "AT+CGDCONT=1,\"IP\",\"phone\",,0,0\rAT+CGCONTRDP=1\r"),
+                "\rOK\r\r+CGCONTRDP: 1,5,\"phone\",10.0.2.15/24,10.0.2.2,10.0.2.3\rOK\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CMGS=5\r0001"), "\r> \r");
+    CHECK_BYTES(r.talk(kModemPort, "00000000\x1a\r"), "\r+CMGS: 0\rOK\r");
+    CHECK_BYTES(r.talk(kModemPort, "ATD5555550123;\r"), "\r+CME ERROR: 30\r");
+    CHECK_EQ(r.modem->data_calls(), uint64_t{1});
+    // the trace: every line and its reply, the number and the PDU left out
+    REQUIRE(r.trace.size() == 10u);
+    CHECK(r.trace[3].first == "AT+CPIN?" && r.trace[3].second == "\r+CPIN: READY\rOK\r");
+    CHECK(r.trace[8].first == "<PDU of 12 characters>");
+    CHECK(r.trace[9].first == "ATD...");
+    r.modem->stop();
+    REQUIRE(r.log.size() == 1u);
+    CHECK_BYTES(r.log[0], std::string("modem: 9 commands (not supported 0), radio on; virtual SIM: 1 data calls, "
+                                      "1 dials refused, 1 SMS taken"));
 }
 
 TEST(the_uwb_controller_on_a_console_port)
@@ -232,11 +270,15 @@ TEST(counts_and_stop_from_another_thread)
     REQUIRE(r.ok);
     r.g.open_port(kModemPort, true);
     std::atomic<bool> go{false}, stopped{false};
-    std::atomic<uint64_t> seen{0};
+    std::atomic<uint64_t> seen{0}, answered{0};
     // the host's thread: reads the counts while the guest talks, then
-    // stops both endpoints
+    // stops both endpoints; it starts once the guest's first exchange is
+    // through (on a loaded host or under a sanitizer that exchange can
+    // take longer than all of its reads; at most 10 s)
     std::thread host([&] {
         while (!go) std::this_thread::yield();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (answered == 0 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
         for (int i = 0; i < 2000; i++) {
             seen = r.modem->commands() + r.uwb->commands() + r.modem->pending() + r.uwb->reply_bytes();
             if (i % 64 == 0) std::this_thread::yield();
@@ -246,7 +288,7 @@ TEST(counts_and_stop_from_another_thread)
         stopped = true;
     });
     go = true;
-    uint64_t answered = 0, rounds = 0;
+    uint64_t rounds = 0;
     while (!stopped && rounds < 200000) {
         if (r.talk(kModemPort, "AT\r") == "\rOK\r") answered++;
         if (r.talk(kUwbPort, kUciInit) == kUciReplies) answered++;

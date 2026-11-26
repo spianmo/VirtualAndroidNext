@@ -166,6 +166,10 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// and is a GATT client of LE devices near the host; off: the guest's
     /// Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth
     var bluetooth = true
+    /// The guest's modem has the virtual SIM (van_vm_host.cellular: a SIM
+    /// of a virtual network, mobile data through the host's network, no
+    /// real calls or SMS); off: no SIM card ("No service")
+    var cellular = true
     /// The keys of the switches' object this build does not know, written
     /// back as they were read
     var unknown = UnknownKeys()
@@ -173,7 +177,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// The switches' keys, each a field above (`unknown` holds the others);
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint, bluetooth
+        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint, bluetooth, cellular
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -191,6 +195,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         vibration = (try? c.decodeIfPresent(Bool.self, forKey: .vibration)) ?? true
         autoFingerprint = (try? c.decodeIfPresent(Bool.self, forKey: .autoFingerprint)) ?? true
         bluetooth = (try? c.decodeIfPresent(Bool.self, forKey: .bluetooth)) ?? true
+        cellular = (try? c.decodeIfPresent(Bool.self, forKey: .cellular)) ?? true
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -205,6 +210,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         try c.encode(vibration, forKey: .vibration)
         try c.encode(autoFingerprint, forKey: .autoFingerprint)
         try c.encode(bluetooth, forKey: .bluetooth)
+        try c.encode(cellular, forKey: .cellular)
         try unknown.encode(to: encoder)
     }
 }
@@ -355,6 +361,8 @@ struct GuestPeripheralPlan: Equatable, Sendable {
     /// The host's Bluetooth LE central behind the guest's controller
     /// (van_vm_host.bluetooth 1)
     var bluetooth = false
+    /// The guest's modem has the virtual SIM (van_vm_host.cellular)
+    var cellular = false
     var notes: [String] = []
 
     /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
@@ -371,6 +379,7 @@ struct GuestPeripheralPlan: Equatable, Sendable {
         parts.append(n == 0 ? "sensors at rest" : "\(n) sensors")
         parts.append(network ? "network" : "no network")
         parts.append(vibration ? "vibration" : "no vibration")
+        parts.append(cellular ? "virtual SIM" : "no SIM")
         if fingerprintRequests { parts.append("fingerprint requests") }
         if bluetooth { parts.append("bluetooth LE") }
         return parts.joined(separator: ", ")
@@ -415,6 +424,7 @@ enum GuestPeripheralDecision {
                            : "barometer: not answered")
         }
         p.network = switches.network
+        p.cellular = switches.cellular
         p.fingerprintRequests = switches.autoFingerprint && host.biometrics.prompts
         if switches.camera, !host.cameras.isEmpty {
             if !host.camerasNeedPermission || permissions.camera == .granted {

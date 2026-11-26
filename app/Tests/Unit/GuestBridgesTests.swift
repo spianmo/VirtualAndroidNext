@@ -578,7 +578,8 @@ final class GuestBridgesTests: XCTestCase {
             XCTAssertEqual(nothing.audioBits, 0)
             XCTAssertTrue(nothing.notes.isEmpty, "\(nothing.notes)")
             XCTAssertEqual(nothing.summary,
-                           "no host camera, no microphone, no speaker, no location, sensors at rest, no network, no vibration")
+                           "no host camera, no microphone, no speaker, no location, sensors at rest, no network, no vibration, "
+                           + "virtual SIM")
         }
         // each alone
         var speakerOff = GuestPeripheralSwitches()
@@ -607,7 +608,18 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(sim.cameras, [synthetic])
         XCTAssertTrue(sim.microphone)
         XCTAssertFalse(sim.location)
-        XCTAssertEqual(sim.summary, "camera synthetic, microphone, speaker, no location, 1 sensors, network, vibration")
+        XCTAssertEqual(sim.summary,
+                       "camera synthetic, microphone, speaker, no location, 1 sensors, network, vibration, virtual SIM")
+        XCTAssertTrue(sim.cellular)
+        // the virtual SIM off: none, whatever iOS allows
+        var noSim = GuestPeripheralSwitches()
+        noSim.cellular = false
+        for permissions in [granted, undecided] {
+            let plain = GuestPeripheralDecision.plan(noSim, permissions, iphone)
+            XCTAssertFalse(plain.cellular)
+            XCTAssertTrue(plain.network && plain.speaker)
+            XCTAssertTrue(plain.summary.hasSuffix("no SIM"), plain.summary)
+        }
     }
 
     func testFingerprintFinger() {
@@ -648,6 +660,7 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(host.location, 1)
         XCTAssertEqual(host.audio, 1, "the speaker only")
         XCTAssertEqual(host.network, 1)
+        XCTAssertEqual(host.cellular, 0, "the plan has no virtual SIM")
         XCTAssertEqual(host.camera_count, 2, "at most VAN_VM_MAX_CAMERAS")
         XCTAssertEqual(host.opaque, Unmanaged.passUnretained(bridges).toOpaque())
         var h = host
@@ -707,6 +720,11 @@ final class GuestBridgesTests: XCTestCase {
         let plan = GuestPeripheralPlan()
         XCTAssertEqual(bridges.makeHost(plan).version, VAN_VM_HOST_VERSION)
         XCTAssertGreaterThanOrEqual(VAN_VM_HOST_VERSION, 4, "keyboard is version 4's")
+        XCTAssertGreaterThanOrEqual(VAN_VM_HOST_VERSION, 6, "cellular is version 6's")
+        var sim = plan
+        sim.cellular = true
+        XCTAssertEqual(bridges.makeHost(sim).cellular, 1, "the virtual SIM")
+        XCTAssertEqual(bridges.makeHost(plan).cellular, 0)
         XCTAssertEqual(bridges.makeHost(plan).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(bridges.makeHost(plan, keyboard: nil).keyboard, VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(bridges.makeHost(plan, keyboard: .ios).keyboard, VAN_VM_KEYBOARD_HOST.rawValue)

@@ -18,6 +18,8 @@
 //   screenshot           write the last posted frame of display 0 to this PNG
 //   screenshot_period    seconds between checks for a new frame (default 30)
 //   sensors_min_period   fastest sensor report period in ms (default 10)
+//   sim                  on: the modem's virtual SIM (its virtual network,
+//                        mobile data on eth0); off (default): no SIM card
 //
 // Runs: the pipe services belong to one run (a Runtime: from init to its
 // stop; destroyed at the next init, when that run's board is gone). The
@@ -373,6 +375,7 @@ struct State {
     uint32_t dpi = 320;
     std::string screenshot;
     unsigned screenshot_period_s = 30;
+    bool sim = false;  // the modem's virtual SIM (ext.android.sim)
     VanServicesHost services_host{};  // the services copy it
 
     std::mutex mu;
@@ -1457,15 +1460,37 @@ bool take_host(Runtime& rt, std::string* error)
     return true;
 }
 
+// A modem reply for the log: its CRs as \r
+std::string visible_reply(std::string_view reply)
+{
+    std::string s;
+    for (char c : reply) {
+        if (c == '\r') s += "\\r";
+        else if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) s += '?';
+        else s += c;
+    }
+    return s;
+}
+
 // The host ends of the stock HALs' console ports on the ports the board
 // has (runtime/README.md, Android extension): the radio HAL's modem on
-// "modem", the UWB HAL's controller on "uwb". A port the option file gives
-// a sink keeps it (logged).
-void add_port_models(Runtime& rt)
+// "modem" (with sim the virtual SIM; with log.level debug each command and
+// its reply in the log), the UWB HAL's controller on "uwb". A port the
+// option file gives a sink keeps it (logged).
+void add_port_models(Runtime& rt, bool sim)
 {
     auto log = [&rt](const std::string& line) { rt.log("android: %s", line.c_str()); };
+    van::runtime::ModemEndpoint::Trace trace;
+    if (rt.config().log_debug) {
+        trace = [&rt](std::string_view line, std::string_view reply) {
+            rt.debug("android: modem: %.*s -> %s", static_cast<int>(line.size()), line.data(),
+                     visible_reply(reply).c_str());
+        };
+    }
+    van::devices::modem::AtModem::Options modem;
+    modem.sim = sim;
     const std::pair<const char*, std::shared_ptr<van::runtime::PortEndpoint>> models[] = {
-        {"modem", std::make_shared<van::runtime::ModemEndpoint>(log)},
+        {"modem", std::make_shared<van::runtime::ModemEndpoint>(log, modem, std::move(trace))},
         {"uwb", std::make_shared<van::runtime::UwbEndpoint>(log)},
     };
     std::string names;
@@ -1476,6 +1501,16 @@ void add_port_models(Runtime& rt)
         std::string why;
         if (rt.add_port_endpoint(name, endpoint, &why)) {
             names += std::string(" ") + name;
+            if (std::string_view(name) == "modem" && sim) {
+                using AtModem = van::devices::modem::AtModem;
+                const auto& cfg = rt.config();
+                const std::string data = cfg.net && !cfg.net_backend.empty()
+                                             ? "mobile data on eth0 through net.backend " + cfg.net_backend
+                                             : std::string("no mobile data (virtio-net has no network: net.backend none)");
+                rt.log("android: modem: virtual SIM on network %.*s (%.*s), %s",
+                       static_cast<int>(AtModem::kOperatorNumeric.size()), AtModem::kOperatorNumeric.data(),
+                       static_cast<int>(AtModem::kOperatorLong.size()), AtModem::kOperatorLong.data(), data.c_str());
+            }
         } else {
             rt.log("android: %s", why.c_str());
         }
@@ -1906,6 +1941,13 @@ bool android_init(Runtime& rt, std::string* error)
             return false;
         }
     }
+    if (const auto* v = option(rt, "sim")) {
+        if (*v != "on" && *v != "off") {
+            if (error) *error = "android: sim is on or off";
+            return false;
+        }
+        g->sim = *v == "on";
+    }
     if (const auto* v = option(rt, "screenshot")) g->screenshot = *v;
     if (const auto* v = option(rt, "screenshot_period")) {
         if (!parse_unsigned(*v, 1, 86400, g->screenshot_period_s)) {
@@ -2016,7 +2058,7 @@ bool android_init(Runtime& rt, std::string* error)
         p.forwarding.store(p.bridges.have);
     }
     p.pushes_open.store(true);
-    add_port_models(rt);
+    add_port_models(rt, g->sim);
     // the Bluetooth controller on the console port "bluetooth", with the
     // host's LE central where the host has one
     van::runtime::android::add_bluetooth(rt, p.bridges.have ? &p.bridges.host : nullptr);

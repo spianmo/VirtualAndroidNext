@@ -437,6 +437,12 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     // the host's network: the Wi-Fi access point's uplink (runtime/README.md,
     // The Wi-Fi), else the access point is off
     if (vm->has_host && vm->host.network) io.option.push_back("wifi.backend=slirp");
+    // the modem's virtual SIM, its mobile data on virtio-net's own slirp
+    // network (runtime/README.md, Host bridges), else no SIM card
+    if (vm->has_host && vm->host.cellular) {
+        io.option.push_back("net.backend=slirp");
+        io.ext.push_back("android.sim=on");
+    }
     van::runtime::InstancePlan plan;
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) {
@@ -781,6 +787,10 @@ VAN_VM_EXPORT int van_vm_set_host(van_vm* vm, const van_vm_host* host, char* err
 #ifndef VAN_VM_SLIRP
     if (h.network) {
         set_error(error, error_size, "network: this build has no network (libslirp)");
+        return -1;
+    }
+    if (h.cellular) {
+        set_error(error, error_size, "cellular: this build has no network (libslirp) for the mobile data");
         return -1;
     }
 #endif
