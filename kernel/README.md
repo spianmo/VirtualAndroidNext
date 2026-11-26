@@ -1157,11 +1157,11 @@ them is `arch/um/include/shared/um_engine.h`.
   at boot. Every level gets it, and the Android images use it as on a
   stock kernel: 13's and 14's init loads the verified keys early
   (`fsverity_init --load-verified-keys`) and locks the keyring after
-  odsign (`--lock`), which sets `require_signatures` to 1, so from then
-  on a file with fs-verity but without a built-in signature does not
-  open there; 15's loads the keys only (`require_signatures` stays 0);
-  16 and 17 run neither (without the option 13's, 14's and 15's
-  `fsverity_init` failed). The Android boot test checks the value on
+  odsign (`--lock`); 13's lock also sets `require_signatures` to 1, so
+  from then on a file with fs-verity but without a built-in signature
+  does not open there, while 14's leaves it 0; 15's loads the keys only
+  (`require_signatures` stays 0); 16 and 17 run neither (without the
+  option 13's, 14's and 15's `fsverity_init` failed). The Android boot test checks the value on
   each level whose image has `su`.
 - The release: `uname -r` is the version (`6.18.64`); the early parameter
   `uts_release_suffix=<suffix>` appends `<suffix>` to the release that

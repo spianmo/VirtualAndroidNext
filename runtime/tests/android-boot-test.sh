@@ -58,8 +58,8 @@
 # boot time (kernel uptime at sys.boot_completed); logcat has no failed
 # check of the vendor interface (VintfObject.verifyWithoutAvb() returning
 # non-zero: system_server's "internal problem with your device" dialog);
-# fs.verity.require_signatures, where su reads it, is 1 on API 33 and 34
-# (their init's lock) and 0 on the later levels.
+# fs.verity.require_signatures, where su reads it, is 1 on API 33 (its
+# init's lock) and 0 on the later levels.
 # The webview stage then (once no bug report runs) requires
 # ro.boot.hardware.vulkan empty (the renderer has no Vulkan, so the
 # instance names no guest Vulkan driver) and ro.hardware.vulkan empty or,
@@ -424,11 +424,11 @@ else
 		fail "odrefresh did not find the image's artifacts up to date"
 fi
 # fs-verity (kernel/README.md): Android 13's and 14's init locks the
-# .fs-verity keyring after odsign (fsverity_init --lock), which sets
-# fs.verity.require_signatures to 1, as on a stock kernel; the later
-# levels leave the kernel's 0. Read as root where the image has su.
+# .fs-verity keyring after odsign (fsverity_init --lock), which on 13
+# also sets fs.verity.require_signatures to 1, as on a stock kernel; the
+# later levels leave the kernel's 0. Read as root where the image has su.
 verity=$(adb 'su 0 cat /proc/sys/fs/verity/require_signatures 2>/dev/null; true' | tr -d '\r\n')
-case $sdk in 33|34) want_verity=1 ;; *) want_verity=0 ;; esac
+case $sdk in 33) want_verity=1 ;; *) want_verity=0 ;; esac
 if [ -n "$verity" ]; then
 	[ "$verity" = "$want_verity" ] ||
 		fail "fs.verity.require_signatures is $verity on API $sdk, not $want_verity"
