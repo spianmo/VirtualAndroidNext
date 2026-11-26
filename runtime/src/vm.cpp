@@ -700,6 +700,34 @@ VAN_VM_EXPORT int van_vm_set_keyboard(van_vm* vm, uint32_t keyboard)
     return vm && android::set_keyboard(keyboard) ? 0 : -1;
 }
 
+VAN_VM_EXPORT int van_vm_bluetooth_advertisement(van_vm* vm, const van_vm_bt_advertisement* advertisement)
+{
+    return vm && advertisement && android::bluetooth_advertisement(*advertisement) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_bluetooth_connected(van_vm* vm, uint64_t peripheral, const van_vm_bt_attribute* attributes,
+                                             uint32_t count, uint32_t mtu)
+{
+    return vm && android::bluetooth_connected(peripheral, attributes, count, mtu) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_bluetooth_disconnected(van_vm* vm, uint64_t peripheral, int32_t reason)
+{
+    return vm && android::bluetooth_disconnected(peripheral, reason) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_bluetooth_gatt_result(van_vm* vm, uint64_t peripheral, uint64_t request, int32_t att_error,
+                                               const uint8_t* value, size_t len)
+{
+    return vm && android::bluetooth_gatt_result(peripheral, request, att_error, value, len) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_bluetooth_notification(van_vm* vm, uint64_t peripheral, uint32_t attribute,
+                                                const uint8_t* value, size_t len)
+{
+    return vm && android::bluetooth_notification(peripheral, attribute, value, len) ? 0 : -1;
+}
+
 // ---- adb on the network ----
 
 namespace {

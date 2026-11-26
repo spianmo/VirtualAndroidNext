@@ -16,7 +16,9 @@
 // threads that push and read at once; the guest's rumbles as the host's
 // vibrate() calls (Android's 0..255 amplitude back exactly, until
 // stopped, a stop only of the effect that plays and before its end, the
-// run's end).
+// run's end); version 5's Bluetooth LE (0 for a version 4 caller, 1 only
+// with its callbacks) and its pushes as the controller's values (an
+// advertisement, a GATT database, a reason; each bad value refused).
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -423,4 +425,148 @@ TEST(latest_frame_from_threads)
     const LatestFrame::Counts n = f.counts();
     CHECK_EQ(n.read, reads);
     CHECK(n.fresh >= 1 && n.fresh <= n.read && n.fresh <= n.pushed);
+}
+
+// Version 5: bluetooth. A version 4 caller's struct ends before it (no
+// Bluetooth LE); bluetooth is 0 or 1, and 1 needs its three callbacks
+TEST(host_bluetooth)
+{
+    static_assert(kHostSizeV4 == offsetof(van_vm_host, reserved4) + sizeof(uint32_t));
+    van_vm_host out{};
+    std::string why;
+    van_vm_host h = one_camera_host();
+    h.bluetooth = 1;
+    h.bluetooth_scan = [](void*, int32_t, int32_t) {};
+    h.bluetooth_connect = [](void*, uint64_t, int32_t) {};
+    h.bluetooth_gatt = [](void*, const van_vm_bt_gatt_request*) {};
+    REQUIRE(copy_host(h, &out, &why));
+    CHECK(out.bluetooth == 1 && out.bluetooth_gatt == h.bluetooth_gatt);
+    van_vm_host v4 = h;
+    v4.version = 4;
+    v4.size = kHostSizeV4;
+    REQUIRE(copy_host(v4, &out, &why));
+    CHECK(out.bluetooth == 0 && !out.bluetooth_scan && !out.bluetooth_connect && !out.bluetooth_gatt);
+    van_vm_host v5 = h;
+    v5.size = kHostSizeV4;
+    CHECK(refused(v5, "smaller than version 5"));
+    van_vm_host bad = h;
+    bad.bluetooth = 2;
+    CHECK(refused(bad, "bluetooth is 0 or 1"));
+    bad = h;
+    bad.bluetooth_gatt = nullptr;
+    CHECK(refused(bad, "bluetooth 1 needs"));
+    bad.bluetooth = 0;
+    CHECK(copy_host(bad, &out, &why));
+}
+
+// The pushes' values as the controller's
+TEST(bluetooth_pushes_converted)
+{
+    namespace bt = van::devices::bluetooth;
+    van_vm_bt_uuid hr{};
+    hr.bytes[0] = 0x18;
+    hr.bytes[1] = 0x0d;
+    hr.size = 2;
+    van_vm_bt_uuid custom{};
+    for (int i = 0; i < 16; i++) custom.bytes[i] = static_cast<uint8_t>(i + 1);
+    custom.size = 16;
+    const uint8_t mfg[] = {0x4c, 0x00, 0x02};
+    const uint8_t sd_bytes[] = {7, 8};
+    van_vm_bt_service_data sd{};
+    sd.uuid = hr;
+    sd.data = sd_bytes;
+    sd.len = 2;
+    van_vm_bt_advertisement a{};
+    a.size = sizeof(a);
+    a.peripheral = 9;
+    a.rssi = -70;
+    a.connectable = 1;
+    a.name = "Pulse";
+    a.name_len = 5;
+    a.tx_power = 127;
+    a.services = &hr;
+    a.service_count = 1;
+    a.solicited = &custom;
+    a.solicited_count = 1;
+    a.manufacturer = mfg;
+    a.manufacturer_len = 3;
+    a.service_data = &sd;
+    a.service_data_count = 1;
+    bt::Advertisement o;
+    REQUIRE(to_advertisement(a, &o));
+    CHECK(o.peripheral == 9 && o.rssi == -70 && o.connectable && o.name == "Pulse" && !o.tx_power);
+    CHECK(o.services.size() == 1 && o.services[0] == bt::Uuid::of16(0x180d));
+    CHECK(o.solicited.size() == 1 && o.solicited[0].size == 16 && o.solicited[0].be[15] == 16);
+    CHECK(o.manufacturer && *o.manufacturer == std::vector<uint8_t>({0x4c, 0, 2}));
+    CHECK(o.service_data.size() == 1 && o.service_data[0].data == std::vector<uint8_t>({7, 8}));
+    a.tx_power = -4;
+    REQUIRE(to_advertisement(a, &o));
+    CHECK(o.tx_power && *o.tx_power == -4);
+    // a manufacturer of 0 bytes is there; NULL is none
+    a.manufacturer_len = 0;
+    REQUIRE(to_advertisement(a, &o));
+    CHECK(o.manufacturer && o.manufacturer->empty());
+    a.manufacturer = nullptr;
+    REQUIRE(to_advertisement(a, &o));
+    CHECK(!o.manufacturer);
+    // refused: too small, id 0, values out of range, lengths without bytes, a bad UUID
+    auto bad = [&](auto change) {
+        van_vm_bt_advertisement b = a;
+        change(b);
+        bt::Advertisement x;
+        x.peripheral = 77;
+        return !to_advertisement(b, &x) && x.peripheral == 77;
+    };
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.size = 8; }));
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.peripheral = 0; }));
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.rssi = 200; }));
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.tx_power = -300; }));
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.name = nullptr; }));
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.services = nullptr; }));
+    CHECK(bad([](van_vm_bt_advertisement& b) { b.service_data = nullptr; }));
+    van_vm_bt_uuid three = hr;
+    three.size = 3;
+    CHECK(bad([&](van_vm_bt_advertisement& b) { b.services = &three; }));
+    // a long name: its first 248 bytes
+    const std::string long_name(300, 'n');
+    a.name = long_name.c_str();
+    a.name_len = static_cast<uint32_t>(long_name.size());
+    REQUIRE(to_advertisement(a, &o));
+    CHECK_EQ(o.name.size(), 248u);
+
+    // a database
+    van_vm_bt_attribute db[4] = {};
+    db[0].kind = VAN_VM_BT_PRIMARY_SERVICE;
+    db[0].id = 100;
+    db[0].uuid = hr;
+    db[1].kind = VAN_VM_BT_INCLUDE;
+    db[1].include = 200;  // no UUID: fine for an include
+    db[2].kind = VAN_VM_BT_CHARACTERISTIC;
+    db[2].id = 1;
+    db[2].uuid = custom;
+    db[2].properties = 0x112;
+    db[3].kind = VAN_VM_BT_DESCRIPTOR;
+    db[3].id = 2;
+    db[3].uuid = hr;
+    std::vector<bt::GattAttribute> g;
+    REQUIRE(to_database(db, 4, &g));
+    REQUIRE(g.size() == 4);
+    CHECK(g[0].kind == bt::GattKind::PrimaryService && g[0].id == 100);
+    CHECK(g[1].kind == bt::GattKind::Include && g[1].include == 200);
+    CHECK(g[2].kind == bt::GattKind::Characteristic && g[2].properties == 0x112 && g[2].uuid.size == 16);
+    CHECK(g[3].kind == bt::GattKind::Descriptor);
+    CHECK(to_database(nullptr, 0, &g) && g.empty());
+    CHECK(!to_database(nullptr, 1, &g));
+    db[2].kind = 9;
+    CHECK(!to_database(db, 4, &g));
+    db[2].kind = VAN_VM_BT_CHARACTERISTIC;
+    db[2].uuid.size = 0;
+    CHECK(!to_database(db, 4, &g));
+    std::vector<van_vm_bt_attribute> huge(kMaxBtAttributes + 1u);
+    CHECK(!to_database(huge.data(), static_cast<uint32_t>(huge.size()), &g));
+
+    bt::LeReason r;
+    CHECK(to_reason(VAN_VM_BT_REMOTE, &r) && r == bt::LeReason::Remote);
+    CHECK(to_reason(VAN_VM_BT_FAILED, &r) && r == bt::LeReason::Failed);
+    CHECK(!to_reason(4, &r) && !to_reason(-1, &r));
 }

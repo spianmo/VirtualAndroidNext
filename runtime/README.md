@@ -506,19 +506,56 @@ Bluetooth) as the endpoint of the console port `bluetooth` (vport8p3 of
 the stock port sets of API 31 and later), where the guest's
 `bt_vhci_forwarder` joins it to `/dev/vhci` (the kernel's `BT_HCIVHCI`;
 `kernel/README.md`), so the guest's kernel, Bluetooth HAL and stack get
-`hci0`: a dual-mode Bluetooth 4.2 controller without a radio (scans find
-nothing, connections fail with page timeout). Its timers run on the
+`hci0`: a dual-mode Bluetooth 4.2 controller. Its timers run on the
 runtime's device loop; its writes go to the port, and what the port does
 not take waits in the controller until the port's `on_writable()`. The
-guest's open and close of the port start and end an H4 stream. The log
-has `android: bluetooth: controller on console port bluetooth ...` (or
-`no controller: <why>`: no such port, below API 31; the option file gives
-the port a sink), a line at each open and close of the port by the guest,
-and at the run's end the controller's counts (commands, unknown ones and
-the last, resets, inquiries started and ended, pages, events and dropped
-ones, dropped data packets). The guest's stack turns Bluetooth on at boot
-by itself (its persisted state); the runtime changes no guest setting
-for it.
+guest's open and close of the port start and end an H4 stream.
+
+- Without the host's Bluetooth (no `van_vm_host`, or `bluetooth` 0) the
+  controller has no radio: scans find nothing, connections fail with
+  page timeout (classic) or wait until cancelled (LE).
+- With `van_vm_host.bluetooth` 1 the host's LE central is behind it
+  (`android/bluetooth.h`; devices' `LeHost`): the guest's LE scans,
+  connection attempts and GATT requests reach the host's
+  `bluetooth_scan`, `bluetooth_connect` and `bluetooth_gatt`, each posted
+  to the device models' event loop and called there, one at a time and
+  in order, while the run forwards them (from its init to its balanced
+  off); the host's pushes (`van_vm_bluetooth_*()`, ABI 8; android_host.h,
+  `bluetooth_*()`) are checked and copied (`vm_host.h`,
+  `to_advertisement()`, `to_database()`, `to_reason()`) and posted to the
+  same loop, where they reach the run's controller (dropped, -1, without
+  a run that has the host's Bluetooth). The guest sees each host
+  peripheral as an LE device with a random static address of its own,
+  made per run (the host's ids never reach the guest), its
+  advertisement rebuilt into legacy advertising data (31 bytes and 31 of
+  scan response: what fits in neither is dropped), and its GATT database
+  as a GATT server's (the GAP and GATT services the runtime's own): the
+  guest is the central and a GATT client. Only the LE central role:
+  classic Bluetooth (BR/EDR: inquiries, pairing of headsets, A2DP,
+  HFP) still finds nothing, and the guest's own advertising and GATT
+  server reach no device (iOS gives an application the LE central role
+  and no classic Bluetooth). Pairing: the guest's SMP is refused (Pairing
+  Not Supported); a characteristic that needs encryption is read or
+  written through the host, which pairs by itself where the peripheral
+  asks (on iOS its system alert); a host refusal reaches the guest as the
+  ATT error.
+- The balanced off (Host bridges) calls the host's scan and every
+  connection asked for off; nothing reaches the host after it.
+
+The log has `android: bluetooth: controller on console port bluetooth
+(Bluetooth 4.2, no radio|the host's LE central)` (or `no controller:
+<why>`: no such port, below API 31; the option file gives the port a
+sink), a line at each open and close of the port by the guest, each of
+the host's scans and connection requests on and off (`android: host
+bluetooth scan on (active)`, `... connect <id> on`), and at the run's
+end the controller's counts (commands, unknown ones and the last,
+resets, inquiries started and ended, pages, events and dropped ones,
+dropped data packets) and, with the host's central, its LE counts
+(`android: bluetooth: LE: <n> scans, <n> reports ..., <n> connects (<n>
+connected, <n> failed), <n> disconnections, ACL packets, ATT requests
+(to the host, errors), notifications, pairings refused`). The guest's
+stack turns Bluetooth on at boot by itself (its persisted state); the
+runtime changes no guest setting for it.
 
 ## Running Android
 
@@ -916,9 +953,10 @@ docstring).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3 and later): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 4: version 1's fields, then `vibrate` (2), then
-`fingerprint_request` (3), then `keyboard` (4)), says what the host
-offers, and pushes feed the run in progress. The application's
+(`VAN_VM_HOST_VERSION` 5: version 1's fields, then `vibrate` (2), then
+`fingerprint_request` (3), then `keyboard` (4), then `bluetooth` and its
+callbacks (5)), says what the host offers, and pushes feed the run in
+progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
 without a `van_vm_host` the guest sees the stock emulator's defaults (the
 sensors at rest, no location, its own test-scene camera, boot.json's
@@ -931,13 +969,15 @@ battery).
   18 heading, 19 off-body detect: its list has an empty entry for the
   first and none for the others), more than two cameras, a camera
   without a size or with a size that is odd or above 1280 on a side, a
-  bad facing, orientation, audio, network or keyboard value are refused
-  with the reason); `van_vm_start()` takes it for all of that start's runs.
+  bad facing, orientation, audio, network or keyboard value, and a
+  `bluetooth` other than 0 or 1 or of 1 without all three of its
+  callbacks, are refused with the reason); `van_vm_start()` takes it for all of that start's runs.
   The caller's `size` is its `sizeof`: the runtime reads the fields up to
   it and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
   which is then NULL, a version 2 caller's before `fingerprint_request`,
   which is then NULL, a version 3 caller's before `keyboard`, which is
-  then `VAN_VM_KEYBOARD_DEFAULT`), not the bytes past its own struct, and
+  then `VAN_VM_KEYBOARD_DEFAULT`, a version 4 caller's before
+  `bluetooth`, which is then 0), not the bytes past its own struct, and
   a later version only appends fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
@@ -1138,11 +1178,19 @@ battery).
   - the keyboard: `keyboard` is the guest's keyboard at the start
     (Guest settings, below), `van_vm_set_keyboard()` (`VAN_VM_ABI_VERSION`
     6) changes it at any time.
+  - Bluetooth LE: with `bluetooth` 1 the Bluetooth controller's LE
+    central is the host's (Bluetooth, above): `bluetooth_scan`,
+    `bluetooth_connect` and `bluetooth_gatt` get the guest's scans,
+    connection attempts and GATT requests, and the pushes
+    `van_vm_bluetooth_advertisement()`, `_connected()`,
+    `_disconnected()`, `_gatt_result()` and `_notification()`
+    (`VAN_VM_ABI_VERSION` 8) bring the host's answers; 0: the controller
+    has no radio.
 - Threads: the callbacks run on the pipe services' thread with the pipe
-  lock held, on the sound device's, or (`vibrate`) on the device models'
-  event loop, or (`fingerprint_request`) on the extension's thread that
-  reads the guest's requests; they must return at once and may call the
-  pushes. The pushes take any thread and never wait for the
+  lock held, on the sound device's, or (`vibrate`, `bluetooth_*`) on the
+  device models' event loop, or (`fingerprint_request`) on the
+  extension's thread that reads the guest's requests; they must return at
+  once and may call the pushes. The pushes take any thread and never wait for the
   guest; without a run they are dropped (-1), but the battery, which
   later runs take too.
 - Balanced off: when a run stops (a stop, a failure, a guest reboot
@@ -1158,7 +1206,11 @@ battery).
   with 0 for each host sensor on, `audio_stream` with 0 for each stream,
   `vibrate(0, 0)` for a vibration not at its end (and the run's count of
   `vibrate` calls logged), `fingerprint_request(0)` for a request still
-  open (`android: fingerprint request none at the run's end`); from then on the pushes are dropped and the guest's own late stops are
+  open (`android: fingerprint request none at the run's end`),
+  `bluetooth_scan(0, 0)` for a scan and `bluetooth_connect(<id>, 0)` for
+  every peripheral asked for and not yet off (`android: host bluetooth
+  scan off at the run's end`, `... connect <id> off at the run's end`,
+  and the run's counts of the host's calls); from then on the pushes are dropped and the guest's own late stops are
   not passed on. The offs take the pipe lock within 2 s
   (`PipeCore::try_lock_for()`): a guest call that holds it longer (a
   vCPU stuck in a callback) leaves them uncalled, logged (`android: the
@@ -1413,7 +1465,10 @@ request is not the network's; the keyboard's: a field that did not ask,
 the wrong state either way, no LatinIME window, another value or writer
 of the setting); `runtime-vm-host` (unit) checks `copy_host()` (version
 1's struct without `vibrate`, version 2's without `fingerprint_request`,
-version 3's without `keyboard`, a keyboard past the guest's refused), the
+version 3's without `keyboard`, a keyboard past the guest's refused,
+version 4's without `bluetooth`, a `bluetooth` of 2 or of 1 without its
+callbacks refused), the Bluetooth pushes' values as the controller's
+(an advertisement, a GATT database, a reason, each bad one refused), the
 battery mapping, the fix and sensor checks, the latest-frame buffer (also
 from two threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
@@ -1483,7 +1538,12 @@ own while streams restart, and virtio-snd's backend on the rings
 (`HostAudioBackend`); `runtime-android` (unit) the extension with a
 host of two cameras through the guest's pipes, its Bluetooth controller
 on the port (not where the option file gives the port a sink or the
-board has none) with its counts at the run's end, a run that ends while
+board has none) with its counts at the run's end, with a host's
+Bluetooth LE its LE central (the host's pushes reaching the run from its
+init to its end, a pushed connection nobody asked for answered with the
+host's connect off on the device models' loop, bad values refused, the LE
+counts and the host's calls logged at the end, a host without the three
+callbacks refused), a run that ends while
 its keyboard worker is in a decision (ending within 2 s, a change after
 it reaching no worker, the next run's init taking the latest keyboard)
 and a run that could not stop (its worker's decision ended, no change
