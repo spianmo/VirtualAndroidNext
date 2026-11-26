@@ -188,40 +188,10 @@ private:
     std::vector<int> bits_;
 };
 
-}  // namespace
-
-TEST(h264_sps_size_and_depth)
+// A High profile SPS: 1920x1080 (cropped from 1088), BT.709 limited range,
+// max_num_reorder_frames 2 (id 1)
+std::vector<uint8_t> high_sps()
 {
-    // Baseline 1280x720 (80 x 45 MBs), picture order type 2: no reordering
-    BitWriter b;
-    b.u(8, 66);
-    b.u(8, 0xc0);
-    b.u(8, 31);
-    b.ue(0);   // sps id
-    b.ue(0);   // log2_max_frame_num_minus4
-    b.ue(2);   // pic_order_cnt_type
-    b.ue(1);   // max_num_ref_frames
-    b.u(1, 0);
-    b.ue(79);  // width in MBs - 1
-    b.ue(44);
-    b.u(1, 1);  // frame_mbs_only
-    b.u(1, 1);
-    b.u(1, 0);  // no cropping
-    b.u(1, 0);  // no VUI
-    const auto sps = b.nal(0x67);
-    SpsInfo info;
-    REQUIRE(parse_h264_sps(Nal{sps.data(), sps.size()}, info));
-    CHECK_EQ(info.width, 1280u);
-    CHECK_EQ(info.height, 720u);
-    CHECK_EQ(info.reorder, 0u);
-    // broken units fail, never read past their end
-    for (size_t n = 0; n < sps.size(); n++) {
-        SpsInfo s;
-        (void)parse_h264_sps(Nal{sps.data(), n}, s);
-    }
-    CHECK(!parse_h264_sps(Nal{kPps.data() + 4, kPps.size() - 4}, info));
-
-    // High 1920x1080 (cropped from 1088), BT.709, two pictures of reordering
     BitWriter h;
     h.u(8, 100);
     h.u(8, 0);
@@ -269,7 +239,44 @@ TEST(h264_sps_size_and_depth)
     h.ue(16);
     h.ue(2);  // max_num_reorder_frames
     h.ue(4);
-    const auto high = h.nal(0x67);
+    return h.nal(0x67);
+}
+
+}  // namespace
+
+TEST(h264_sps_size_and_depth)
+{
+    // Baseline 1280x720 (80 x 45 MBs), picture order type 2: no reordering
+    BitWriter b;
+    b.u(8, 66);
+    b.u(8, 0xc0);
+    b.u(8, 31);
+    b.ue(0);   // sps id
+    b.ue(0);   // log2_max_frame_num_minus4
+    b.ue(2);   // pic_order_cnt_type
+    b.ue(1);   // max_num_ref_frames
+    b.u(1, 0);
+    b.ue(79);  // width in MBs - 1
+    b.ue(44);
+    b.u(1, 1);  // frame_mbs_only
+    b.u(1, 1);
+    b.u(1, 0);  // no cropping
+    b.u(1, 0);  // no VUI
+    const auto sps = b.nal(0x67);
+    SpsInfo info;
+    REQUIRE(parse_h264_sps(Nal{sps.data(), sps.size()}, info));
+    CHECK_EQ(info.width, 1280u);
+    CHECK_EQ(info.height, 720u);
+    CHECK_EQ(info.reorder, 0u);
+    // broken units fail, never read past their end
+    for (size_t n = 0; n < sps.size(); n++) {
+        SpsInfo s;
+        (void)parse_h264_sps(Nal{sps.data(), n}, s);
+    }
+    CHECK(!parse_h264_sps(Nal{kPps.data() + 4, kPps.size() - 4}, info));
+
+    // High 1920x1080 (cropped from 1088), BT.709, two pictures of reordering
+    const auto high = high_sps();
     REQUIRE(parse_h264_sps(Nal{high.data(), high.size()}, info));
     CHECK_EQ(info.id, 1u);
     CHECK_EQ(info.width, 1920u);
@@ -515,6 +522,28 @@ TEST(concurrent_requests)
     for (auto& th : threads) th.join();
     for (int n : ok) CHECK_EQ(n, 50);
     CHECK_EQ(rig.svc->stats().contexts_live, 0u);
+}
+
+TEST(synthetic_display_order)
+{
+    // the SPS's reorder depth (2): decode order 0 3 1 2 6 4 5 comes out
+    // as 0 1 2 3 4 5 6, the last two at the drain
+    Rig rig;
+    Guest g(*rig.svc);
+    const uint64_t id = g.init(Codec::H264, 0, 100, 16, 16);
+    std::vector<uint8_t> sps = {0, 0, 0, 1};
+    const auto nal = high_sps();
+    sps.insert(sps.end(), nal.begin(), nal.end());
+    g.decode(Codec::H264, 0, id, sps, 0);
+    std::vector<uint64_t> got;
+    for (uint64_t pts : {0, 3, 1, 2, 6, 4, 5}) {
+        g.decode(Codec::H264, 0, id, pts ? kSlice : kIdr, pts);
+        while (g.get(Codec::H264, 0, id) > 0) got.push_back(g.ret<uint64_t>(0, 24));
+    }
+    CHECK_EQ(got.size(), 5u);  // two held
+    g.op(Codec::H264, Op::Flush, 0, id);
+    while (g.get(Codec::H264, 0, id) > 0) got.push_back(g.ret<uint64_t>(0, 24));
+    CHECK((got == std::vector<uint64_t>{0, 1, 2, 3, 4, 5, 6}));
 }
 
 TEST(no_decoder_gives_blanks)

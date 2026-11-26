@@ -98,19 +98,29 @@ public:
         }
         bool slice = false;
         for (const Nal& n : nals) {
-            slice = slice || (codec_ == Codec::Hevc ? hevc::vcl(hevc::type(n)) : h264::vcl(h264::type(n)));
+            const int t = codec_ == Codec::Hevc ? hevc::type(n) : h264::type(n);
+            SpsInfo sps;
+            if (codec_ == Codec::Hevc ? (t == hevc::kSps && parse_hevc_sps(n, sps))
+                                      : (t == h264::kSps && parse_h264_sps(n, sps))) {
+                reorder_ = sps.reorder;  // the stream's depth, as a real decoder holds it
+            }
+            slice = slice || (codec_ == Codec::Hevc ? hevc::vcl(t) : h264::vcl(t));
         }
         if (!slice) return true;
         auto p = std::make_unique<SyntheticPicture>();
         p->width = width_;
         p->height = height_;
         p->pts = pts;
-        ready_.push_back(std::move(p));
+        held_.push_back(std::move(p));
+        while (held_.size() > reorder_) release();
         stats_.access_units++;
         stats_.pictures++;
         return true;
     }
-    void flush() override {}
+    void flush() override
+    {
+        while (!held_.empty()) release();
+    }
     std::unique_ptr<Picture> take() override
     {
         if (ready_.empty()) return nullptr;
@@ -121,8 +131,19 @@ public:
     DecoderStats stats() const override { return stats_; }
 
 private:
+    // the held picture of the smallest time stamp
+    void release()
+    {
+        auto it = std::min_element(held_.begin(), held_.end(),
+                                   [](const auto& a, const auto& b) { return a->pts < b->pts; });
+        ready_.push_back(std::move(*it));
+        held_.erase(it);
+    }
+
     Codec codec_;
     uint32_t width_, height_;
+    uint32_t reorder_ = 0;  // no SPS read: decode order
+    std::vector<std::unique_ptr<Picture>> held_;
     std::deque<std::unique_ptr<Picture>> ready_;
     DecoderStats stats_;
 };

@@ -141,8 +141,9 @@ public:
 
 // The synthetic decoder (the protocol's tests and boots on hosts without
 // a decoder): no decoding; one picture per access unit that has a slice
-// (an H.264 or HEVC VCL NAL unit), of the announced size, in decode order,
-// whose I420 byte i is synthetic_byte(pts, i).
+// (an H.264 or HEVC VCL NAL unit), of the announced size, in display order
+// as a decoder holds it (the reorder depth of the stream's SPS; decode order
+// before one), whose I420 byte i is synthetic_byte(pts, i).
 std::unique_ptr<DecoderFactory> make_synthetic_factory();
 inline uint8_t synthetic_byte(uint64_t pts, size_t i) { return static_cast<uint8_t>(pts * 7 + i * 13 + (i >> 9)); }
 

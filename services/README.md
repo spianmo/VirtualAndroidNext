@@ -148,7 +148,8 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   hardware. The synthetic decoder (`make_synthetic_factory()`, the
   protocol's tests and boots on hosts without a decoder) gives each access
   unit with a slice a picture of the announced size whose byte i is
-  `synthetic_byte(pts, i)`. VP8 and VP9 (another parameter layout) are not
+  `synthetic_byte(pts, i)`, held back by the SPS's reorder depth as a
+  decoder holds pictures for display order. VP8 and VP9 (another parameter layout) are not
   served.
 
 Requests run on the pinging vCPU with the device's lock released; one
