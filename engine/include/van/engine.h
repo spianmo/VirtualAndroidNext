@@ -16,9 +16,12 @@
  *                word, and runs one van_cpu_state at a time
  *
  * Threading: a van_cpu runs on one thread at a time; several vCPUs may run the
- * same address space at once on different threads (block lookup and chaining
- * are serialized inside the engine; guest atomics and exclusives are host
- * atomics on the shared memory).
+ * same address space at once on different threads (publication, kills and
+ * link patching are serialized inside the engine; a vCPU looks published
+ * blocks up without that serialization, and a lookup that misses a block a
+ * concurrent change moves takes the serialized path, which decides; guest
+ * atomics and exclusives are host atomics on the shared memory;
+ * engine/README.md, Threading and Reclamation).
  *   - IC IVAU (on any vCPU) and van_engine_invalidate_code() may run while
  *     any vCPU runs: a vCPU stops using the dropped translations at its next
  *     block transition, and their memory is freed only after every running

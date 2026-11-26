@@ -311,8 +311,12 @@ public:
     // Without the mutex (see above). A block it returns is allocated while
     // the reader is between quiescent points; whether it is live, the
     // reader learns from the block's self link.
-    Block* find_unlocked(uint64_t key) const {
-        const BlockTable* t = t_.load(std::memory_order_acquire);
+    Block* find_unlocked(uint64_t key) const { return probe_unlocked(table_unlocked(), key); }
+    // find_unlocked() in its two steps, for an interleaving point between
+    // them: the table, then a probe of it (the table stays allocated while
+    // the reader is between quiescent points, also once it is replaced).
+    const BlockTable* table_unlocked() const { return t_.load(std::memory_order_acquire); }
+    static Block* probe_unlocked(const BlockTable* t, uint64_t key) {
         if (!t) return nullptr;
         size_t i = t->home(key);
         for (size_t n = 0; n <= t->mask; ++n, i = (i + 1) & t->mask) {
@@ -578,11 +582,12 @@ struct Freeable {
     }
 };
 
-// The engine mutex. Its critical sections are short (a lookup, a link, a
-// publication) and taken several times per block transition through the
-// dispatcher, so a contended lock first spins a bounded while (reading a
-// hint of whether it is held, then trying it) before it sleeps in the
-// std::mutex underneath: a sleep and its wake-up cost more than most holds.
+// The engine mutex. Its critical sections are short (a publication, a kill,
+// a link patch): the dispatcher holds it once per new block, and only tries
+// it (try_lock, never waiting) to patch the link to a block it found without
+// it. A contended lock first spins a bounded while (reading a hint of
+// whether it is held, then trying it) before it sleeps in the std::mutex
+// underneath: a sleep and its wake-up cost more than most holds.
 class EngineMutex {
 public:
     void lock() {
@@ -624,6 +629,9 @@ enum class TestPoint : uint32_t {
     kTranslated,   // acquire: a translation is made and not yet published or discarded
     kIcIvau,       // IC IVAU: its page is translated, its translations not yet killed
     kIcIvauDone,   // IC IVAU: its translations are killed, the instruction not yet retired
+    kBlockTableRead,  // select_block: the space's block table is read without the mutex, not yet probed
+    kFoundUnlocked,   // enter_found: a live block found without the mutex, which it could not
+                      // take, before the retire generation is read (the quiescent point)
 };
 using TestHook = void (*)(TestPoint point, van_cpu* c, uint64_t va);
 extern std::atomic<TestHook> test_hook;

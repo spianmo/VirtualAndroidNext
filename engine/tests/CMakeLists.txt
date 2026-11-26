@@ -12,8 +12,9 @@
 #                          points (unit, van_engine_hooked)
 #   engine-aspace-churn    address spaces destroyed, as the kernel host does, while
 #                          vCPUs that may still have them selected run others (unit)
-#   engine-code-race       fixed orderings of translation and invalidation forced through
-#                          those points (unit, van_engine_hooked)
+#   engine-code-race       fixed orderings of translation and invalidation, and of the lookup
+#                          without the engine mutex against kills and table growth, forced
+#                          through those points (unit, van_engine_hooked)
 #   engine-tsan-scope      the built-in ThreadSanitizer suppressions hide guest-memory races
 #                          and nothing else (unit; ThreadSanitizer builds only)
 #   engine-bench           ns per guest instruction; checks its own results (unit, perf)

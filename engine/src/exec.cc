@@ -665,6 +665,7 @@ bool enter_found(van_cpu* c, Block* b, uint64_t pc, Link* via, Table table) {
     // generation is read, was retired (if at all) after it, so it stays
     // allocated until c's next quiescent point. While c's own generation
     // stays, so does everything it refers to.
+    VAN_TEST_POINT(kFoundUnlocked, c, pc);
     const uint64_t g = e->gen.load(std::memory_order_seq_cst);
     if (c->qgen.load(std::memory_order_relaxed) != g) {
         if (!self_live(b)) return false;
@@ -767,7 +768,10 @@ Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* 
     // quiescent point keeps what a lookup without the mutex finds allocated.
     if (!c->running.load(std::memory_order_relaxed)) quiesce_unlocked(c);
     {
-        Block* b = c->as.load(std::memory_order_relaxed)->blocks.find_unlocked(block_key(pc, mode));
+        const auto& m = c->as.load(std::memory_order_relaxed)->blocks;
+        const BlockTable* t = m.table_unlocked();
+        VAN_TEST_POINT(kBlockTableRead, c, pc);
+        Block* b = m.probe_unlocked(t, block_key(pc, mode));
         if (b && self_live(b) && enter_found(c, b, pc, via, table)) {
             c->stats.blocks_found_unlocked++;
             return b;
