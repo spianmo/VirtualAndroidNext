@@ -140,13 +140,21 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
 - `close(handle)` (the codec process's handle or block went), `close_all()`
   (the run's end) and the destructor drop the decoders; `suspend()` (the
   guest paused) makes each decoder release its host session and turn held
-  pictures black; it decodes again from the next key frame.
+  pictures black (counted in `DecoderStats::suspends`); it decodes again
+  from the next key frame.
 - Decoders: VideoToolbox on Apple hosts (`make_videotoolbox_factory()`; a
   `VTDecompressionSession` per decoder from the stream's in-band parameter
   sets, made again when they change or iOS invalidates it, synchronous
   decode to NV12, a reorder queue of the SPS's depth, at most 8);
   `videotoolbox_hardware()` says whether the host decodes a codec in
-  hardware. The synthetic decoder (`make_synthetic_factory()`, the
+  hardware. What a guest can make the host keep is bounded: a parameter
+  set of at most 64 KiB and 1 MiB of them per decoder (more is refused, an
+  error); at most 16 pictures with pixels and 64 in all waiting for
+  GetImage (the oldest lose their pixels, then their place: dropped); the
+  pixels of all of a factory's pictures (held, waiting, with the colour
+  buffer's writer) within its budget (`kVideoToolboxPictureBytes`, 256
+  MiB): a picture over it takes the pixels of the decoder's waiting ones,
+  the oldest first, else comes out blank (dropped). The synthetic decoder (`make_synthetic_factory()`, the
   protocol's tests and boots on hosts without a decoder) gives each access
   unit with a slice a picture of the announced size whose byte i is
   `synthetic_byte(pts, i)`, held back by the SPS's reorder depth as a
@@ -206,9 +214,12 @@ decoder (bounds, several decoders and handles, 100 decoders made and
 destroyed, threads); `services-media_videotoolbox` (Apple hosts) encodes
 H.264 and HEVC streams with B pictures itself and checks that every
 picture comes out in display order with the bytes of a reference decode
-straight through VideoToolbox, to guest memory and to colour buffers, that
-no session or memory stays after 100 decoders and a handle's close, and
-the pause's black pictures until the next key frame.
+straight through VideoToolbox (converted to I420 by the test's own code)
+and within 30 dB of the source in each plane, to guest memory and to
+colour buffers, that no session or memory stays after 100 decoders and a
+handle's close, that a pause releases the session at once (the decoder
+still there) and gives black pictures until the next key frame, and the
+bounds on parameter sets and on pictures.
 
 Unit tests drive each service through the devices' `PipeConnection` with a
 fake transport (`tests/support/fake_pipe.h`) and a test-driven scheduler;

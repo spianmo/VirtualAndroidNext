@@ -26,12 +26,46 @@ namespace {
 
 std::atomic<size_t> g_live_sessions{0};
 
-constexpr size_t kMaxReady = 16;  // pictures waiting for GetImage before older ones go blank
+constexpr size_t kMaxReady = 16;  // pictures with pixels waiting for GetImage before older ones go blank
+constexpr size_t kMaxQueued = 64;  // pictures waiting for GetImage at all (blanks too): older ones go
+// A parameter set's bytes at most (real ones are under 1 KiB), and those a
+// decoder keeps in all
+constexpr size_t kMaxParameterSet = 64 << 10;
+constexpr size_t kMaxParameterSets = 1 << 20;
+constexpr size_t kKeptFrameCopy = 4 << 20;  // the access unit's copy kept for the next one at most
+
+// The pixels of the pictures a factory's decoders keep (held for display
+// order, ready, with a colour buffer's writer), against its budget
+struct PictureBudget {
+    explicit PictureBudget(size_t l) : limit(l) {}
+    const size_t limit;
+    std::atomic<size_t> used{0};
+};
+
+size_t pixel_bytes(CVPixelBufferRef buf)
+{
+    size_t n = 0;
+    if (CVPixelBufferIsPlanar(buf)) {
+        for (size_t p = 0; p < CVPixelBufferGetPlaneCount(buf); p++)
+            n += CVPixelBufferGetBytesPerRowOfPlane(buf, p) * CVPixelBufferGetHeightOfPlane(buf, p);
+    } else {
+        n = CVPixelBufferGetBytesPerRow(buf) * CVPixelBufferGetHeight(buf);
+    }
+    return std::max<size_t>(n, 1);
+}
 
 class VtPicture final : public Picture {
 public:
-    explicit VtPicture(CVPixelBufferRef buf) : buf_(buf) {}
-    ~VtPicture() override { CVPixelBufferRelease(buf_); }
+    // Takes the buffer's reference and the bytes already counted in budget
+    VtPicture(CVPixelBufferRef buf, std::shared_ptr<PictureBudget> budget, size_t bytes)
+        : buf_(buf), budget_(std::move(budget)), bytes_(bytes)
+    {
+    }
+    ~VtPicture() override
+    {
+        CVPixelBufferRelease(buf_);
+        budget_->used.fetch_sub(bytes_);
+    }
     VtPicture(const VtPicture&) = delete;
     VtPicture& operator=(const VtPicture&) = delete;
 
@@ -56,6 +90,8 @@ public:
 
 private:
     CVPixelBufferRef buf_;
+    std::shared_ptr<PictureBudget> budget_;
+    size_t bytes_;
 };
 
 // One frame's output, filled by the callback (before DecodeFrame returns).
@@ -82,7 +118,10 @@ using Bytes = std::vector<uint8_t>;
 
 class VtDecoder final : public Decoder {
 public:
-    VtDecoder(Codec codec, uint32_t width, uint32_t height) : codec_(codec), width_(width), height_(height) {}
+    VtDecoder(Codec codec, uint32_t width, uint32_t height, std::shared_ptr<PictureBudget> budget)
+        : codec_(codec), width_(width), height_(height), budget_(std::move(budget))
+    {
+    }
     ~VtDecoder() override { drop_session(); }
     VtDecoder(const VtDecoder&) = delete;
     VtDecoder& operator=(const VtDecoder&) = delete;
@@ -147,18 +186,28 @@ public:
             }
             st = decode_frame(vcl, pts, out);
         }
+        if (frame_.capacity() > kKeptFrameCopy) Bytes().swap(frame_);  // a large access unit's copy goes
         if (st != noErr || !out.image) {
             if (out.image) CVPixelBufferRelease(out.image);
             stats_.errors++;
             push(blank(pts));
             return false;
         }
-        auto pic = std::make_unique<VtPicture>(out.image);
+        stats_.pictures++;
+        const size_t bytes = pixel_bytes(out.image);
+        if (!reserve(bytes)) {
+            // over the budget even without the ready pictures' pixels: this
+            // one keeps its place without its own
+            CVPixelBufferRelease(out.image);
+            stats_.dropped++;
+            push(blank(pts));
+            return true;
+        }
+        auto pic = std::make_unique<VtPicture>(out.image, budget_, bytes);
         pic->width = static_cast<uint32_t>(CVPixelBufferGetWidth(out.image));
         pic->height = static_cast<uint32_t>(CVPixelBufferGetHeight(out.image));
         pic->pts = pts;
         pic->color = info_.color;
-        stats_.pictures++;
         push(std::move(pic));
         return true;
     }
@@ -179,6 +228,7 @@ public:
 
     void suspend() override
     {
+        stats_.suspends++;
         drop_session();
         // held pictures keep their place in the display order, without pixels
         for (auto& p : held_) p = blank(p->pts);
@@ -196,8 +246,14 @@ private:
     }
 
     // Keeps the newest set of each id; true if it differs from the one kept.
+    // A set over kMaxParameterSet, or one that would take the kept sets over
+    // kMaxParameterSets, is refused (an error).
     bool store_set(int type, const Nal& n)
     {
+        if (n.size > kMaxParameterSet) {
+            stats_.errors++;
+            return false;
+        }
         int id = 0;
         if (codec_ == Codec::Hevc) {
             if (type == hevc::kVps) {
@@ -217,13 +273,35 @@ private:
             id = h264_pps_id(n);
         }
         if (id < 0) return false;
-        Bytes b(n.data, n.data + n.size);
         auto& m = sets_[type];
         auto it = m.find(id);
-        if (it != m.end() && it->second == b) return false;
+        const size_t old = it != m.end() ? it->second.size() : 0;
+        if (it != m.end() && old == n.size && std::equal(n.data, n.data + n.size, it->second.begin())) return false;
+        if (sets_bytes_ - old + n.size > kMaxParameterSets) {
+            stats_.errors++;
+            return false;
+        }
         if (type == (codec_ == Codec::Hevc ? hevc::kSps : h264::kSps)) last_sps_ = id;
-        m[id] = std::move(b);
+        m[id] = Bytes(n.data, n.data + n.size);
+        sets_bytes_ = sets_bytes_ - old + n.size;
         return true;
+    }
+
+    // Counts a new picture's pixels in the budget, after turning ready
+    // pictures (the oldest first) blank while they do not fit; false if
+    // they still do not
+    bool reserve(size_t bytes)
+    {
+        for (auto it = ready_.begin();; ++it) {
+            size_t used = budget_->used.load();
+            while (used + bytes <= budget_->limit) {
+                if (budget_->used.compare_exchange_weak(used, used + bytes)) return true;
+            }
+            while (it != ready_.end() && (*it)->blank) ++it;
+            if (it == ready_.end()) return false;
+            *it = blank_picture(width_, height_, (*it)->pts);
+            stats_.dropped++;
+        }
     }
 
     bool make_session()
@@ -364,8 +442,11 @@ private:
                                    [](const auto& a, const auto& b) { return a->pts < b->pts; });
         ready_.push_back(std::move(*it));
         held_.erase(it);
-        if (ready_.size() > kMaxReady) {
-            // the guest takes no pictures: the oldest keeps its place without pixels
+        // the guest takes no pictures: the oldest with pixels keeps its
+        // place without them, and past kMaxQueued the oldest goes
+        size_t with_pixels = 0;
+        for (const auto& r : ready_) with_pixels += !r->blank;
+        if (with_pixels > kMaxReady) {
             for (auto& r : ready_) {
                 if (!r->blank) {
                     r = blank_picture(width_, height_, r->pts);
@@ -373,6 +454,10 @@ private:
                     break;
                 }
             }
+        }
+        while (ready_.size() > kMaxQueued) {
+            ready_.pop_front();
+            stats_.dropped++;
         }
     }
 
@@ -383,7 +468,9 @@ private:
 
     Codec codec_;
     uint32_t width_, height_;
+    std::shared_ptr<PictureBudget> budget_;
     std::map<int, std::map<int, Bytes>> sets_;  // NAL type -> id -> unit
+    size_t sets_bytes_ = 0;                     // their bytes
     int last_sps_ = 0;
     CMVideoFormatDescriptionRef format_ = nullptr;
     VTDecompressionSessionRef session_ = nullptr;
@@ -398,18 +485,25 @@ private:
 
 class VtFactory final : public DecoderFactory {
 public:
+    explicit VtFactory(size_t picture_bytes) : budget_(std::make_shared<PictureBudget>(picture_bytes)) {}
     bool supports(Codec codec) const override { return codec == Codec::H264 || codec == Codec::Hevc; }
     std::unique_ptr<Decoder> create(Codec codec, uint32_t width, uint32_t height) override
     {
         if (!supports(codec)) return nullptr;
-        return std::make_unique<VtDecoder>(codec, width, height);
+        return std::make_unique<VtDecoder>(codec, width, height, budget_);
     }
     const char* name() const override { return "VideoToolbox"; }
+
+private:
+    std::shared_ptr<PictureBudget> budget_;
 };
 
 }  // namespace
 
-std::unique_ptr<DecoderFactory> make_videotoolbox_factory() { return std::make_unique<VtFactory>(); }
+std::unique_ptr<DecoderFactory> make_videotoolbox_factory(size_t picture_bytes)
+{
+    return std::make_unique<VtFactory>(picture_bytes);
+}
 
 bool videotoolbox_hardware(Codec codec)
 {

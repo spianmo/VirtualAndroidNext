@@ -54,6 +54,7 @@ void add(DecoderStats& to, const DecoderStats& s)
     to.errors += s.errors;
     to.session_resets += s.session_resets;
     to.dropped += s.dropped;
+    to.suspends += s.suspends;
 }
 
 class BlankPicture final : public Picture {
@@ -128,6 +129,8 @@ public:
         ready_.pop_front();
         return p;
     }
+    // no host resources: counted (the pause's tests)
+    void suspend() override { stats_.suspends++; }
     DecoderStats stats() const override { return stats_; }
 
 private:

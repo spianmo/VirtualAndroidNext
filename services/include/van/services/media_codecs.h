@@ -108,7 +108,8 @@ struct DecoderStats {
     uint64_t blanks = 0;        // stand-ins (errors, no session yet, waiting for a key frame)
     uint64_t errors = 0;
     uint64_t session_resets = 0;  // sessions made again (format change, invalidated)
-    uint64_t dropped = 0;         // pictures dropped past the queue's bound
+    uint64_t dropped = 0;         // pictures that lost their pixels or their place past the bounds
+    uint64_t suspends = 0;        // suspend() calls the decoder served
 };
 
 // One guest decoder. Called with its context's lock held (one call at a time).
@@ -143,14 +144,24 @@ public:
 // a decoder): no decoding; one picture per access unit that has a slice
 // (an H.264 or HEVC VCL NAL unit), of the announced size, in display order
 // as a decoder holds it (the reorder depth of the stream's SPS; decode order
-// before one), whose I420 byte i is synthetic_byte(pts, i).
+// before one), whose I420 byte i is synthetic_byte(pts, i); its suspend()
+// only counts (DecoderStats::suspends).
 std::unique_ptr<DecoderFactory> make_synthetic_factory();
 inline uint8_t synthetic_byte(uint64_t pts, size_t i) { return static_cast<uint8_t>(pts * 7 + i * 13 + (i >> 9)); }
 
 #ifdef __APPLE__
+// The pixels a VideoToolbox factory's decoders keep at most, together
+// (pictures held for display order, waiting for GetImage, with a colour
+// buffer's writer)
+inline constexpr size_t kVideoToolboxPictureBytes = size_t{256} << 20;
 // VideoToolbox (hardware where VTIsHardwareDecodeSupported says so): H.264
-// and HEVC.
-std::unique_ptr<DecoderFactory> make_videotoolbox_factory();
+// and HEVC. A decoder keeps parameter sets of at most 64 KiB, 1 MiB in all
+// (more is refused, an error), at most 16 pictures with pixels and 64 in
+// all waiting for GetImage (the oldest lose their pixels, then their
+// place: dropped), and a picture that would take its factory's decoders
+// over picture_bytes takes the pixels of the ready ones (the oldest first),
+// else comes out blank (dropped).
+std::unique_ptr<DecoderFactory> make_videotoolbox_factory(size_t picture_bytes = kVideoToolboxPictureBytes);
 // Whether this host decodes the codec in hardware.
 bool videotoolbox_hardware(Codec codec);
 // Live VideoToolbox sessions in the process (tests).

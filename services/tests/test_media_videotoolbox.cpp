@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -191,6 +192,28 @@ Bytes annex_b(const Bytes& avcc)
     return out;
 }
 
+// The test's own NV12 to I420 (not the service's copy_to_i420(), which the
+// reference would then share with what it checks): the top left w x h.
+void nv12_to_i420(CVPixelBufferRef buf, uint32_t w, uint32_t h, Bytes& f)
+{
+    f.assign(i420_size(w, h), 0);
+    const auto* y = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buf, 0));
+    const auto* uv = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buf, 1));
+    const size_t ys = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), uvs = CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
+    if (!y || !uv || CVPixelBufferGetWidthOfPlane(buf, 0) < w || CVPixelBufferGetHeightOfPlane(buf, 0) < h) return;
+    for (uint32_t r = 0; r < h; r++) {
+        for (uint32_t x = 0; x < w; x++) f[size_t{r} * w + x] = y[r * ys + x];
+    }
+    uint8_t* u = f.data() + size_t{w} * h;
+    uint8_t* v = u + size_t{w / 2} * (h / 2);
+    for (uint32_t r = 0; r < h / 2; r++) {
+        for (uint32_t x = 0; x < w / 2; x++) {
+            u[size_t{r} * (w / 2) + x] = uv[r * uvs + 2 * x];
+            v[size_t{r} * (w / 2) + x] = uv[r * uvs + 2 * x + 1];
+        }
+    }
+}
+
 // Straight through VideoToolbox: pts -> I420 of w x h.
 struct RefOut {
     std::map<uint64_t, Bytes>* frames;
@@ -202,13 +225,9 @@ void ref_decoded(void* opaque, void*, OSStatus status, VTDecodeInfoFlags, CVImag
     auto* r = static_cast<RefOut*>(opaque);
     if (status != noErr || !image) return;
     auto buf = static_cast<CVPixelBufferRef>(image);
-    Bytes f(i420_size(r->w, r->h));
+    Bytes f;
     CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
-    copy_to_i420(f.data(), r->w, r->h, static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buf, 0)),
-                 CVPixelBufferGetBytesPerRowOfPlane(buf, 0),
-                 static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(buf, 1)), nullptr,
-                 CVPixelBufferGetBytesPerRowOfPlane(buf, 1), static_cast<uint32_t>(CVPixelBufferGetWidth(buf)),
-                 static_cast<uint32_t>(CVPixelBufferGetHeight(buf)));
+    nv12_to_i420(buf, r->w, r->h, f);
     CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
     (*r->frames)[static_cast<uint64_t>(pts.value) * 1000000 / static_cast<uint64_t>(pts.timescale)] = std::move(f);
 }
@@ -248,7 +267,7 @@ std::map<uint64_t, Bytes> reference(const Stream& s, uint32_t w, uint32_t h)
     return frames;
 }
 
-double psnr_y(const uint8_t* a, const uint8_t* b, size_t n)
+double psnr(const uint8_t* a, const uint8_t* b, size_t n)
 {
     double se = 0;
     for (size_t i = 0; i < n; i++) se += (double(a[i]) - b[i]) * (double(a[i]) - b[i]);
@@ -351,7 +370,15 @@ std::vector<Got> play(MediaCodecService& svc, Codec codec, const Stream& s, uint
         }
     };
     for (size_t i = 0; i < s.samples.size(); i++) {
-        if (static_cast<int>(i) == suspend_at) svc.suspend();
+        if (static_cast<int>(i) == suspend_at) {
+            // the decoder's session goes at the pause itself, its context stays
+            CHECK_EQ(videotoolbox_live_sessions(), 1u);
+            const uint64_t before = svc.stats().decoders.suspends;
+            svc.suspend();
+            CHECK_EQ(videotoolbox_live_sessions(), 0u);
+            CHECK_EQ(svc.stats().decoders.suspends, before + 1);
+            CHECK_EQ(svc.stats().contexts_live, 1u);
+        }
         g.decode(id, annex_b(s.samples[i].avcc), s.samples[i].pts);
         take(version == 200 ? 5 : -1);
     }
@@ -396,8 +423,16 @@ void check_stream(Codec codec, uint32_t w, uint32_t h)
     for (const auto& [pts, image] : ref) {
         CHECK_EQ(got[k].pts, pts);  // display order, the access unit's time stamp
         CHECK_EQ(fnv(got[k].image.data(), got[k].image.size()), fnv(image.data(), image.size()));
+        // and close to the source: luma, and each chroma plane where it is
         const Bytes src = source_frame(static_cast<int>(pts / kFrameUs), w, h);
-        CHECK(psnr_y(got[k].image.data(), src.data(), size_t{w} * h) > 30.0);
+        const size_t ys = size_t{w} * h, cs = size_t{w / 2} * (h / 2);
+        const double py = psnr(got[k].image.data(), src.data(), ys);
+        const double pu = psnr(got[k].image.data() + ys, src.data() + ys, cs);
+        const double pv = psnr(got[k].image.data() + ys + cs, src.data() + ys + cs, cs);
+        if (k == 0) std::printf("%ux%u: PSNR Y %.1f, U %.1f, V %.1f dB\n", w, h, py, pu, pv);
+        CHECK(py > 30.0);
+        CHECK(pu > 30.0);
+        CHECK(pv > 30.0);
         k++;
     }
     const ServiceStats st = svc.stats();
@@ -515,5 +550,104 @@ TEST(create_destroy_100_times_no_leak)
     g.decode(id, annex_b(s.samples[0].avcc), s.samples[0].pts);
     CHECK_EQ(videotoolbox_live_sessions(), 1u);
     svc.close(1);
+    CHECK_EQ(videotoolbox_live_sessions(), 0u);
+}
+
+namespace {
+
+// An H.264 PPS NAL unit (Annex B) of `size` bytes: pps_id, sps_id 0, then
+// 1 bits (no start code inside)
+Bytes big_pps(uint32_t id, size_t size)
+{
+    std::vector<bool> bits;
+    const auto ue = [&](uint32_t v) {
+        const uint32_t code = v + 1;
+        int n = 0;
+        while ((code >> (n + 1)) != 0) n++;
+        for (int i = 0; i < n; i++) bits.push_back(false);
+        for (int i = n; i >= 0; i--) bits.push_back((code >> i) & 1);
+    };
+    ue(id);
+    ue(0);
+    while (bits.size() % 8) bits.push_back(true);
+    Bytes au = {0, 0, 0, 1, 0x68};
+    for (size_t i = 0; i < bits.size(); i += 8) {
+        uint8_t b = 0;
+        for (size_t j = 0; j < 8; j++) b = static_cast<uint8_t>(b << 1 | bits[i + j]);
+        au.push_back(b);
+    }
+    au.resize(4 + size, 0xff);
+    return au;
+}
+
+}  // namespace
+
+// The parameter sets a decoder keeps are bounded: one over 64 KiB is
+// refused, and so is each that would take them over 1 MiB (errors)
+TEST(parameter_sets_bounded)
+{
+    Stream s;
+    REQUIRE(encode(Codec::H264, 320, 240, s));
+    MediaCodecService svc(make_videotoolbox_factory(), nullptr);
+    Guest g(svc, Codec::H264);
+    const uint64_t id = g.init(100, 320, 240);
+    REQUIRE(id != 0);
+    for (const Bytes& set : s.sets) {
+        Bytes au = {0, 0, 0, 1};
+        au.insert(au.end(), set.begin(), set.end());
+        g.decode(id, au, 0);
+    }
+    g.decode(id, annex_b(s.samples[0].avcc), s.samples[0].pts);
+    CHECK_EQ(svc.stats().decoders.errors, 0u);
+    g.decode(id, big_pps(0, 100 << 10), 0);
+    CHECK_EQ(svc.stats().decoders.errors, 1u);
+    // 255 of 32 KiB: about 31 fit under 1 MiB with the stream's own
+    for (uint32_t pps = 1; pps <= 255; pps++) g.decode(id, big_pps(pps, 32 << 10), 0);
+    const uint64_t errors = svc.stats().decoders.errors;
+    std::printf("parameter sets: %llu refused\n", static_cast<unsigned long long>(errors));
+    CHECK(errors >= 1 + 255 - 32);
+    CHECK(errors <= 1 + 255 - 30);
+    g.op(Op::DestroyContext, id);
+    CHECK_EQ(videotoolbox_live_sessions(), 0u);
+}
+
+// The pictures a factory's decoders keep are bounded by its budget: a
+// guest that takes no pictures gets them all back (one per access unit,
+// blank past the budget), at most 64 at a time
+TEST(picture_memory_bounded)
+{
+    Stream s;
+    REQUIRE(encode(Codec::H264, 320, 240, s));
+    // 320x240 NV12 is 115200 bytes: two fit
+    MediaCodecService svc(make_videotoolbox_factory(300000), nullptr);
+    Guest g(svc, Codec::H264);
+    const uint64_t id = g.init(100, 320, 240);
+    REQUIRE(id != 0);
+    for (const Bytes& set : s.sets) {
+        Bytes au = {0, 0, 0, 1};
+        au.insert(au.end(), set.begin(), set.end());
+        g.decode(id, au, 0);
+    }
+    for (const Sample& smp : s.samples) g.decode(id, annex_b(smp.avcc), smp.pts);
+    g.op(Op::Flush, id);
+    size_t pictures = 0, with_pixels = 0;
+    while (g.get(id, -1) > 0) {
+        pictures++;
+        with_pixels += !black(Bytes(g.at() + 4096, g.at() + 4096 + i420_size(320, 240)), 320, 240);
+    }
+    std::printf("budget: %zu pictures, %zu with pixels, %llu dropped\n", pictures, with_pixels,
+                static_cast<unsigned long long>(svc.stats().decoders.dropped));
+    CHECK_EQ(pictures, static_cast<size_t>(kFrames));
+    CHECK(with_pixels >= 1 && with_pixels <= 2);
+    CHECK(svc.stats().decoders.dropped >= static_cast<uint64_t>(kFrames - 2));
+    // 4 x 24 access units, none taken: the newest 64 wait
+    for (int round = 0; round < 4; round++) {
+        for (const Sample& smp : s.samples) g.decode(id, annex_b(smp.avcc), smp.pts);
+    }
+    g.op(Op::Flush, id);
+    pictures = 0;
+    while (g.get(id, -1) > 0) pictures++;
+    CHECK_EQ(pictures, 64u);
+    g.op(Op::DestroyContext, id);
     CHECK_EQ(videotoolbox_live_sessions(), 0u);
 }
