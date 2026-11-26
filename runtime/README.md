@@ -1054,7 +1054,12 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   install` refuses the option as unknown) the install takes the guest's
   own filter, which for such an APK may run to installd's limit, and the
   runtime then compiles the one package with `pm compile -m verify -f`
-  (its log line; `getprop ro.build.version.sdk` tells the level). The
+  (its log line; `getprop ro.build.version.sdk` tells the level): there
+  the flag does not shorten the install itself (no option of their `pm
+  install` skips or limits its dexopt; their `pm.dexopt.install` is
+  `speed-profile`, which compiles only with a profile the level reads:
+  the image's 178 to 194 MiB WebView APK, without one, installs as
+  `verify` in 2 to 3 s on the build server; not measured on an iPhone). The
   guest's `dalvik.vm.*` and `pm.dexopt.*` defaults
   stay as the image has them, and the guest's own background dexopt
   later compiles the package as it compiles any other. On the Mac the

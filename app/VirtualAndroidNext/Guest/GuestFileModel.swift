@@ -389,7 +389,10 @@ enum ApkArchive {
     /// VAN_VM_INSTALL_VERIFY): an iPhone's or iPad's install of an APK with
     /// at least 16 MiB of dex code (a guest file's, whose code is not read:
     /// at least 64 MiB in all), whose compile could run past installd's
-    /// time limit on the emulated CPU; never in the Simulator or on a Mac
+    /// time limit on the emulated CPU; never in the Simulator or on a Mac.
+    /// Before API 35 the install itself keeps the guest's own filter, so an
+    /// install that compiles may still take up to installd's limit there
+    /// (runtime/README.md, big APKs)
     static func installVerified(dexBytes: UInt64?, apkBytes: UInt64, device: Bool) -> Bool {
         guard device else { return false }
         if let dexBytes { return dexBytes >= 16 << 20 }

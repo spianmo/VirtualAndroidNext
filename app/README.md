@@ -2339,8 +2339,11 @@ tabs), as on a phone whose whole screen is Android's:
     with at least 16 MiB of dex code (its zip directory's `classes*.dex`)
     installs with the verify compiler filter (`VAN_VM_INSTALL_VERIFY`,
     that install only: its dex2oat could outlast installd's limit on the
-    emulated CPU); a result of `run-from-apk` says the app starts slowly
-    until Android compiles it.
+    emulated CPU; on Android 13 and 14 the verify compile comes after the
+    install, which keeps the guest's own filter and so may still take up
+    to installd's limit where it compiles: runtime/README.md, big APKs);
+    a result of `run-from-apk` says the app starts slowly until Android
+    compiles it.
   - File browser: Internal storage (`guest.settings.files`, disabled while
     the guest does not run) pushes the browser of the shared storage
     (`/storage/emulated/0`) in the sheet. Its header: Back

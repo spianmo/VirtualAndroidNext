@@ -990,7 +990,10 @@ int van_vm_files_pull(van_vm *vm, const char *guest_path, const char *host_path,
  * 35, which has no such option, pm compile -m verify -f after the install;
  * this package only, the guest's defaults unchanged): an install
  * whose dex2oat would not finish within installd's time limit on an
- * emulated CPU (runtime/README.md, The guest's files: big APKs) */
+ * emulated CPU (runtime/README.md, The guest's files: big APKs). Before
+ * API 35 it does not shorten the install itself, which takes the guest's
+ * own filter: an install that compiles (an APK with a profile the level
+ * reads) may still run to installd's limit (570 s) there */
 #define VAN_VM_INSTALL_VERIFY 1u
 
 typedef struct van_vm_install_result {
