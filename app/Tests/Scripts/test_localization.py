@@ -12,7 +12,10 @@ catalog lacks, and a catalog entry no source has (stale), also one of the
 guest screen's files, also when an earlier build's .stringsdata of a
 removed source still has it; a usage string of Info.plist that
 InfoPlist.xcstrings lacks, an InfoPlist.xcstrings entry Info.plist does not
-have, and an English value of InfoPlist.xcstrings other than Info.plist's;
+have, an English value of InfoPlist.xcstrings other than Info.plist's, and
+a document type's name that InfoPlist.xcstrings lacks (a document type's
+name and an imported type's description in it, keyed by their text,
+pass);
 in the files the user sees (the guest screen's and the guest session's
 among them): a state's English text set in GuestSession.swift, an alert's
 English assigned in the guest screen's file, a verbatim text with an
@@ -220,6 +223,17 @@ def main():
     info = dict(INFO, NSCameraUsageDescription="A changed camera prompt.")
     check("an InfoPlist.xcstrings English value other than Info.plist's fails", *problems(
         "plist-changed", "is not Info.plist's 'A changed camera prompt.'", info=info))
+    # a document type's name and an imported type's description, keyed by their own text
+    types = dict(INFO, CFBundleDocumentTypes=[{"CFBundleTypeName": "Android app", "CFBundleTypeRole": "Viewer"}],
+                 UTImportedTypeDeclarations=[{"UTTypeIdentifier": "com.android.package-archive",
+                                              "UTTypeDescription": "Android package"}])
+    check("a document type's name missing from InfoPlist.xcstrings fails", *problems(
+        "plist-type-missing", "'Android app' of Info.plist is not in the catalog", info=types))
+    type_strings = dict(INFO_STRINGS)
+    type_strings["Android app"] = {"localizations": {"en": unit("Android app"), "zh-Hans": unit("安卓应用")}}
+    type_strings["Android package"] = {"localizations": {"en": unit("Android package"), "zh-Hans": unit("安卓安装包")}}
+    ok, out = problems("plist-types", None, info=types, info_strings=type_strings)
+    check("a document type's name and an imported type's description in InfoPlist.xcstrings pass", ok, out)
     ok, out = problems("test-key", None, objects=[("UI/Probe.swift", all_keys),
                                                   ("/elsewhere/Tests/UI/HomeUITests.swift", ["Not the app's"])])
     check("a missing key of a test's source passes", ok, out)

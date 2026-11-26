@@ -28,7 +28,8 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestTransfers.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the transfers' queue (`GuestTransfers`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers, share sheets and queue (`GuestSheetPresenter`), the browser, its transfers' list and the document picker (`UI/GuestFiles/`) |
-| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
+| `VirtualAndroidNext/Model/ApkInbox.swift`, `Guest/ApkManifest.swift`, `UI/ApkInstallViews.swift` | APK files opened from other apps (Open in, under Contracts): the inbox's files, their copies, answers and installs (`ApkInbox`, Foundation only), what an APK's manifest says (`ApkManifest`: its zip directory and binary XML), the app's device for it, the sheet and its presenter (`ApkInstallViews`) |
+| `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings, and the APK's type and document type: Open in), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestPauseDeviceUITests.swift` the iPhone's side of `scripts/device-pause-test.sh` (Android paused in the background); `GuestStart.swift` the start they make, the permission prompts allowed |
@@ -1939,7 +1940,9 @@ source) and Simplified Chinese (`zh-Hans`) and follows the system's
 language and region (`CFBundleLocalizations`; no in-app choice). Strings
 are in the String Catalogs `Support/InfoPlist.xcstrings` (the bundle's
 names and the permission prompts' usage strings, by their Info.plist
-keys) and `Support/Localizable.xcstrings` (the app's text; XcodeGen adds
+keys; the APK document type's name and its imported type's description,
+"Android app", by their own text, as iOS looks them up) and
+`Support/Localizable.xcstrings` (the app's text; XcodeGen adds
 both to the app's resources and their languages to the project's
 regions), whose keys
 are the English text as the compiler extracts it
@@ -2021,7 +2024,8 @@ value with the key's format specifiers (and English plural variations
 theirs) that is Chinese (not the English copied, with a Chinese
 character; a short list of technical keys, units and names excepted),
 that `InfoPlist.xcstrings` has exactly the localizable keys of
-`Info.plist` (the usage strings and the bundle's names) with the plist's
+`Info.plist` (the usage strings, the bundle's names, the document types'
+names and the imported types' descriptions) with the plist's
 English (iOS shows the catalog's: a usage string is changed in
 `Info.plist` and `InfoPlist.xcstrings` together), that no natural-language
 literal of the app's Swift files misses the localizing calls (a localized
@@ -2043,6 +2047,66 @@ outside it). `test.sh` runs it on the Simulator build; `app-localization`
 is its tooling test. The model tests carry the catalog (its `en.lproj`
 and `zh-Hans.lproj`) and say the states, the failures, the licences'
 warnings and the library's errors in both languages (`GuestStatusTests`).
+
+### Open in
+
+Other apps hand APK files to the app (Files, Safari's downloads, Mail,
+WeChat's "用其他应用打开", the share sheet's Open in and Copy to):
+
+- `Info.plist` imports the type `com.android.package-archive` ("Android
+  app"; conforms to `public.zip-archive` and `public.data`; extension
+  `apk`, MIME `application/vnd.android.package-archive`) and declares a
+  document type for it (role Viewer, `LSHandlerRank` Alternate: the
+  sender's own handler, where it has one, comes first).
+  `LSSupportsOpeningDocumentsInPlace` is NO: iOS copies the file into the
+  app's `Documents/Inbox` before the app gets its URL, so the sender's
+  file may go at once; the app never opens a document in place
+  (`ApkInboxTests` checks the declarations).
+- The URL (SwiftUI `onOpenURL`, also at a cold start) goes to the inbox
+  (`Model/ApkInbox.swift`), which makes the file its own at once, off the
+  main actor: a file in `Documents/Inbox` moved (the empty Inbox
+  removed), any other file URL copied (security-scoped where it is, a
+  coordinated read: a cloud file downloaded first) into
+  `tmp/ApkInbox/<uuid>/<name>`, whose leftovers a later launch removes.
+  It reads the APK's manifest where that is cheap
+  (`Guest/ApkManifest.swift`: the zip directory, `AndroidManifest.xml` of
+  at most 4 MiB, Android's binary XML): the package, `versionName` and the
+  application's label when the manifest holds it as text (a label from
+  the app's resources is not read), with the file's size.
+- A sheet (`UI/ApkInstallViews.swift`, `apk.inbox.sheet`; UIKit's
+  page sheet over the topmost presented view controller, so over the
+  guest screen and other sheets too, put back while it has files) lists
+  each file (`apk.inbox.item`): "Install “<label, else the file's name
+  without .apk>” on <device>?" ("要在 <device> 上安装“<name>”吗？"), its
+  package, "version <v>" ("版本 <v>") and size, Install
+  (`apk.inbox.install`) and Cancel (`apk.inbox.cancel`); Install All
+  (`apk.inbox.installAll`) with more than one waiting. While a file waits
+  or installs the sheet cannot be swiped away; then Done
+  (`apk.inbox.done`) clears the list, and Open Android
+  (`apk.inbox.openAndroid`, after an install) shows the Device tab and
+  Android's screen.
+- The device: the one whose Android runs, else the Device tab's (the
+  user's pick, else the last used: `settings.json` `vmImage`); the
+  sheet's footer says so. Install starts Android on it when it is
+  stopped or failed ("Starting Android…", "正在启动 Android…") and waits
+  for it to run, at most 10 minutes; then the APK goes through the guest
+  screen's install path (`GuestApkInstaller` on its own transfer queue:
+  `van_vm_install_apk`, the verify filter of big APKs on an iPhone or iPad
+  as Apps has it, the `.dm` of the APK's baseline profile:
+  runtime/README.md, The guest's files), one after the other in the order
+  they were answered: "Waiting for other transfers…", "Copying to
+  Android… 42%", "Installing…", then the installer's words ("<package>
+  (version <v>) is installed.", or its failure in plain words, with
+  Apps' note of a `run-from-apk` result or pm's code below). Failures
+  say "Not installed: …" ("未安装：…"): the file could not be received
+  (the system's words), no device is installed, Android could not be
+  started (this build has no runtime), its start failed (the session's
+  words), it stopped before the install, it did not start within 10
+  minutes, the transfer's or the installer's error. Cancel drops a
+  question or a wait, or cancels the transfer of a running install. The
+  app's copy is deleted at each file's end.
+- `-VANOpenURL <file>` (Debug) hands a file to the same path at launch
+  (Launch arguments); the share sheet itself is not driven by a test.
 
 ### Guest screen
 
@@ -2413,6 +2477,8 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
 | `-VANAdbThisHost YES` | ADB over the network also takes computers at this host's own addresses (the Simulator's Mac; the key's approval still applies) |
+| `-VANOpenURL <file>` | once the installed images are listed, `<file>` (a path below Documents, or absolute) goes to the inbox as another app's open-in hands it over: a file in `Documents/Inbox` moved, any other copied (Open in); a script puts an APK there with `tools/dev/ios-device push <bundle id> <apk> Documents/Inbox/<name>` |
+| `-VANOpenURLInstall YES` | with `-VANOpenURL`: Install answered at once (the device checks, which cannot tap the sheet) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
