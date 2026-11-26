@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The virtual SIM's card (van/devices/modem/sim_card.h): its identity
-// (a Luhn-valid ICCID, the IMSI of the test network), the TS 31.102
+// (a Luhn-valid ICCID, the stock emulator's IMSI), the TS 31.102
 // encodings of its files byte for byte, GET RESPONSE in the TS 51.011 form
 // Android's IccFileHandler reads (type, size, structure, record length),
 // READ BINARY with offsets and lengths, READ RECORD by number, and the
@@ -39,8 +39,8 @@ TEST(identity)
     CHECK_EQ(SimCard::kIccid.size(), size_t{20});
     CHECK(SimCard::kIccid.substr(0, 7) == "8900101");
     CHECK_EQ(SimCard::kImsi.size(), size_t{15});
-    CHECK(SimCard::kImsi.substr(0, 5) == SimCard::kHomeNetwork);
-    CHECK(SimCard::kHomeNetwork == "00101");
+    CHECK(SimCard::kImsi.substr(0, 6) == SimCard::kHomeNetwork);
+    CHECK(SimCard::kHomeNetwork == "310260");
     // the Luhn check itself
     CHECK(SimCard::luhn_valid("79927398713"));
     CHECK(!SimCard::luhn_valid("79927398710"));
@@ -54,7 +54,7 @@ TEST(encodings)
     CHECK_STR(hex(SimCard::iccid_bytes(SimCard::kIccid)), std::string("98000101000000000081"));
     CHECK_STR(hex(SimCard::iccid_bytes("123")), std::string("21F3"));
     // length 8, digit 1 over the odd-parity IMSI type (9), then BCD
-    CHECK_STR(hex(SimCard::imsi_bytes(SimCard::kImsi)), std::string("080910101032547698"));
+    CHECK_STR(hex(SimCard::imsi_bytes(SimCard::kImsi)), std::string("083901620000000000"));
     CHECK_STR(hex(SimCard::imsi_bytes("12")), std::string("0211F2"));
     // 14 bytes of alpha (unused), 7 bytes of TON/NPI and number, an
     // international number, 10 bytes BCD, no capability or extension
@@ -81,12 +81,12 @@ TEST(read_binary)
 {
     const SimCard card;
     CHECK_STR(card.io(SimCard::kReadBinary, kIccid, 0, 0, 10), std::string("144,0,98000101000000000081"));
-    CHECK_STR(card.io(SimCard::kReadBinary, kImsi, 0, 0, 9), std::string("144,0,080910101032547698"));
-    CHECK_STR(card.io(SimCard::kReadBinary, kAd, 0, 0, 4), std::string("144,0,00000002"));
+    CHECK_STR(card.io(SimCard::kReadBinary, kImsi, 0, 0, 9), std::string("144,0,083901620000000000"));
+    CHECK_STR(card.io(SimCard::kReadBinary, kAd, 0, 0, 4), std::string("144,0,00000003"));
     CHECK_STR(card.io(SimCard::kReadBinary, kSpn, 0, 0, 17),
               std::string("144,0,00") + "5669727475616C2053494D" + "FFFFFFFFFF");
     // P3 0: to the end; an offset (P1 P2); a length past the end: what is there
-    CHECK_STR(card.io(SimCard::kReadBinary, kAd, 0, 0, 0), std::string("144,0,00000002"));
+    CHECK_STR(card.io(SimCard::kReadBinary, kAd, 0, 0, 0), std::string("144,0,00000003"));
     CHECK_STR(card.io(SimCard::kReadBinary, kIccid, 0, 8, 2), std::string("144,0,0081"));
     CHECK_STR(card.io(SimCard::kReadBinary, kIccid, 0, 8, 200), std::string("144,0,0081"));
     // an offset at or past the end; a linear file

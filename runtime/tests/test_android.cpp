@@ -596,7 +596,7 @@ TEST(console_port_models_on_the_boards_ports)
         rt->stop();
         rt.reset();
         const std::string log = read_file(log_path);
-        CHECK(log.find("van-rt: android: modem: virtual SIM on the test network 00101 (Test Network), no mobile "
+        CHECK(log.find("van-rt: android: modem: virtual SIM on network 310260 (Virtual Network), no mobile "
                        "data (virtio-net has no network: net.backend none)\n") != std::string::npos);
         CHECK(log.find("van-rt: android: modem: 0 commands (not supported 0), radio off; virtual SIM: 0 data calls, "
                        "0 dials refused, 0 SMS taken\n") != std::string::npos);

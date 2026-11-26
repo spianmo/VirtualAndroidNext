@@ -72,7 +72,7 @@ private:
 };
 
 // The radio HAL's modem ("modem", devices' AtModem): no SIM, no network;
-// or with options.sim the virtual SIM on the test network. With a trace,
+// or with options.sim the virtual SIM on its virtual network. With a trace,
 // each command line and its reply (a dialled number, a USSD string and an
 // SMS PDU left out), on the console's thread under the endpoint's lock.
 class ModemEndpoint final : public ModelEndpoint {

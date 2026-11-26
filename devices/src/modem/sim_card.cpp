@@ -105,8 +105,8 @@ SimCard::SimCard()
 {
     files_.push_back({kEfIccid, Structure::Transparent, 0, iccid_bytes(kIccid)});
     files_.push_back({kEfImsi, Structure::Transparent, 0, imsi_bytes(kImsi)});
-    // TS 31.102 4.2.18: normal operation, no ciphering indicator, a 2-digit MNC
-    files_.push_back({kEfAd, Structure::Transparent, 0, {0x00, 0x00, 0x00, 0x02}});
+    // TS 31.102 4.2.18: normal operation, no ciphering indicator, a 3-digit MNC
+    files_.push_back({kEfAd, Structure::Transparent, 0, {0x00, 0x00, 0x00, 0x03}});
     // TS 31.102 4.2.12: display condition 0 (in the home network the
     // name, not the network's), the name in the GSM default alphabet
     // (8-bit, its ASCII letters), padded with FF to 16 bytes

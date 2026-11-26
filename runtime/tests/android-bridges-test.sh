@@ -5,9 +5,13 @@
 # runtime/README.md, Host bridges): an installed stock image (default API
 # 37.0) booted by van-run-bridges, van-run with the synthetic host of
 # tests/bridges/test_host.cpp (a camera, motion sensors, a fix, battery
-# steps, a speaker and a microphone) and the Wi-Fi's access point on the
+# steps, a speaker and a microphone), the Wi-Fi's access point on the
 # slirp network (wifi.backend = slirp, as libvan_vm sets it for
-# van_vm_host.network = 1), with the app's defaults (no hardware timeout
+# van_vm_host.network = 1) and, with --sim on (the default, as the app's
+# switch), the modem's virtual SIM with its mobile data on virtio-net's
+# own slirp network (ext.android.sim = on, net.backend = slirp, as
+# libvan_vm sets them for van_vm_host.cellular = 1), with the app's
+# defaults (no hardware timeout
 # multiplier, as GuestSession prepares an instance; --low-window and 4
 # vCPUs as on an iPhone are the caller's), SELinux enforcing; then stages,
 # each checked with the guest's own tools over the adb forward
@@ -179,9 +183,25 @@
 #   modem    from 240 s of guest uptime on and 60 s after its first
 #            capture: the radio HAL on the runtime's modem (the second
 #            console's vport9p1) started once and running with the same
-#            pid, no tombstone of it, gsm.sim.state ABSENT,
+#            pid, no tombstone of it, gsm.sim.state LOADED with the
+#            virtual SIM (ABSENT with --sim off),
 #            sys.init.updatable_crashing not set for it, no ANR of
 #            com.android.phone and no wait of it for the radio services
+#   cellular the virtual SIM (needs --sim on), from 240 s of guest uptime
+#            on: the SIM loaded (310260; its name the carrier
+#            configuration's where that overrides the SIM's), the network
+#            "Virtual Network" 310260, LTE, voice and data in service
+#            (dumpsys telephony.registry); the guest's Wi-Fi off
+#            (svc wifi disable): a cellular network the default within 90
+#            s, eth0 (the radio HAL's data interface, virtio-net) with
+#            10.0.2.15/24, "localhost." through its DNS (10.0.2.3) the
+#            host's address 10.0.2.2, an HTTP fetch of 100 KiB from the
+#            host's 127.0.0.1 through 10.0.2.2 whole, example.com when the
+#            host reaches it; the Wi-Fi on again and joined; a dial (am
+#            start CALL) refused by the modem and no call left, an SMS
+#            (ISms through the shell) taken by the modem without an error;
+#            the radio HAL the same process since the boot's 240 s, no
+#            tombstone, crash or ANR of it or of com.android.phone
 #   uwb      from 240 s of guest uptime on: the UWB stack initialized on
 #            the runtime's controller (UwbServiceCore "Initialization
 #            success"), no bug report, no SIGSYS of media.c2's HAL
@@ -209,7 +229,7 @@
 #                           --launcher <van-run-bridges> --image <installed image dir>
 #                           --vanimg <vanimg> --gfx <libvan_gfx.so> [--vcpus N] [--low-window]
 #                           [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
-#                           [--stages "<names>"] [--keyboard default|host|guest]
+#                           [--stages "<names>"] [--keyboard default|host|guest] [--sim on|off]
 #
 # --work builds the freestanding kernel there as android-boot-test.sh
 # --freestanding does (its kernel-src from the series). Aarch64 Linux with
@@ -224,10 +244,10 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
-usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest]"
+usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest] [--sim on|off]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem uwb health offs"
-keyboard=default
+vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem cellular uwb health offs"
+keyboard=default sim=on
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -243,6 +263,7 @@ while [ $# -gt 0 ]; do
 	--scratch) scratch=$2; shift 2 ;;
 	--stages) stages=$2; shift 2 ;;
 	--keyboard) keyboard=$2; shift 2 ;;
+	--sim) sim=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -253,11 +274,15 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $keyboard in default|host|guest) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case $sim in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|cellular|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
+# the cellular stage is the virtual SIM's
+case " $stages " in *" cellular "*) [ "$sim" = on ] ||
+	{ echo "android-bridges-test: the cellular stage needs the virtual SIM (--sim on)" >&2; exit 2; } ;; esac
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
 	{ echo "android-bridges-test: offs ends the run, so it is the last stage" >&2; exit 2; } ;; esac
@@ -316,6 +341,7 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
       --extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --working-set none --option wifi.backend=slirp)
 [ "$low_window" -eq 0 ] || args+=(--low-window)
+[ "$sim" = off ] || args+=(--option net.backend=slirp --ext android.sim=on)
 stop_file=$scratch/stop-request battery_hold=$scratch/battery-hold finger_file=$scratch/finger
 keyboard_file=$scratch/keyboard
 rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file"
@@ -1318,8 +1344,91 @@ stage_modem() {
 	adb 'logcat -b crash -d' >"$out/modem-crash.txt"
 	alive
 	python3 -I -B "$check" modem "$logs/logcat.log" "$out/modem-crash.txt" "$out/modem-props-0.txt" \
-		"$out/modem-props-1.txt" || fail "modem"
+		"$out/modem-props-1.txt" --sim "$sim" || fail "modem"
 	say "modem: PASS"
+}
+
+# The virtual SIM: its identity and the network; mobile data with the
+# guest's Wi-Fi off (then on again); a dial and an SMS; the radio HAL and
+# com.android.phone unharmed
+stage_cellular() {
+	local t port pid ext v sub
+	wait_uptime 240
+	adb 'su 0 getprop' >"$out/cellular-props-0.txt"
+	t=$(( $(date +%s) + 120 ))
+	until adb 'dumpsys telephony.registry' >"$out/cellular-registry.txt" &&
+		grep -q 'mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE)' "$out/cellular-registry.txt"; do
+		alive
+		before "$t" || break
+		sleep 5
+	done
+	# mobile data with the guest's Wi-Fi off
+	adb 'svc wifi disable' >/dev/null
+	t=$(( $(date +%s) + 90 ))
+	until adb 'ip -4 addr show eth0' >"$out/cellular-addr.txt" && grep -q 'inet 10\.0\.2\.15/24' "$out/cellular-addr.txt" &&
+		adb 'dumpsys connectivity' >"$out/cellular-connectivity.txt" &&
+		python3 -I -B "$check" cellular-default "$out/cellular-connectivity.txt" >/dev/null; do
+		alive
+		before "$t" || break
+		sleep 3
+	done
+	adb 'ping -c 1 -W 3 localhost.' >"$out/cellular-dns.txt" || true
+	mkdir -p "$scratch/www-cellular"
+	head -c 102400 /dev/urandom >"$scratch/www-cellular/blob"
+	http_serve "$scratch/www-cellular" "$scratch/www-cellular.log"
+	port=$http_port pid=$http_pid
+	[ -n "$port" ] || { kill "$pid" 2>/dev/null; adb 'svc wifi enable' >/dev/null; fail "no HTTP server on the host"; }
+	adb_to "(printf 'GET /blob HTTP/1.0\\r\\n\\r\\n'; sleep 5) | nc -w 20 10.0.2.2 $port" "$out/cellular-local.http"
+	kill "$pid" 2>/dev/null || true
+	wait "$pid" 2>/dev/null || true
+	ext=()
+	v=$(host_http http://example.com/)
+	if [ "$v" = 200 ]; then
+		adb_to "(printf 'GET / HTTP/1.1\\r\\nHost: example.com\\r\\nConnection: close\\r\\n\\r\\n'; sleep 10) | nc -w 20 example.com 80" \
+			"$out/cellular-external.http"
+		ext=(--external "$out/cellular-external.http")
+	else
+		say "cellular: the host does not reach http://example.com/ (HTTP $v): no external fetch"
+	fi
+	adb 'dumpsys connectivity' >"$out/cellular-connectivity-end.txt"
+	# the guest's Wi-Fi on again: joined again
+	adb 'svc wifi enable' >/dev/null
+	wifi_ready
+	# a dial: the modem refuses it, Android ends the call; an SMS through
+	# the shell's ISms (sendTextForSubscriber: the default SMS
+	# subscription, the shell's package, no attribution tag, no service
+	# centre, no intents, persisted, message id 0)
+	adb 'am start -a android.intent.action.CALL -d tel:5555550123' >"$out/cellular-dial-start.txt"
+	t=$(( $(date +%s) + 30 ))
+	until adb 'logcat -b radio -d' | grep -q '< DIAL error'; do
+		alive
+		before "$t" || break
+		sleep 2
+	done
+	sleep 5
+	adb 'dumpsys telephony.registry' >"$out/cellular-dial.txt"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	sub=$(adb 'settings get global multi_sim_sms' | tr -d '\r\n')
+	case $sub in ''|null|-1|*[!0-9]*) sub=1 ;; esac
+	adb "service call isms 5 i32 $sub s16 com.android.shell i32 -1 s16 +15555550123 i32 -1 s16 van-sms i32 0 i32 0 i32 1 i64 0" \
+		>"$out/cellular-sms.txt"
+	t=$(( $(date +%s) + 30 ))
+	until adb 'logcat -b radio -d' >"$out/cellular-radio.txt" && grep -q '< SEND_SMS' "$out/cellular-radio.txt"; do
+		alive
+		before "$t" || break
+		sleep 2
+	done
+	adb 'logcat -b crash -d' >"$out/cellular-crash.txt"
+	adb 'su 0 getprop' >"$out/cellular-props-1.txt"
+	alive
+	python3 -I -B "$check" cellular --props "$out/cellular-props-1.txt" --registry "$out/cellular-registry.txt" \
+		--addr "$out/cellular-addr.txt" --connectivity "$out/cellular-connectivity.txt" --dns "$out/cellular-dns.txt" \
+		--local "$out/cellular-local.http" --blob "$scratch/www-cellular/blob" "${ext[@]}" \
+		--dial "$out/cellular-dial.txt" --radio "$out/cellular-radio.txt" --sms "$out/cellular-sms.txt" \
+		--logcat "$logs/logcat.log" --crash "$out/cellular-crash.txt" --props-before "$out/cellular-props-0.txt" ||
+		fail "cellular"
+	say "cellular: $(grep -m 1 '^van-rt: android: modem: virtual SIM' "$logs/runtime.log" | sed 's/^van-rt: android: modem: //')"
+	say "cellular: PASS"
 }
 
 stage_uwb() {

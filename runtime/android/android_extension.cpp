@@ -18,7 +18,7 @@
 //   screenshot           write the last posted frame of display 0 to this PNG
 //   screenshot_period    seconds between checks for a new frame (default 30)
 //   sensors_min_period   fastest sensor report period in ms (default 10)
-//   sim                  on: the modem's virtual SIM (the test network,
+//   sim                  on: the modem's virtual SIM (its virtual network,
 //                        mobile data on eth0); off (default): no SIM card
 //
 // Runs: the pipe services belong to one run (a Runtime: from init to its
@@ -1354,7 +1354,7 @@ void add_port_models(Runtime& rt, bool sim)
                 const std::string data = cfg.net && !cfg.net_backend.empty()
                                              ? "mobile data on eth0 through net.backend " + cfg.net_backend
                                              : std::string("no mobile data (virtio-net has no network: net.backend none)");
-                rt.log("android: modem: virtual SIM on the test network %.*s (%.*s), %s",
+                rt.log("android: modem: virtual SIM on network %.*s (%.*s), %s",
                        static_cast<int>(AtModem::kOperatorNumeric.size()), AtModem::kOperatorNumeric.data(),
                        static_cast<int>(AtModem::kOperatorLong.size()), AtModem::kOperatorLong.data(), data.c_str());
             }

@@ -41,15 +41,37 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the samples, in order, go through the host's four steps (80 %
         discharging, 50 % charging, 100 % on external power, 15 %
         discharging) in their cyclic order, each seen
-    bridges-check.py modem <logcat> <crash log> <getprop> <getprop later>
+    bridges-check.py modem <logcat> <crash log> <getprop> <getprop later> [--sim on|off]
         the radio HAL on the runtime's modem: vendor.qemu.vport.modem is
         /dev/vport9p1 (the second console's port 1); vendor.radio-ranchu
         running with the same pid in both captures, started at most once and
         never ended in the log, no tombstone of it, no "is empty" or "Can't
-        init the host channel"; gsm.sim.state ABSENT;
+        init the host channel"; gsm.sim.state ABSENT (--sim off, the
+        default), LOADED or READY with the virtual SIM (--sim on);
         sys.init.updatable_crashing not set for it; com.android.phone
         neither ANRs nor waits for the radio services (the getprop captures
         as root: the vendor services' init.svc.* are not the shell's)
+    bridges-check.py cellular-default <dumpsys connectivity>
+        a connected cellular network is the default network
+    bridges-check.py cellular --props <getprop> --registry <dumpsys telephony.registry>
+                              --addr <ip addr show eth0> --connectivity <dumpsys connectivity>
+                              --dns <ping output> --local <HTTP reply> --blob <file>
+                              [--external <HTTP reply>] --dial <dumpsys telephony.registry>
+                              --radio <logcat -b radio> --sms <service call output>
+                              --logcat <logcat> --crash <crash log> --props-before <getprop>
+        the virtual SIM (runtime/README.md, Host bridges): gsm.sim.state
+        LOADED (or READY), the SIM's operator 310260 (its name printed:
+        the carrier configuration's where it overrides the SIM's), the
+        network "Virtual Network" 310260, LTE; telephony.registry's
+        service state voice and data IN_SERVICE on "Virtual Network"; with
+        the guest's Wi-Fi off a connected cellular network the default,
+        eth0 with 10.0.2.15/24, the name resolved to 10.0.2.2, the host's
+        blob whole through 10.0.2.2 (and, with --external, example.com); a
+        dial refused by the modem (the radio log's DIAL error
+        NO_NETWORK_FOUND) and no call left (mCallState=0); an SMS taken
+        (the ISms call without an exception, SEND_SMS answered with error
+        code 0); the radio HAL the same pid as --props-before and running,
+        no tombstone, crash or ANR of it or of com.android.phone
     bridges-check.py uwb <logcat> <crash log> <getprop>
         the UWB stack on the runtime's controller: UwbServiceCore's
         "Initialization success", vendor.uwb_hal running; no UWB enable
@@ -580,7 +602,7 @@ def tombstones(text: str, cmdline: str) -> int:
 RADIO = "vendor.radio-ranchu"
 
 
-def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
+def check_modem(logcat: str, crash: str, props0: str, props1: str, sim: str = "off") -> int:
     log = read_text(logcat)
     p0, p1 = getprops(read_text(props0)), getprops(read_text(props1))
     problems: list[str] = []
@@ -605,9 +627,10 @@ def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
     for what in ("'vendor.qemu.vport.modem' is empty", "Can't init the host channel"):
         if log.count(what):
             problems.append(f"{what!r} x{log.count(what)}")
+    want = ("LOADED", "READY") if sim == "on" else ("ABSENT",)
     sim = p1.get("gsm.sim.state", "")
-    if sim != "ABSENT":
-        problems.append(f"gsm.sim.state is {sim!r}, not ABSENT")
+    if sim not in want:
+        problems.append(f"gsm.sim.state is {sim!r}, not {' or '.join(want)}")
     # (another HAL's crash loop, Bluetooth's without a controller, sets it too)
     crashing = p1.get("sys.init.updatable_crashing_process_name", "")
     if p1.get("sys.init.updatable_crashing", "") and crashing == RADIO:
@@ -623,6 +646,155 @@ def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
     if problems:
         return 1
     say(f"modem: {port}; {RADIO} running as pid {pid1} (starts in the log: {starts}); gsm.sim.state {sim}")
+    return 0
+
+
+def cellular_networks(text: str) -> tuple[str | None, list[str]]:
+    """The default network's id and the dumpsys lines of cellular networks
+    (NetworkAgentInfo with ni{MOBILE ...} or Transports: CELLULAR)."""
+    m = re.search(r"^\s*Active default network: (\S+)", text, re.M)
+    lines = [line for line in text.splitlines()
+             if "NetworkAgentInfo{" in line and ("ni{MOBILE" in line or "Transports: CELLULAR" in line)]
+    return (m.group(1) if m else None), lines
+
+
+def cellular_default(text: str) -> tuple[str | None, str | None]:
+    """The default network's id and that of the connected cellular network
+    (None when there is none)"""
+    default, nets = cellular_networks(text)
+    for net in nets:
+        if "CONNECTED" in net:
+            m = re.search(r"network\{(\d+)\}", net)
+            return default, m.group(1) if m else "?"
+    return default, None
+
+
+def check_cellular_default(path: str) -> int:
+    default, nid = cellular_default(read_text(path))
+    if nid is None:
+        say("FAIL: no connected cellular network")
+        return 1
+    if default != nid:
+        say(f"FAIL: the default network is {default}, not the cellular {nid}")
+        return 1
+    say(f"cellular: the cellular network {nid} is the default network")
+    return 0
+
+
+VIRTUAL_NETWORK = "Virtual Network"
+VIRTUAL_PLMN = "310260"
+
+
+def check_cellular(a) -> int:
+    problems: list[str] = []
+    found: list[str] = []
+    props = getprops(read_text(a.props))
+    sim = props.get("gsm.sim.state", "")
+    if sim not in ("LOADED", "READY"):
+        problems.append(f"gsm.sim.state is {sim!r}, not LOADED")
+    # (the SIM's operator name is the carrier configuration's where it
+    # overrides the SIM's: 310260's, T-Mobile US's, does)
+    for name, want in (("gsm.sim.operator.numeric", VIRTUAL_PLMN), ("gsm.operator.alpha", VIRTUAL_NETWORK),
+                       ("gsm.operator.numeric", VIRTUAL_PLMN), ("gsm.network.type", "LTE")):
+        if props.get(name, "") != want:
+            problems.append(f"{name} is {props.get(name, '')!r}, not {want!r}")
+    found.append(f"SIM {sim}, {props.get('gsm.sim.operator.alpha', '')!r} on {props.get('gsm.operator.alpha', '')!r} "
+                 f"({props.get('gsm.operator.numeric', '')}, {props.get('gsm.network.type', '')})")
+    registry = read_text(a.registry)
+    if "mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE)" not in registry:
+        m = re.search(r"mServiceState=\{[^,]*, [^,]*", registry)
+        problems.append(f"telephony.registry: not in service ({m.group(0) if m else 'no mServiceState'})")
+    elif f"mOperatorAlphaLong={VIRTUAL_NETWORK}," not in registry:
+        problems.append(f"telephony.registry: the operator is not {VIRTUAL_NETWORK!r}")
+    else:
+        found.append("voice and data in service (telephony.registry)")
+    addr = read_text(a.addr)
+    if re.search(r"inet 10\.0\.2\.15/24\b", addr):
+        found.append("eth0 10.0.2.15/24")
+    else:
+        problems.append(f"eth0 has no 10.0.2.15/24: {addr.strip()[:200]!r}")
+    default, nid = cellular_default(read_text(a.connectivity))
+    if nid is None:
+        problems.append("dumpsys connectivity has no connected cellular network")
+    elif default != nid:
+        problems.append(f"the default network is {default}, not the cellular {nid}")
+    else:
+        found.append(f"the cellular network {nid} the default (the guest's Wi-Fi off)")
+    ping = read_text(a.dns)
+    m = re.search(r"^PING (\S+) \((\d+\.\d+\.\d+\.\d+)\)", ping, re.M)
+    if not m or m.group(2) != "10.0.2.2":
+        problems.append(f"the name did not resolve to 10.0.2.2: {ping.strip()[:200]!r}")
+    else:
+        found.append(f"DNS: {m.group(1)} is {m.group(2)}")
+    try:
+        with open(a.local, "rb") as f:
+            local = f.read()
+        with open(a.blob, "rb") as f:
+            blob = f.read()
+        ext = None
+        if a.external:
+            with open(a.external, "rb") as f:
+                ext = f.read()
+    except OSError as e:
+        raise Usage(str(e)) from e
+    code, body = http_reply(local)
+    if code == 200 and body == blob:
+        found.append(f"HTTP from the host through 10.0.2.2: 200, {len(body)} bytes, equal")
+    else:
+        problems.append(f"HTTP from the host through 10.0.2.2: status {code}, {len(body)} of {len(blob)} bytes")
+    if ext is not None:
+        code, body = http_reply(ext)
+        if code == 200 or 300 <= code < 400:
+            found.append(f"HTTP from the internet (example.com by name): {code}, {len(body)} bytes")
+        else:
+            problems.append(f"HTTP from the internet: status {code} ({len(ext)} bytes)")
+    radio = read_text(a.radio)
+    dials = re.findall(r"< DIAL error: com\.android\.internal\.telephony\.CommandException: (\w+)", radio)
+    if not dials:
+        problems.append("the radio log has no refused DIAL")
+    elif any(d != "NO_NETWORK_FOUND" for d in dials):
+        problems.append(f"a DIAL refused with {dials}, not NO_NETWORK_FOUND")
+    calls = re.findall(r"mCallState=(\d+)", read_text(a.dial))
+    if not calls or any(c != "0" for c in calls):
+        problems.append(f"a call left after the dial (mCallState {calls})")
+    if dials and calls and all(c == "0" for c in calls):
+        found.append(f"dial: refused ({dials[-1]}), no call left")
+    sms = read_text(a.sms)
+    if not re.search(r"Result: Parcel\(\s*00000000\s", sms):
+        problems.append(f"the ISms call failed: {sms.strip()[:200]!r}")
+    sent = re.findall(r"< SEND_SMS \{ mMessageRef = (\d+), mErrorCode = (-?\d+)", radio)
+    if not sent:
+        problems.append("the radio log has no answered SEND_SMS")
+    elif any(err != "0" for _, err in sent):
+        problems.append(f"SEND_SMS answered with errors {sent}")
+    else:
+        found.append(f"SMS: taken (message ref {sent[-1][0]})")
+    before = getprops(read_text(a.props_before))
+    pid0, pid1 = before.get(f"init.svc_debug_pid.{RADIO}", ""), props.get(f"init.svc_debug_pid.{RADIO}", "")
+    if props.get(f"init.svc.{RADIO}") != "running" or not pid0 or pid0 != pid1:
+        problems.append(f"{RADIO} {props.get(f'init.svc.{RADIO}', '')!r}, pid {pid0!r} then {pid1!r}")
+    log = read_text(a.logcat)
+    crash = read_text(a.crash)
+    n = tombstones(crash + "\n" + log, "/vendor/bin/hw/android.hardware.radio-service.ranchu")
+    if n:
+        problems.append(f"tombstones of the radio HAL x{n}")
+    n = tombstones(crash + "\n" + log, "com.android.phone")
+    if n:
+        problems.append(f"tombstones of com.android.phone x{n}")
+    for proc in ("com.android.phone",):
+        dead = len(re.findall(r"ActivityManager: Process " + re.escape(proc) + r" \(pid \d+\) has died", log))
+        anrs = len(re.findall(r"ActivityManager: ANR in " + re.escape(proc) + r"\b", log))
+        if dead or anrs:
+            problems.append(f"{proc}: died x{dead}, ANR x{anrs}")
+    if re.search(r"Process: com\.android\.phone\b", crash):
+        problems.append("the crash log has a crash of com.android.phone")
+    for p in problems:
+        say(f"FAIL: {p}")
+    if problems:
+        return 1
+    for f in found:
+        say(f"cellular: {f}")
+    say(f"cellular: {RADIO} pid {pid1} since the first capture")
     return 0
 
 
@@ -1675,6 +1847,14 @@ def main() -> int:
     p.add_argument("crash")
     p.add_argument("props0")
     p.add_argument("props1")
+    p.add_argument("--sim", choices=("on", "off"), default="off")
+    p = sub.add_parser("cellular-default")
+    p.add_argument("dumpsys")
+    p = sub.add_parser("cellular")
+    for name in ("--props", "--registry", "--addr", "--connectivity", "--dns", "--local", "--blob", "--dial",
+                 "--radio", "--sms", "--logcat", "--crash", "--props-before"):
+        p.add_argument(name, required=True)
+    p.add_argument("--external")
     p = sub.add_parser("uwb")
     p.add_argument("logcat")
     p.add_argument("crash")
@@ -1816,7 +1996,11 @@ def main() -> int:
         if a.op == "ime-writes":
             return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone)
         if a.op == "modem":
-            return check_modem(a.logcat, a.crash, a.props0, a.props1)
+            return check_modem(a.logcat, a.crash, a.props0, a.props1, a.sim)
+        if a.op == "cellular-default":
+            return check_cellular_default(a.dumpsys)
+        if a.op == "cellular":
+            return check_cellular(a)
         if a.op == "uwb":
             return check_uwb(a.logcat, a.crash, a.props)
         if a.op == "bluetooth-on":

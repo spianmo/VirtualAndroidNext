@@ -439,7 +439,7 @@ shared slots) and the renderer's own memory in the area
 | `gfx_log` | `error`, `warning` (default), `info` or `debug` |
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
-| `sim` | `on`: the modem's virtual SIM (devices/README.md, `AtModem`: the 3GPP test network, registered at home; mobile data on eth0 through `net.backend`; calls fail at once, SMS are taken and dropped); `off` (default): no SIM card, "No service" |
+| `sim` | `on`: the modem's virtual SIM (devices/README.md, `AtModem`: "Virtual Network", 310 260, registered at home; mobile data on eth0 through `net.backend`; calls fail at once, SMS are taken and dropped); `off` (default): no SIM card, "No service" |
 
 The renderer is created and torn down on host threads
 (`start_host_thread()`), so all of its threads block the kernel's host
@@ -472,8 +472,8 @@ Console ports: at each `init` the extension adds the endpoints of the
 ports the stock HALs speak on, on the ports the board has (Console ports,
 `src/port_models.h`): `ModemEndpoint` on "modem" (the radio HAL of API 36
 and 37.0, on the second console's `vport9p1`: no SIM, "No service"; with
-`sim` on the virtual SIM, logged as `android: modem: virtual SIM on the
-test network 00101 (Test Network), mobile data on eth0 through net.backend
+`sim` on the virtual SIM, logged as `android: modem: virtual SIM on
+network 310260 (Virtual Network), mobile data on eth0 through net.backend
 <name>`, or `no mobile data (virtio-net has no network: net.backend
 none)`) and
 `UwbEndpoint` on "uwb" (hvc2, the UWB HAL of 36+: the stack's
@@ -1036,8 +1036,9 @@ battery).
     without libslirp;
   - cellular: 1 adds `net.backend = slirp` and `ext.android.sim = on` to
     the start's option file (the modem's virtual SIM: Android 17's radio
-    HAL finds a SIM of the 3GPP test network, MCC 001 MNC 01, "Test
-    Network", registered at home over LTE with four bars; its data calls
+    HAL finds a SIM, "Virtual SIM" on "Virtual Network" (the stock
+    emulator's network code, 310 260, the one whose data APN the image
+    has), registered at home over LTE with four bars; its data calls
     take eth0, virtio-net, on a slirp network of its own, the host's
     network as the Wi-Fi's; a dial fails at once and Android ends the
     call; an SMS is taken and dropped, shown sent; devices/README.md,
@@ -1218,7 +1219,10 @@ exists), a 1 kHz tone at a quarter of full scale to the microphone at the
 stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
-`wifi.backend = slirp`, which the boot test passes as libvan_vm does),
+`wifi.backend = slirp`, which the boot test passes as libvan_vm does), the
+virtual SIM (`ext.android.sim = on` with `net.backend = slirp`, which the
+boot test passes with `--sim on`, its default, as libvan_vm does for
+`van_vm_host.cellular = 1`),
 a `vibrate` that logs each call with the host's realtime, the guest's
 fingerprint requests answered as the app answers them after Face ID
 (`fingerprint_request`: an authenticate one touch of half a second
@@ -1394,9 +1398,22 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`
   started once and has the same pid (the properties read as root: the
   vendor services' `init.svc.*` are not the shell's), no tombstone of
-  it, `gsm.sim.state` is ABSENT, `sys.init.updatable_crashing` is not
-  set for it, and `com.android.phone` neither ANRs nor waits for the
-  radio services;
+  it, `gsm.sim.state` is LOADED with the virtual SIM (ABSENT with
+  `--sim off`), `sys.init.updatable_crashing` is not set for it, and
+  `com.android.phone` neither ANRs nor waits for the radio services;
+- cellular (the virtual SIM, `--sim on`): from 240 s of guest uptime on,
+  the SIM loaded (310260; its operator name the carrier configuration's,
+  T-Mobile US's, which overrides the SIM's) on "Virtual Network" 310260
+  over LTE, voice and data in service (`dumpsys telephony.registry`);
+  the guest's Wi-Fi off (`svc wifi disable`): within 90 s a cellular
+  network the default with 10.0.2.15/24 on eth0, `localhost.` through its
+  DNS the host's 10.0.2.2, 100 KiB over HTTP from the host's loopback
+  through 10.0.2.2 whole, example.com by name when the host reaches it;
+  the Wi-Fi on again and joined; a dial (`am start` of a CALL) refused by
+  the modem (the radio log's DIAL error NO_NETWORK_FOUND) with no call
+  left (`mCallState=0`), an SMS (ISms through the shell) taken (SEND_SMS
+  with error code 0); the radio HAL the same pid as at the stage's start,
+  no tombstone, crash or ANR of it or of `com.android.phone`;
 - uwb: from 240 s of guest uptime on, the UWB stack initialized on the
   extension's controller (`UwbServiceCore: Initialization success`,
   `vendor.uwb_hal` running), no bug report, no SIGSYS of

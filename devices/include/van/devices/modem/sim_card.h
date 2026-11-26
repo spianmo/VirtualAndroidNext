@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The virtual SIM card of the host modem (at_modem.h): a USIM of the
-// 3GPP test network (MCC 001, MNC 01) whose elementary files the radio
-// HAL reads with AT+CRSM (3GPP TS 27.007 restricted SIM access). Its own
-// code; the files' formats are TS 31.102's (USIM) and TS 51.011's (the
-// GET RESPONSE form the HAL passes on to Android unchanged); the HAL's
-// use of AT+CRSM was read in AOSP device/generic/goldfish hals/radio for
-// the protocol only.
+// The virtual SIM card of the host modem (at_modem.h): a USIM whose
+// elementary files the radio HAL reads with AT+CRSM (3GPP TS 27.007
+// restricted SIM access). Its own code; the files' formats are TS
+// 31.102's (USIM) and TS 51.011's (the GET RESPONSE form the HAL passes
+// on to Android unchanged); the HAL's use of AT+CRSM was read in AOSP
+// device/generic/goldfish hals/radio for the protocol only.
 //
 //  - Identity (fixed, every instance the same; none is a real
-//    subscriber's): IMSI 001010123456789 (the test network's MCC and MNC,
-//    a made-up MSIN), ICCID 89001010000000000018 (89, the telecom
-//    industry, then 00101 in the place of an E.164 country code and
-//    issuer, which no real issuer has since no country code starts with
-//    0, a serial and the Luhn digit), MSISDN +15555550100 (a number of
-//    the North American 555-0100..0199 block, reserved for fiction), and
-//    the service provider name "Virtual SIM".
+//    subscriber's): IMSI 310260000000000, the stock emulator's (its home
+//    network 310 260 with an all-zero MSIN: the network whose data APN
+//    the stock images' own APN list has, which they copy over the
+//    system's list at each boot; the 3GPP test network, MCC 001, has
+//    none there, so it would have no mobile data), ICCID
+//    89001010000000000018 (89, the telecom industry, then 0 where an
+//    E.164 country code would begin: no real issuer, since no country
+//    code starts with 0; a serial and the Luhn digit), MSISDN
+//    +15555550100 (a number of the North American 555-0100..0199 block,
+//    reserved for fiction), and the service provider name "Virtual SIM".
 //  - Files: EF_ICCID (2FE2), EF_IMSI (6F07), EF_AD (6FAD: normal
-//    operation, a 2-digit MNC), EF_SPN (6F46: the name, shown in the home
+//    operation, a 3-digit MNC), EF_SPN (6F46: the name, shown in the home
 //    network), EF_MSISDN (6F40: one record of 28 bytes, the number
 //    international). Every other file is not found (6A82), so Android's
 //    SIM records load with what is there: no phonebook, no voicemail, no
@@ -40,12 +42,12 @@ namespace van::devices::modem {
 
 class SimCard {
 public:
-    static constexpr std::string_view kImsi = "001010123456789";
+    static constexpr std::string_view kImsi = "310260000000000";
     static constexpr std::string_view kIccid = "89001010000000000018";
     static constexpr std::string_view kMsisdn = "+15555550100";
     static constexpr std::string_view kServiceProvider = "Virtual SIM";
-    // The home network of the IMSI (MCC and the 2-digit MNC of EF_AD)
-    static constexpr std::string_view kHomeNetwork = "00101";
+    // The home network of the IMSI (MCC and the 3-digit MNC of EF_AD)
+    static constexpr std::string_view kHomeNetwork = "310260";
 
     // TS 27.007 +CRSM commands
     static constexpr int kReadBinary = 176;

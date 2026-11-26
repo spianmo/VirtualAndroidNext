@@ -43,6 +43,12 @@ Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
 validated or not, wifi-validated (and another SSID, no lease, another
 default network, a cut body, an external fetch that failed, an unresolved
 name, a network not or partially validated, a captive portal mode not 0);
+the radio HAL with the virtual SIM (and the SIM absent); the virtual SIM's
+cellular stage (and no SIM, another network, out of service, no address
+on eth0, the Wi-Fi the default, no cellular network, an unresolved name, a
+cut body, a failed external fetch, no refused dial, a call left, a failed
+ISms call, an SMS error, the radio HAL started again, the phone's ANR and
+crash, a radio HAL tombstone) and its default-network check;
 the guest's keyboard: LatinIME's view shown or hidden on a field that asked
 for it (and a field that did not ask, the wrong expectation either way, no
 LatinIME), its "g" in its window's touchable region (and no input method
@@ -990,6 +996,90 @@ def main() -> int:
         expect("wifi another address for the name", 1,
                but("--dns", write(d, "dns3.txt", "PING localhost. (127.0.0.1) 56(84) bytes of data.\n")) +
                ["--connectivity", validated], "not 10.0.2.2")
+
+        # the virtual SIM: the modem stage with it, and the cellular stage
+        sim_props = PROPS_PORTS.replace("[ABSENT]", "[LOADED]")
+        expect("modem: the virtual SIM", 0,
+               ["modem", ports_log, no_crash, ports_props, write(d, "props-sim-on.txt", sim_props), "--sim", "on"],
+               "gsm.sim.state LOADED")
+        expect("modem: the virtual SIM absent", 1, ["modem", ports_log, no_crash, ports_props, ports_props, "--sim", "on"],
+               "gsm.sim.state is 'ABSENT', not LOADED or READY")
+        cell_props = sim_props + ("[gsm.network.type]: [LTE]\n[gsm.operator.alpha]: [Virtual Network]\n"
+                                  "[gsm.operator.numeric]: [310260]\n[gsm.sim.operator.alpha]: [T-Mobile]\n"
+                                  "[gsm.sim.operator.numeric]: [310260]\n")
+        props_c = write(d, "cell-props.txt", cell_props)
+        registry = write(d, "cell-registry.txt", (
+            "last known state:\n  Phone Id=0\n    mCallState=0\n    mRingingCallState=0\n"
+            "    mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE), mChannelNumber=103, "
+            "mOperatorAlphaLong=Virtual Network, mOperatorAlphaShort=Virtual, mOperatorNumeric=310260}\n"))
+        eth0 = write(d, "cell-addr.txt", "5: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+                                         "    inet 10.0.2.15/24 brd 10.0.2.255 scope global eth0\n")
+        cell_conn = ("Active default network: 101\n\nCurrent Networks:\n"
+                     "  NetworkAgentInfo{network{101}  handle{437197393933}  ni{MOBILE[LTE] CONNECTED extra: "
+                     "epc.tmobile.com} created=2026-11-26T02:40:44.805Z  lp{{InterfaceName: eth0 LinkAddresses: "
+                     "[ 10.0.2.15/24 ]}}\n")
+        conn_c = write(d, "cell-conn.txt", cell_conn)
+        radio = ("11-26 10:44:30.300  1247  1247 D RILJ    : [0207]> DIAL [PHONE0]\n"
+                 "11-26 10:44:30.310  1247  1262 D RILJ    : [0207]< DIAL error 63 [PHONE0]\n"
+                 "11-26 10:44:30.310  1247  1262 D RilRequest: [0207]< DIAL error: com.android.internal.telephony."
+                 "CommandException: NO_NETWORK_FOUND ret= result={ when=-4m46s852ms what=4 }\n"
+                 "11-26 10:44:45.510  1247  1572 D RILJ    : [0212]> SEND_SMS [PHONE0]\n"
+                 "11-26 10:44:45.513  1247  1572 D RILJ    : [0212]< SEND_SMS { mMessageRef = 4, mErrorCode = 0, "
+                 "mAckPdu = , {x-message-id:0}} [PHONE0]\n")
+        radio_c = write(d, "cell-radio.txt", radio)
+        sms_ok = write(d, "cell-sms.txt", "Result: Parcel(\t00000000    '....')\n")
+        cell = ["cellular", "--props", props_c, "--registry", registry, "--addr", eth0, "--connectivity", conn_c,
+                "--dns", dns, "--local", str(local), "--blob", str(blob), "--dial", registry, "--radio", radio_c,
+                "--sms", sms_ok, "--logcat", ports_log, "--crash", no_crash, "--props-before", props_c]
+        expect("cellular", 0, cell + ["--external", ext], "SMS: taken (message ref 4)")
+        expect("cellular-default", 0, ["cellular-default", conn_c], "the cellular network 101 is the default")
+        expect("cellular-default: the Wi-Fi's", 1, ["cellular-default", validated], "no connected cellular network")
+
+        def cell_but(opt: str, value: str) -> list[str]:
+            args = list(cell)
+            args[args.index(opt) + 1] = value
+            return args
+        expect("cellular: no SIM", 1, cell_but("--props", write(d, "cell-absent.txt", PROPS_PORTS)),
+               "gsm.sim.state is 'ABSENT'")
+        expect("cellular: another network", 1,
+               cell_but("--props", write(d, "cell-net.txt", cell_props.replace("[Virtual Network]", "[T-Mobile]"))),
+               "gsm.operator.alpha is 'T-Mobile'")
+        expect("cellular: out of service", 1, cell_but("--registry", write(d, "cell-oos.txt", (
+            "    mServiceState={mVoiceRegState=1(OUT_OF_SERVICE), mDataRegState=1(OUT_OF_SERVICE), "
+            "mOperatorAlphaLong=, mOperatorNumeric=}\n"))), "not in service")
+        expect("cellular: no address on eth0", 1,
+               cell_but("--addr", write(d, "cell-noaddr.txt", "5: eth0: <BROADCAST,MULTICAST> mtu 1500 state DOWN\n")),
+               "eth0 has no 10.0.2.15/24")
+        expect("cellular: the Wi-Fi the default", 1, cell_but("--connectivity", write(
+            d, "cell-wifi.txt", cell_conn.replace("Active default network: 101", "Active default network: 100"))),
+               "not the cellular 101")
+        expect("cellular: no cellular network", 1, cell_but("--connectivity", validated),
+               "no connected cellular network")
+        expect("cellular: an unresolved name", 1,
+               cell_but("--dns", write(d, "cell-dns.txt", "ping: unknown host localhost.\n")), "did not resolve")
+        expect("cellular: a cut body", 1, cell_but("--local", str(cut)), "of 102400 bytes")
+        expect("cellular: external failed", 1, cell + ["--external", write(d, "cell-ext.http", "")],
+               "HTTP from the internet")
+        expect("cellular: no dial refused", 1,
+               cell_but("--radio", write(d, "cell-radio-nodial.txt", radio.split("\n", 3)[3])), "no refused DIAL")
+        expect("cellular: a call left", 1, cell_but("--dial", write(d, "cell-call.txt", "    mCallState=2\n")),
+               "a call left after the dial")
+        expect("cellular: the SMS call failed", 1, cell_but("--sms", write(d, "cell-sms-x.txt", (
+            "Result: Parcel(\tffffffff 0000004c 00650053 ...'....L...S.e.')\n"))), "the ISms call failed")
+        expect("cellular: an SMS error", 1, cell_but("--radio", write(d, "cell-radio-smserr.txt", radio.replace(
+            "mErrorCode = 0", "mErrorCode = 38"))), "SEND_SMS answered with errors")
+        expect("cellular: the HAL started again", 1,
+               cell_but("--props-before", write(d, "cell-before.txt", cell_props.replace("[443]", "[401]"))),
+               "pid '401' then '443'")
+        expect("cellular: the phone's ANR", 1, cell_but("--logcat", write(d, "cell-anr.txt", LOG_PORTS + (
+            "11-26 10:46:00.000   605  6060 E ActivityManager: ANR in com.android.phone\n"))), "ANR x1")
+        expect("cellular: the phone crashed", 1, cell_but("--crash", write(d, "cell-crash.txt", (
+            "11-26 10:46:00.000  1247  1247 E AndroidRuntime: FATAL EXCEPTION: main\n"
+            "11-26 10:46:00.000  1247  1247 E AndroidRuntime: Process: com.android.phone, PID: 1247\n"))),
+               "a crash of com.android.phone")
+        expect("cellular: a radio HAL tombstone", 1, cell_but("--crash", write(d, "cell-tomb.txt", (
+            "11-26 10:46:00.000  2  2 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.radio-service.ranchu\n"))),
+               "tombstones of the radio HAL x1")
 
         try:
             from PIL import Image

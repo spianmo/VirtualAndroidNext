@@ -9,10 +9,11 @@
 //  - No SIM (the default; Options::sim false): a phone with no SIM card
 //    that finds no network ("No service").
 //  - The virtual SIM (Options::sim): the SIM of sim_card.h, registered at
-//    home on the 3GPP test network (MCC 001, MNC 01: "Test Network",
-//    short "Test") over LTE with a good signal, mobile data on the guest's
-//    eth0 (the HAL's data interface) with the slirp network's addresses,
-//    and no real calls or SMS.
+//    home on its network ("Virtual Network", short "Virtual", 310 260:
+//    the stock emulator's, whose data APN the stock images' APN list has)
+//    over LTE with a good signal, mobile data on the guest's eth0 (the
+//    HAL's data interface) with the slirp network's addresses, and no
+//    real calls or SMS.
 //
 // The protocol:
 //
@@ -66,7 +67,7 @@
 //    (names unquoted: the HAL's parser keeps quotes) and AT+COPS? alone
 //    numeric, the only single-line form the HAL reads (the format is a
 //    command line's: AT+COPS=3,<f> holds for the rest of its line);
-//    automatic selection (AT+COPS=1 to the test network kept, to another
+//    automatic selection (AT+COPS=1 to the virtual network kept, to another
 //    +CME ERROR: 30). The HAL never asks the registration or the signal
 //    (it keeps what it was told), so with the radio on the modem pushes
 //    the registration (each report mode on) and the signal (+CSQ: LTE
@@ -113,9 +114,9 @@ public:
     static constexpr std::string_view kImei = "004999010640000";
 
     // The virtual SIM's network (AT+COPS) and cell (the registration's)
-    static constexpr std::string_view kOperatorLong = "Test Network";
-    static constexpr std::string_view kOperatorShort = "Test";
-    static constexpr std::string_view kOperatorNumeric = "00101";
+    static constexpr std::string_view kOperatorLong = "Virtual Network";
+    static constexpr std::string_view kOperatorShort = "Virtual";
+    static constexpr std::string_view kOperatorNumeric = SimCard::kHomeNetwork;
     static constexpr std::string_view kTac = "0001";
     static constexpr std::string_view kCell = "00000001";
     // A data call's settings (AT+CGCONTRDP): the slirp network's guest

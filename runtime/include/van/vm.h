@@ -406,8 +406,8 @@ typedef struct van_vm_host {
 	uint32_t reserved4;
 
 	/* Version 6 (version 5's struct is version 4's). The guest's modem: 1
-	 * the virtual SIM (runtime/README.md, Host bridges: a SIM of the 3GPP
-	 * test network, registered at home over LTE; mobile data on the
+	 * the virtual SIM (runtime/README.md, Host bridges: a SIM of a virtual
+	 * network, registered at home over LTE; mobile data on the
 	 * guest's eth0 through a slirp network of its own, the host's network
 	 * as the Wi-Fi's; calls fail at once and SMS go nowhere; a build
 	 * without libslirp refuses it); 0 (also an earlier version's caller)

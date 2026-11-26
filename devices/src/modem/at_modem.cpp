@@ -640,7 +640,7 @@ void AtModem::with_sim(std::string_view c, Reply& r)
             return ok();
         }
         if (v == 1 || v == 4) {
-            // a manual choice: the test network, by any of its names
+            // a manual choice: the virtual network, by any of its names
             const std::string want = f.size() >= 3 ? f[2] : std::string();
             const bool ours = want == kOperatorLong || want == kOperatorShort || want == kOperatorNumeric;
             if (!ours && v == 1) return fail(kCmeNoNetwork);

@@ -323,11 +323,11 @@ const std::vector<std::pair<std::string, std::string>>& sim_conversation()
         v.push_back({"AT+CTEC=?", "\r+CTEC: 0,1,5\rOK\r"});
         v.push_back({"AT+CFUN=1", "\rOK\r" + kPushed});
         v.push_back({"AT+CFUN?", "\r+CFUN: 1\rOK\r" + kPushed});
-        v.push_back({"AT+CIMI", "\r001010123456789\rOK\r"});
+        v.push_back({"AT+CIMI", "\r310260000000000\rOK\r"});
         v.push_back({"AT+CRSM=192,12258,0,0,15", "\r+CRSM: 144,0,0000000A2FE204000AFFAA01020000\rOK\r"});
         v.push_back({"AT+CRSM=176,12258,0,0,10", "\r+CRSM: 144,0,98000101000000000081\rOK\r"});
         v.push_back({"AT+CRSM=192,28589,0,0,15", "\r+CRSM: 144,0,000000046FAD04000AFFAA01020000\rOK\r"});
-        v.push_back({"AT+CRSM=176,28589,0,0,4", "\r+CRSM: 144,0,00000002\rOK\r"});
+        v.push_back({"AT+CRSM=176,28589,0,0,4", "\r+CRSM: 144,0,00000003\rOK\r"});
         v.push_back({"AT+CRSM=192,28480,0,0,15", "\r+CRSM: 144,0,0000001C6F4004000AFFAA0102011C\rOK\r"});
         v.push_back({"AT+CRSM=178,28480,1,4,28",
                      "\r+CRSM: 144,0,FFFFFFFFFFFFFFFFFFFFFFFFFFFF07915155550501F0FFFFFFFFFFFF\rOK\r"});
@@ -338,8 +338,8 @@ const std::vector<std::pair<std::string, std::string>>& sim_conversation()
         v.push_back({"AT+CUSATD?", "\r+CUSATD: 0,0\rOK\r"});
         v.push_back({"AT+CCHO=A00000015141434C00", "\r+CME ERROR: 22\r"});
         v.push_back({"AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;+COPS=3,2;+COPS?",
-                     "\r+COPS: 0,0,Test Network\r+COPS: 0,1,Test\r+COPS: 0,2,00101\rOK\r"});
-        v.push_back({"AT+COPS?", "\r+COPS: 0,2,00101\rOK\r"});
+                     "\r+COPS: 0,0,Virtual Network\r+COPS: 0,1,Virtual\r+COPS: 0,2,310260\rOK\r"});
+        v.push_back({"AT+COPS?", "\r+COPS: 0,2,310260\rOK\r"});
         v.push_back({"AT+CTEC?", "\r+CTEC: 32,\"FF\"\rOK\r"});
         v.push_back({"AT+CLCC", "\rOK\r"});
         v.push_back({"AT+CSCB=0,\"4352-4354\",\"0-255\"", "\rOK\r"});
@@ -426,26 +426,26 @@ TEST(sim_operator_selection)
 {
     AtModem m(sim());
     feed(m, "AT+CMEE=1\rAT+CFUN=1\r");
-    CHECK_BYTES(feed(m, "AT+COPS=?\r"), "\r+COPS: (2,Test Network,Test,00101)\rOK\r");
-    // manual to the test network (by any name), then automatic
-    CHECK_BYTES(feed(m, "AT+COPS=1,2,\"00101\"\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,00101\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS=1,0,\"Test Network\",7\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS=1,2,\"310260\"\r"), "\r+CME ERROR: 30\r");
-    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,00101\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS=?\r"), "\r+COPS: (2,Virtual Network,Virtual,310260)\rOK\r");
+    // manual to the virtual network (by any name), then automatic
+    CHECK_BYTES(feed(m, "AT+COPS=1,2,\"310260\"\r"), "\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,310260\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS=1,0,\"Virtual Network\",7\r"), "\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS=1,2,\"00101\"\r"), "\r+CME ERROR: 30\r");
+    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 1,2,310260\rOK\r");
     CHECK_BYTES(feed(m, "AT+COPS=0\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 0,2,00101\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 0,2,310260\rOK\r");
     // manual/automatic to another: automatic
-    CHECK_BYTES(feed(m, "AT+COPS=4,2,\"310260\"\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 0,2,00101\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS=4,2,\"00101\"\r"), "\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 0,2,310260\rOK\r");
     // the format is the line's: a later line's read is numeric again
     CHECK_BYTES(feed(m, "AT+COPS=3,0\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 0,2,00101\rOK\r");
-    CHECK_BYTES(feed(m, "AT+COPS=3,1;+COPS?\r"), "\r+COPS: 0,1,Test\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS?\r"), "\r+COPS: 0,2,310260\rOK\r");
+    CHECK_BYTES(feed(m, "AT+COPS=3,1;+COPS?\r"), "\r+COPS: 0,1,Virtual\rOK\r");
     CHECK_BYTES(feed(m, "AT+COPS=3,9\r"), "\r+CME ERROR: 50\r");
     CHECK_BYTES(feed(m, "AT+COPS=7\r"), "\r+CME ERROR: 50\r");
     // a joined line ends at its first error, with that error only
-    CHECK_BYTES(feed(m, "AT+COPS=3,0;+COPS?;+FOO;+COPS?\r"), "\r+COPS: 0,0,Test Network\r+CME ERROR: 4\r");
+    CHECK_BYTES(feed(m, "AT+COPS=3,0;+COPS?;+FOO;+COPS?\r"), "\r+COPS: 0,0,Virtual Network\r+CME ERROR: 4\r");
     CHECK_EQ(m.unsupported(), uint64_t{1});
 }
 
@@ -469,7 +469,7 @@ TEST(sim_card_commands)
         {"AT+CCID", "\r89001010000000000018\rOK\r"},
         {"AT+CNUM", "\r+CNUM: ,\"+15555550100\",145\rOK\r"},
         {"AT+CRSM=242,0,0,0,0", "\r+CRSM: 144,0\rOK\r"},
-        {"AT+CRSM=176,28423,0,0,9", "\r+CRSM: 144,0,080910101032547698\rOK\r"},
+        {"AT+CRSM=176,28423,0,0,9", "\r+CRSM: 144,0,083901620000000000\rOK\r"},
         {"AT+CRSM=176,28486,0,0,17", "\r+CRSM: 144,0,005669727475616C2053494DFFFFFFFFFF\rOK\r"},
         {"AT+CRSM=176", "\r+CME ERROR: 50\r"},
         {"AT+CRSM=176,x,0,0,1", "\r+CME ERROR: 50\r"},
