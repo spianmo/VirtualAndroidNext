@@ -11,9 +11,12 @@
 // the export of entries to host files for the share sheet (a folder as a
 // zip archive), a folder's delete, and an APK's install
 // (GuestApkInstaller). An operation on an item a transfer works on (or on
-// a folder it is in) is refused. The listings hold the model weakly, so
-// its release cancels them, as close() (the browser's disappearance)
-// does; the transfers outlive the browser and end with their queue.
+// a folder it is in) is refused, as are a rename or a new folder onto the
+// name an import copies to and anything made in a folder a transfer
+// deletes or exports (GuestTransferQueue.busy, covers). The listings hold
+// the model weakly, so its release cancels them, as close() (the
+// browser's disappearance) does; the transfers outlive the browser and
+// end with their queue.
 // Foundation only, for the model tests and the macOS viewer.
 import Foundation
 
@@ -148,6 +151,11 @@ final class GuestFolderModel: ObservableObject {
 
     /// The refusal's words
     static var busyText: String { String(localized: "A transfer is using this item. Try again once it ends.") }
+    /// The same for something made in a folder a transfer deletes or
+    /// exports
+    static var folderBusyText: String {
+        String(localized: "A transfer is deleting or sharing this folder. Try again once it ends.")
+    }
 
     // ---- navigation ----
 
@@ -244,7 +252,16 @@ final class GuestFolderModel: ObservableObject {
             notice = GuestNotice(title, String(localized: "An item named “\(name)” already exists."))
             return false
         }
-        let ok = await perform(title) { try await self.service.makeFolder(GuestPath.join(self.folder, name)) }
+        // not in a folder a transfer deletes or exports, nor the name an
+        // import copies to
+        let path = GuestPath.join(folder, name)
+        if transfers.covers(folder) || transfers.busy(path) {
+            notice = GuestNotice(title, transfers.covers(folder) ? Self.folderBusyText : Self.busyText)
+            return false
+        }
+        let ok = await perform(title) {
+            try await self.transfers.creating(path) { try await self.service.makeFolder(path) }
+        }
         await reload()
         return ok
     }
@@ -270,7 +287,16 @@ final class GuestFolderModel: ObservableObject {
             notice = GuestNotice(title, String(localized: "An item named “\(name)” already exists."))
             return false
         }
-        let ok = await perform(title) { try await self.service.rename(entry.path, to: GuestPath.join(entry.folder, name)) }
+        // not the name a running import copies to (its final rename would
+        // replace what is there)
+        let to = GuestPath.join(entry.folder, name)
+        if transfers.busy(to) {
+            notice = GuestNotice(title, Self.busyText)
+            return false
+        }
+        let ok = await perform(title) {
+            try await self.transfers.creating(to) { try await self.service.rename(entry.path, to: to) }
+        }
         await reload()
         return ok
     }
@@ -325,12 +351,17 @@ final class GuestFolderModel: ObservableObject {
 
     /// Copies the host's files into this folder, each a transfer at the
     /// queue's end (more of them join behind the ones queued), each under
-    /// a name the folder does not have when its copy begins and the
-    /// storage takes (its refused characters as "_"), listed once it is
-    /// in; `scoped`: security-scoped URLs (a document picker's), accessed
-    /// while each is copied
+    /// a name the folder does not have when its copy begins (its listing
+    /// then: one that fails fails the import) and the storage takes (its
+    /// refused characters as "_"), listed once it is in; refused in a
+    /// folder a transfer deletes or exports; `scoped`: security-scoped
+    /// URLs (a document picker's), accessed while each is copied
     func importFiles(_ urls: [URL], scoped: Bool) {
         guard !urls.isEmpty else { return }
+        if transfers.covers(folder) {
+            notice = GuestNotice(String(localized: "Nothing was imported"), Self.folderBusyText)
+            return
+        }
         let folder = folder
         let service = service
         for (i, url) in urls.enumerated() {
@@ -339,12 +370,11 @@ final class GuestFolderModel: ObservableObject {
             // not its files, as its name is chosen then)
             transfers.add(.importing, name: source, index: i + 1, count: urls.count,
                           paths: [GuestPath.join(folder, "")], work: { [weak self] context in
-                // the names the folder has now
-                let fresh = try? await service.list(folder)
-                let taken = Set((fresh ?? self?.listed ?? []).map(\.name))
-                let name = GuestFileNames.unique(source, taken: taken)
-                let path = GuestPath.join(folder, name)
-                context.show(name, index: i + 1, count: urls.count, path: path)
+                // a name neither the folder has now nor a rename or a new
+                // folder in it creates meanwhile
+                let path = try await context.choose(source, in: folder, index: i + 1, count: urls.count) {
+                    try await service.list(folder)
+                }
                 let access = scoped && url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 try await GuestHostFiles.materialize(url)

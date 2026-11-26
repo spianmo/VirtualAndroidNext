@@ -746,6 +746,121 @@ final class GuestFilesTests: XCTestCase {
         XCTAssertEqual(fake.data("Download/movie.mkv")?.count, 3_000_000)
     }
 
+    /// A rename or a new folder onto the name a running import copies to
+    /// (its final rename would replace it: the runtime's mv -f), also in
+    /// another case, is refused; the renamed file keeps its bytes
+    @MainActor
+    func testNothingTakesTheNameARunningImportCopiesTo() async throws {
+        let fake = FakeGuestFiles()
+        fake.folder("Download")
+        fake.file("Download/notes.txt", Data("my notes".utf8))
+        fake.slow = true
+        let urls = try hostFiles([("movie.mkv", Data(repeating: 9, count: 3_000_000))])
+        let m = try model(fake, folder: Self.root + "/Download")
+        await m.reload()
+        m.importFiles(urls, scoped: false)
+        await until("the copy began") { (m.transfers.running?.progress.done ?? 0) > 0 }
+        let notes = try XCTUnwrap(m.entries.first { $0.name == "notes.txt" })
+        for name in ["movie.mkv", "MOVIE.mkv"] {
+            let renamed = await m.rename(notes, to: name)
+            XCTAssertFalse(renamed, name)
+            XCTAssertEqual(m.notice, GuestNotice("“notes.txt” was not renamed", GuestFolderModel.busyText))
+            m.notice = nil
+        }
+        let made = await m.makeFolder(named: "Movie.MKV")
+        XCTAssertFalse(made)
+        XCTAssertEqual(m.notice, GuestNotice("The folder was not created", GuestFolderModel.busyText))
+        m.notice = nil
+        XCTAssertTrue(m.transfers.active, "the import still runs")
+        await until("the import ended") { !m.transfers.active }
+        XCTAssertEqual(m.transfers.items.map(\.state), [.done])
+        XCTAssertEqual(fake.data("Download/movie.mkv")?.count, 3_000_000)
+        XCTAssertEqual(fake.data("Download/notes.txt"), Data("my notes".utf8), "the other file as it was")
+    }
+
+    /// A rename that the guest made while the import's listing ran (the
+    /// listing did not have it yet): the import takes another name
+    @MainActor
+    func testAnImportDoesNotChooseANameARenameJustCreated() async throws {
+        let fake = FakeGuestFiles()
+        fake.folder("Download")
+        fake.file("Download/notes.txt", Data("my notes".utf8))
+        let urls = try hostFiles([("report.pdf", Data("imported".utf8))])
+        let m = try model(fake, folder: Self.root + "/Download")
+        await m.reload()
+        let notes = try XCTUnwrap(m.entries.first { $0.name == "notes.txt" })
+        // each listing answers what it read 0.5 s late
+        fake.listDelay = 500_000_000
+        m.importFiles(urls, scoped: false)
+        await until("the import's listing runs") { fake.listing > 0 }
+        let renamed = await m.rename(notes, to: "report.pdf")
+        XCTAssertTrue(renamed, "nothing copies to that name yet")
+        await until("the import ended") { !m.transfers.active }
+        XCTAssertEqual(m.transfers.items.map(\.state), [.done])
+        XCTAssertEqual(fake.pushed.map { GuestPath.name($0) }, ["report (1).pdf"])
+        XCTAssertEqual(fake.data("Download/report.pdf"), Data("my notes".utf8), "the renamed file as it was")
+        XCTAssertEqual(fake.data("Download/report (1).pdf"), Data("imported".utf8))
+        fake.listDelay = 0
+    }
+
+    /// Nothing is made in a folder whose delete is queued (or runs): New
+    /// Folder and Import there are refused, and the delete leaves nothing
+    @MainActor
+    func testNothingIsMadeInAFolderBeingDeleted() async throws {
+        let fake = FakeGuestFiles()
+        fake.folder("Old")
+        fake.file("Old/f.txt", Data("f".utf8))
+        fake.slow = true
+        let m = try model(fake, folder: Self.root)
+        await m.reload()
+        m.importFiles(try hostFiles([("big.bin", Data(repeating: 1, count: 4_000_000))]), scoped: false)
+        await until("the import's copy began") { (m.transfers.running?.progress.done ?? 0) > 0 }
+        let old = try XCTUnwrap(m.entries.first { $0.name == "Old" })
+        await m.delete([old])
+        XCTAssertNil(m.notice)
+        XCTAssertEqual(m.transfers.items.map(\.state), [.running, .queued], "the delete queued")
+        XCTAssertTrue(m.busy(old))
+        m.open(Self.root + "/Old")
+        await until("Old listed") { m.state == .loaded && m.entries.map(\.name) == ["f.txt"] }
+        let made = await m.makeFolder(named: "New")
+        XCTAssertFalse(made)
+        XCTAssertEqual(m.notice, GuestNotice("The folder was not created", GuestFolderModel.folderBusyText))
+        m.notice = nil
+        m.importFiles(try hostFiles([("late.txt", Data("late".utf8))]), scoped: false)
+        XCTAssertEqual(m.notice, GuestNotice("Nothing was imported", GuestFolderModel.folderBusyText))
+        m.notice = nil
+        XCTAssertEqual(m.transfers.items.count, 2, "nothing queued for the refusals")
+        await until("all ended") { !m.transfers.active }
+        XCTAssertEqual(m.transfers.items.map(\.state), [.done, .done])
+        XCTAssertFalse(fake.exists("Old") || fake.exists("Old/New") || fake.exists("Old/late.txt"))
+    }
+
+    /// A queued import whose folder's listing fails when its turn came
+    /// fails (with the notice) instead of guessing a name that its copy
+    /// would replace; the browser showed another folder meanwhile
+    @MainActor
+    func testAnImportWhoseListingFailsFails() async throws {
+        let fake = FakeGuestFiles()
+        fake.folder("Download")
+        fake.folder("DCIM")
+        fake.file("Download/a.txt", Data("OLD USER FILE".utf8))
+        fake.slowFrom = 1
+        let urls = try hostFiles([("big2.bin", Data(repeating: 2, count: 3_000_000)), ("a.txt", Data("new".utf8))])
+        let m = try model(fake, folder: Self.root + "/Download")
+        await m.reload()
+        m.importFiles(urls, scoped: false)
+        await until("the first copy began") { (m.transfers.running?.progress.done ?? 0) > 0 }
+        m.open(Self.root + "/DCIM")
+        await until("DCIM listed") { m.state == .loaded && m.entries.isEmpty }
+        fake.listFailures[Self.root + "/Download"] = "too many file operations of the guest at once"
+        await until("all ended") { !m.transfers.active }
+        XCTAssertEqual(m.transfers.items.map(\.state),
+                       [.done, .failed(GuestFileError(runtime: "too many file operations of the guest at once"))])
+        XCTAssertEqual(m.notice?.title, "“a.txt” was not imported")
+        XCTAssertEqual(fake.data("Download/a.txt"), Data("OLD USER FILE".utf8), "the folder's file as it was")
+        XCTAssertEqual(fake.pushed.map { GuestPath.name($0) }, ["big2.bin"])
+    }
+
     /// Install APK queues behind a running import, with its own wait and
     /// progress; a queued install's cancel
     @MainActor
@@ -1014,6 +1129,9 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
     private var _failing: String?
     private var _slow = false
     private var _slowFrom = 0
+    private var _listFailures: [String: String] = [:]
+    private var _listDelay: UInt64 = 0
+    private var _listing = 0
     private var _pushes = 0
     private var _pushed: [String] = []
     private var _installs: [(guest: String?, verify: Bool)] = []
@@ -1052,6 +1170,18 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
         get { locked { _slowFrom } }
         set { locked { _slowFrom = newValue } }
     }
+    /// Folders whose listing fails, with the runtime's words
+    var listFailures: [String: String] {
+        get { locked { _listFailures } }
+        set { locked { _listFailures = newValue } }
+    }
+    /// A listing answers what it read this many nanoseconds late
+    var listDelay: UInt64 {
+        get { locked { _listDelay } }
+        set { locked { _listDelay = newValue } }
+    }
+    /// The listings under way
+    var listing: Int { locked { _listing } }
     var installs: [(guest: String?, verify: Bool)] { locked { _installs } }
     /// The guest paths pushed whole, in their order
     var pushed: [String] { locked { _pushed } }
@@ -1088,12 +1218,17 @@ final class FakeGuestFiles: GuestFileService, @unchecked Sendable {
 
     func list(_ folder: String) async throws -> [GuestFileEntry] {
         try check()
-        return try locked {
+        let (entries, delay) = try locked { () throws -> ([GuestFileEntry], UInt64) in
+            if let f = _listFailures[folder] { throw GuestFileError(runtime: f) }
             if _denied.contains(folder) { throw GuestFileError(runtime: "no access") }
             guard let node = nodes[folder], node == nil else { throw GuestFileError(runtime: "not a folder") }
-            return nodes.filter { GuestPath.parent($0.key) == folder && $0.key != folder }
-                .map { entry($0.key, $0.value) }
+            _listing += 1
+            return (nodes.filter { GuestPath.parent($0.key) == folder && $0.key != folder }
+                .map { entry($0.key, $0.value) }, _listDelay)
         }
+        if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+        locked { _listing -= 1 }
+        return entries
     }
 
     func stat(_ path: String) async throws -> GuestFileEntry? {

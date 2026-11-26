@@ -9,7 +9,10 @@
 // is cleared. A queued one's cancel takes it out; a running one's cancels
 // its copy (a folder's delete has no cancel once it runs). The paths they
 // work on are busy until they end: the browser refuses a second
-// operation on them, on what is in them and on the folders they are in.
+// operation on them, on what is in them and on the folders they are in,
+// a rename or a new folder that would create one of them, and anything
+// made in a folder a transfer deletes or exports; an import chooses its
+// name as no rename or new folder creates it meanwhile (creating).
 // The settings sheet holds the queue (GuestSheetPresenter): its release
 // cancels every transfer. The browser's listings and its other operations
 // never wait for it. Foundation only, for the model tests and the macOS
@@ -65,6 +68,23 @@ final class GuestTransferContext {
     func installed(_ result: GuestInstallResult) {
         queue?.update(id) { $0.install = result }
     }
+
+    /// The path in `folder` a file named `name` is copied to, shown as the
+    /// file it copies now: a name that neither the folder's listing (`list`,
+    /// whose failure is the transfer's) nor a rename or new folder in it
+    /// meanwhile (GuestTransferQueue.creating) has; from then on the path
+    /// is this transfer's (busy)
+    func choose(_ name: String, in folder: String, index: Int = 1, count: Int = 1,
+                list: () async throws -> [GuestFileEntry]) async throws -> String {
+        let mark = queue?.beginChoice() ?? 0
+        defer { queue?.endChoice(mark) }
+        var taken = Set(try await list().map(\.name))
+        taken.formUnion(queue?.names(in: folder, since: mark) ?? [])
+        let chosen = GuestFileNames.unique(name, taken: taken)
+        let path = GuestPath.join(folder, chosen)
+        show(chosen, index: index, count: count, path: path)
+        return path
+    }
 }
 
 @MainActor
@@ -113,6 +133,15 @@ final class GuestTransferQueue: ObservableObject {
     private var current: (id: UUID, task: Task<Void, Error>)?
     private var pumping = false
     private let bag = GuestTaskBag()
+    /// The guest paths (lowercased) a rename or a new folder creates now:
+    /// how many of them
+    private var making: [String: Int] = [:]
+    /// The ones created while an import chose its name, numbered
+    private var made: [(number: Int, path: String)] = []
+    private var makes = 0
+    /// The choices of a name that run: the number of creations when each
+    /// began
+    private var choices: [Int] = []
 
     deinit {
         bag.cancelAll()
@@ -163,10 +192,73 @@ final class GuestTransferQueue: ObservableObject {
 
     /// Whether an operation on path is refused: a transfer that has not
     /// ended works on it, on something in it, or on a folder it is in
+    /// (without case, as the guest's storage folds it): a rename or a new
+    /// folder that would create it too (the name a running import copies
+    /// to, which its final rename would replace)
     func busy(_ path: String) -> Bool {
-        items.contains { item in
-            !item.ended && item.paths.contains { p in p == path || p.hasPrefix(path + "/") || path.hasPrefix(p + "/") }
+        let path = path.lowercased()
+        return items.contains { item in
+            !item.ended && item.paths.contains { p in
+                let p = p.lowercased()
+                return p == path || p.hasPrefix(path + "/") || path.hasPrefix(p + "/")
+            }
         }
+    }
+
+    /// Whether a transfer that has not ended works on the folder itself or
+    /// on a folder it is in (a folder's delete, its export): nothing is
+    /// made in it
+    func covers(_ folder: String) -> Bool {
+        let folder = folder.lowercased()
+        return items.contains { item in
+            !item.ended && item.paths.contains { p in
+                let p = p.lowercased()
+                return p == folder || folder.hasPrefix(p + "/")
+            }
+        }
+    }
+
+    // ---- the names quick operations create (an import's choice) ----
+
+    /// body, a quick operation that creates path (a rename's new name, a
+    /// new folder): an import that chooses its name while it runs, or
+    /// before the folder's listing showed it, does not choose it
+    func creating(_ path: String, _ body: @MainActor () async throws -> Void) async throws {
+        let key = path.lowercased()
+        making[key, default: 0] += 1
+        defer {
+            making[key, default: 1] -= 1
+            if making[key] == 0 { making[key] = nil }
+            if !choices.isEmpty {
+                makes += 1
+                made.append((makes, key))
+            }
+        }
+        try await body()
+    }
+
+    /// An import's choice of a name begins: its mark for names(in:since:)
+    fileprivate func beginChoice() -> Int {
+        choices.append(makes)
+        return makes
+    }
+
+    fileprivate func endChoice(_ mark: Int) {
+        if let i = choices.firstIndex(of: mark) { choices.remove(at: i) }
+        let oldest = choices.min() ?? makes
+        made.removeAll { $0.number <= oldest }
+    }
+
+    /// The names (lowercased) in folder that a rename or a new folder
+    /// creates now or created since mark
+    fileprivate func names(in folder: String, since mark: Int) -> Set<String> {
+        let prefix = GuestPath.join(folder, "").lowercased()
+        let paths = Array(making.keys) + made.filter { $0.number > mark }.map(\.path)
+        return Set(paths.compactMap { p in
+            guard p.hasPrefix(prefix) else { return nil }
+            let name = p.dropFirst(prefix.count)
+            return name.isEmpty || name.contains("/") ? nil : String(name)
+        })
     }
 
     // ---- running them ----

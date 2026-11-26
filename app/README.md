@@ -1718,7 +1718,11 @@ tabs), as on a phone whose whole screen is Android's:
     being deleted, an installed APK of the storage), what is in it and
     the folders it is in take no second operation until it ended: its
     row's Share, Install, Rename and Delete are off, and a tap on it or a
-    selection's Delete says "A transfer is using this item."
+    selection's Delete says "A transfer is using this item."; so does a
+    rename or a new folder onto the name a running import copies to
+    (compared without case). Nothing is made in a folder whose delete or
+    export is queued or runs (or in a folder in it): its New Folder and
+    Import say "A transfer is deleting or sharing this folder."
   - Apps: Install APK… (`guest.settings.installApk`, an accent tile, "From
     Files", under the title at accessibility sizes; off with a footer
     that says why while Android does not run, and while its install is
@@ -1777,8 +1781,10 @@ tabs), as on a phone whose whole screen is Android's:
     each a transfer at the queue's end (another Import's join behind
     them), copied into this folder and listed once it is in; the
     storage's refused characters in a name become "_", and a name the
-    folder has when its copy begins, compared without case, "name
-    (1).ext", "name (2).ext", ...). The transfers' button lists them
+    folder has when its copy begins (its listing then, whose failure
+    fails the import) or that a rename or a new folder in it creates
+    meanwhile, compared without case, "name (1).ext", "name (2).ext",
+    ...). The transfers' button lists them
     (`guest.transfers.list`, a sheet of its own: In Progress, the
     running one with its progress and the queued ones in their order,
     and Finished, the newest first; `guest.transfers.item.<name>`, a

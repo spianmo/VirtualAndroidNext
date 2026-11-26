@@ -740,6 +740,17 @@
         }
       }
     },
+    "A transfer is deleting or sharing this folder. Try again once it ends." : {
+      "comment" : "File browser: New Folder or Import in a folder whose delete or export is queued or runs",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件夹正在被删除或共享。请在传输结束后再试。"
+          }
+        }
+      }
+    },
     "A transfer is using this item. Try again once it ends." : {
       "comment" : "File browser: an operation on an item a transfer works on",
       "localizations" : {
@@ -3559,6 +3570,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂不支持：%@"
+          }
+        }
+      }
+    },
+    "Nothing was imported" : {
+      "comment" : "File browser: the title of an Import refused in a folder a transfer deletes or shares",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未导入任何文件"
           }
         }
       }
