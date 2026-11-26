@@ -77,14 +77,11 @@
 //              0: none, a cancelled Face ID), and none more for that request
 //              ("fingerprint: answer finger N for authenticate"); an enroll
 //              touched with finger 1 (half a second down, a second up) until
-<<<<<<< HEAD
 //              it ends ("fingerprint: answer enroll"). With
 //              VAN_BRIDGES_TOUCH_FILE set, each new content of that file (a
 //              finger id; looked at 4 times a second) is one touch of half a
 //              second, as the guest screen's fingerprint key gives it
 //              ("fingerprint: the panel's key: finger N down")
-=======
-//              it ends ("fingerprint: answer enroll")
 //   bluetooth  the host's LE central (van_vm_host.bluetooth 1; with
 //              VAN_BRIDGES_BLUETOOTH=off none: the controller without a
 //              radio, as the app's Bluetooth switch off gives it): while the
@@ -106,7 +103,6 @@
 //              measurement notified every second while notifications are on
 //              ("bluetooth: notification <n>"); a connection to the beacon
 //              fails (van_vm_bluetooth_disconnected(..., FAILED))
->>>>>>> br-blue
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
