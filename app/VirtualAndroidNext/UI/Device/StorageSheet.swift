@@ -259,6 +259,7 @@ struct StorageSheet: View {
     }
 
     /// A snapshot of the device is taken or restored (it holds the
-    /// instance's lock, so the library refuses as busy)
-    private var snapshotBusy: Bool { model.snapshots.isBusy(image) }
+    /// instance's lock, so the library refuses as busy; a rename or a
+    /// delete does not)
+    private var snapshotBusy: Bool { model.snapshots.holdsInstanceLock(image) }
 }

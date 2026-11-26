@@ -192,8 +192,8 @@ enum StorageResize {
     /// error by its code (ImagesError), in the app's language; `stuck`: the
     /// last run could not stop and still holds the disk until the app quits;
     /// `snapshotting`: a snapshot of the device was taken or restored
-    /// meanwhile (DeviceSnapshots.isBusy), whose hold on the instance's
-    /// lock makes the library's busy
+    /// meanwhile (DeviceSnapshots.holdsInstanceLock), whose hold on the
+    /// instance's lock makes the library's busy
     static func message(for error: Error, action: Action, stuck: Bool, snapshotting: Bool = false) -> String {
         if let e = error as? ImagesError {
             if e.isBusy {

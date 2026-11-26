@@ -841,13 +841,13 @@
         }
       }
     },
-    "A resize of the device's storage is pending. Start Android to finish it, or cancel the resize (Storage, Resize), then try again." : {
-      "comment" : "Snapshots: refused while the storage's grow waits for the next start",
+    "A resize of the device's storage has not finished yet. Try again once it has applied or has been cancelled (Storage, Resize)." : {
+      "comment" : "Snapshots: refused while a grow of the storage has not applied (pending, tried again or given up)",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "设备存储空间的调整尚未完成。请启动 Android 以完成调整，或取消调整（“存储空间”中的“调整大小”），然后再试。"
+            "value" : "设备存储空间的调整尚未完成。请在调整生效或取消后再试（“存储空间”中的“调整大小”）。"
           }
         }
       }

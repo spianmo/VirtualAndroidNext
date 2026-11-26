@@ -148,7 +148,9 @@ Android still running; a pending storage resize refusing take and restore
 in the app's words before the stop, with Android running and stopped, the
 device, its grow and its snapshots unchanged, both working again once the
 resize is cancelled, and a grow record the library cannot read refusing
-them before the stop too; the listing's free space and the low-space
+them before the stop too; only a take or a restore of the device
+holding the instance's lock (seen while each stops Android), not a
+rename or a delete; the listing's free space and the low-space
 warning), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends;
@@ -1601,9 +1603,10 @@ or is cancelled and takes more space as Android changes its data. Retry
 and cancel are off while Android runs; the library's errors show in the
 sheet in the app's language (`StorageResize.message`): a grow, retry or
 cancel it refuses as busy while a snapshot of the device is taken or
-restored (the instance's lock) says "A snapshot of this device is being
-taken or restored. Try again once it has finished." While a resize is
-pending, snapshots are neither taken nor restored (below).
+restored (the instance's lock; `DeviceSnapshots.holdsInstanceLock`: a
+rename or a delete takes no lock) says "A snapshot of this device is
+being taken or restored. Try again once it has finished." While a resize
+is pending, snapshots are neither taken nor restored (below).
 
 The Snapshots sheet (`SnapshotsSheet`, `Model/DeviceSnapshots.swift`)
 holds cold snapshots of the device's storage (images/README.md,
@@ -1643,11 +1646,12 @@ after a stop):
   Android using the device's storage (the instance's lock: a running or
   preparing guest), a snapshot of another revision of the image, not
   enough free space (the space needed and free), a resize of the storage
-  that waits for the next start ("A resize of the device's storage is
-  pending. Start Android to finish it, or cancel the resize (Storage,
-  Resize), then try again.": a snapshot of the grown disk without its
-  pending grow, or a restore under it, would lose data), a cancel;
-  anything else with the images library's message.
+  that has not applied, whether pending, tried again or given up, with
+  Android running or stopped ("A resize of the device's storage has not
+  finished yet. Try again once it has applied or has been cancelled
+  (Storage, Resize).": a snapshot of the grown disk without its pending
+  grow, or a restore under it, would lose data), a cancel; anything else
+  with the images library's message.
 - The footnotes say what a snapshot holds (the storage at a stop, not
   what was running: open apps and memory), that it shares its space with
   the device (on a volume that clones), what the snapshots hold of their

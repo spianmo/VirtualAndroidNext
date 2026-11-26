@@ -9,8 +9,9 @@
 // launch arguments. With Android running (a stand-in session that holds
 // the instance's lock as the runtime does): take and restore stop it and
 // wait for the stop; their refusals (too little space, another revision, a
-// damaged snapshot, a storage resize pending) come before the stop. The
-// low-space warning.
+// damaged snapshot, a storage resize pending) come before the stop. Which
+// operations hold the instance's lock (the Storage sheet's busy words).
+// The low-space warning.
 import Foundation
 import VanImages
 import XCTest
@@ -26,6 +27,8 @@ private final class StandInGuest: SnapshotGuest {
     private(set) var stops = 0
     var stopsItself = true
     var stopDelay: Duration = .milliseconds(500)
+    /// Called at each stop (while the operation that asked for it runs)
+    var onStop: (() -> Void)?
     private let lockPath: String
     private var lock: Int32 = -1
 
@@ -44,6 +47,7 @@ private final class StandInGuest: SnapshotGuest {
 
     func stop() {
         stops += 1
+        onStop?()
         guard stopsItself else { return }
         let delay = stopDelay
         Task { @MainActor in
@@ -454,9 +458,11 @@ final class DeviceSnapshotsTests: XCTestCase {
         try write("grown device", to: userdata, at: 16 << 20)
         XCTAssertNotNil(try Images.userdataInfo(instance: s.instance).grow)
         let fileBefore = DeviceSnapshots.fileNumber(userdata)
+        // words that fit every state of the grow (pending, tried again,
+        // given up; Android running or stopped): no "start Android"
         let pending = """
-            A resize of the device's storage is pending. Start Android to finish it, or cancel the resize \
-            (Storage, Resize), then try again.
+            A resize of the device's storage has not finished yet. Try again once it has applied or has been \
+            cancelled (Storage, Resize).
             """
         XCTAssertEqual(DeviceSnapshots.problem(.taking, .growPending).message, pending)
 
@@ -550,6 +556,49 @@ final class DeviceSnapshotsTests: XCTestCase {
         guest.end()
         try FileManager.default.removeItem(at: record)
         XCTAssertFalse(DeviceSnapshots.growPending(s.instance))
+    }
+
+    /// The Storage sheet's words for a busy grow, retry or cancel name a
+    /// snapshot operation only while one holds the instance's lock: a take
+    /// or a restore of the device (also while it stops Android), not a
+    /// rename or a delete, not one of another device
+    func testOnlyTakeAndRestoreHoldTheInstanceLock() async throws {
+        for (kind, holds) in [(DeviceSnapshots.Kind.taking, true), (.restoring, true), (.renaming, false),
+                              (.deleting, false)] {
+            XCTAssertEqual(DeviceSnapshots.holdsInstanceLock(.init(instance: "a", kind: kind), device: "a"), holds,
+                           "\(kind)")
+            XCTAssertFalse(DeviceSnapshots.holdsInstanceLock(.init(instance: "b", kind: kind), device: "a"),
+                           "\(kind) of another device")
+        }
+        XCTAssertFalse(DeviceSnapshots.holdsInstanceLock(nil, device: "a"))
+
+        let s = try await prepared()
+        let snapshots = s.model.snapshots
+        XCTAssertFalse(snapshots.holdsInstanceLock(s.image))
+        let guest = StandInGuest(device: s.image.dir.lastPathComponent, instance: s.instance)
+        guest.stopDelay = .milliseconds(50)
+        var seen: [Bool] = []
+        guest.onStop = { seen.append(snapshots.holdsInstanceLock(s.image)) }
+        XCTAssertTrue(guest.start())
+        do {
+            let done = await snapshots.take(s.image, name: "Held", session: guest)
+            XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
+        }
+        let taken = try XCTUnwrap(snapshots.listing(for: s.image)?.latest)
+        XCTAssertTrue(guest.start())
+        do {
+            let done = await snapshots.restore(s.image, id: taken.id, session: guest)
+            XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
+        }
+        XCTAssertEqual(seen, [true, true], "a take and a restore hold it while they stop Android")
+        XCTAssertFalse(snapshots.holdsInstanceLock(s.image))
+        XCTAssertTrue(guest.start())
+        do {
+            let done = await snapshots.rename(s.image, id: taken.id, to: "Renamed while Android runs")
+            XCTAssertTrue(done)
+        }
+        XCTAssertTrue(guest.isActive, "a rename takes no lock")
+        guest.end()
     }
 
     /// The listing's free space, and the warning when little is left while

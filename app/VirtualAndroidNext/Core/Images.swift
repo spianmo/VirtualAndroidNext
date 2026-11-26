@@ -753,9 +753,8 @@ enum SnapshotFailure: Equatable, Sendable {
     /// The volume is full
     case diskFull
     case cancelled
-    /// A grow of the device's storage waits for the next start (the
-    /// library's refusal: VAN_IMG_ERR_ARGUMENT, "a storage resize is
-    /// pending")
+    /// A grow of the device's storage has not applied (the library's
+    /// refusal: VAN_IMG_ERR_ARGUMENT, "a storage resize is pending")
     case growPending
     /// Anything else: the library's message
     case other(String)

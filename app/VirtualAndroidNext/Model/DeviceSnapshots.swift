@@ -106,6 +106,22 @@ final class DeviceSnapshots: ObservableObject {
         running?.instance == image.dir.lastPathComponent
     }
 
+    /// Whether a take or a restore runs on the image's device: the
+    /// operations that hold the instance's lock, so the library refuses a
+    /// storage grow, retry or cancel as busy meanwhile (the Storage sheet's
+    /// words); a rename or a delete takes no lock
+    func holdsInstanceLock(_ image: InstalledImage) -> Bool {
+        Self.holdsInstanceLock(running, device: image.dir.lastPathComponent)
+    }
+
+    nonisolated static func holdsInstanceLock(_ running: Running?, device: String) -> Bool {
+        guard let running, running.instance == device else { return false }
+        switch running.kind {
+        case .taking, .restoring: return true
+        case .renaming, .deleting: return false
+        }
+    }
+
     /// Lists the image's device's snapshots in the background; only the
     /// newest listing of a device is kept
     func refresh(_ image: InstalledImage) {
@@ -227,8 +243,8 @@ final class DeviceSnapshots: ObservableObject {
         case .cancelled:
             message = String(localized: "It was cancelled. The device's storage is unchanged.")
         case .growPending:
-            message = String(localized: "A resize of the device's storage is pending. Start Android to finish it, or cancel the resize (Storage, Resize), then try again.",
-                             comment: "Snapshots: refused while the storage's grow waits for the next start")
+            message = String(localized: "A resize of the device's storage has not finished yet. Try again once it has applied or has been cancelled (Storage, Resize).",
+                             comment: "Snapshots: refused while a grow of the storage has not applied (pending, tried again or given up)")
         case .other(let reason):
             message = reason
         }
@@ -483,10 +499,11 @@ final class DeviceSnapshots: ObservableObject {
         var deviceAllocated: UInt64
     }
 
-    /// A grow of the device's storage waits for the next start (its record
-    /// exists; images/README.md, Snapshots): the library refuses a take and
-    /// a restore until a start finishes it or the Storage sheet cancels it.
-    /// A record the library cannot read counts too.
+    /// A grow of the device's storage has not applied (its record exists:
+    /// pending, tried again or given up; images/README.md, Snapshots): the
+    /// library refuses a take and a restore until a start applies it (after
+    /// the Storage sheet's Try again where the runtime gave up) or the sheet
+    /// cancels it. A record the library cannot read counts too.
     nonisolated static func growPending(_ instance: URL) -> Bool {
         do {
             return try Images.userdataInfo(instance: instance).grow != nil
