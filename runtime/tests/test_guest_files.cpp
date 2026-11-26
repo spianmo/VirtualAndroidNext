@@ -23,13 +23,23 @@
 // /data/local/tmp removed by the command's own rm, the package found by its
 // new path, its version), a refused one with pm's code;
 // a cancel from the progress, a stop of the run and a silent guest each
-// ending an operation within its bound; no run: refused at once.
+// ending an operation within its bound; no run: refused at once. The
+// lanes, with the fake serving each connection on its own: listings, a
+// stat, the free space, mkdir, rename and a file's removal while a 200 MiB
+// push runs, each within a second and before the push's end; the
+// transfers one at a time in the order of their calls, each queued one
+// told its place (Queued: the transfers ahead), a queued one's cancel
+// before it reaches the guest, a folder's removal in its turn, a running
+// one's cancel starting the next, the run's stop ending the running and
+// the queued ones; at most kQuickMax quick operations at once (adbd sees
+// no more connections), one that waited past the bound for a slot refused.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <fcntl.h>
 #include <functional>
 #include <map>
 #include <random>
@@ -170,6 +180,10 @@ public:
     std::string package_after;          // the package pm install adds
     unsigned double_wrtes = 0;          // host WRTEs before the last one's OKAY
     unsigned connections = 0;
+    unsigned max_open = 0;              // the most connections open at once
+    std::vector<std::string> sends;     // the SENDs' paths, in the order they began
+    std::chrono::milliseconds df_delay{0};  // df's answer after it
+    bool store_sends = true;            // false: a pushed file's bytes counted, its size a stand-in
 
     FakeAdbd()
     {
@@ -184,134 +198,157 @@ public:
         files[p] = Node{S_IFREG | 0660, data, mtime, {}, 0, true};
     }
 
-    // One pass: what the host sent; the answers
+    // One pass: what the host sent on each connection; the answers
     void step(GuestVsock& g)
     {
         VsockPacket p;
         while (g.take(vs::kOpRequest, p)) {
             if (p.h.dst_port != vs::kAdbGuestPort) continue;
-            reset_connection();
-            host_port_ = p.h.src_port;
+            Conn& c = conns_[p.h.src_port];
+            c = Conn{};
+            c.host_port = p.h.src_port;
             connections++;
             // a new connection: its credit counts from 0
             g.fwd_cnt = 0;
-            consumed_ = 0;
-            g.send(g.to_host(vs::kAdbGuestPort, host_port_, vs::kOpResponse));
+            g.send(g.to_host(vs::kAdbGuestPort, c.host_port, vs::kOpResponse));
         }
-        if (!host_port_) return;
         while (g.take(vs::kOpShutdown, p) || g.take(vs::kOpRst, p)) {
-            if (p.h.src_port == host_port_) closed_ = true;
+            const auto it = conns_.find(p.h.src_port);
+            if (it != conns_.end()) it->second.closed = true;
         }
-        const std::string bytes = g.take_data(host_port_, vs::kAdbGuestPort);
-        if (!bytes.empty()) {
-            consumed_ += bytes.size();
-            g.fwd_cnt += static_cast<uint32_t>(bytes.size());
-            if (consumed_ >= 32 * 1024) {
-                consumed_ = 0;
-                g.send(g.to_host(vs::kAdbGuestPort, host_port_, vs::kOpCreditUpdate));
+        const auto open_now = std::count_if(conns_.begin(), conns_.end(), [](const auto& c) { return !c.second.closed; });
+        max_open = std::max(max_open, static_cast<unsigned>(open_now));
+        for (auto& [port, c] : conns_) serve(g, c);
+        // the closed ones go (their last bytes served)
+        for (auto it = conns_.begin(); it != conns_.end();) {
+            if (it->second.closed) {
+                g.take_data(it->first, vs::kAdbGuestPort);
+                it = conns_.erase(it);
+            } else {
+                ++it;
             }
         }
-        reader_.feed(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
-        adb::Message m;
-        unsigned wrtes = 0;
-        while (reader_.next(m)) {
-            if (m.command == adb::kWrte && m.arg1 == kId) wrtes++;
-            handle(g, m);
-        }
-        if (wrtes > 1 || (wrtes && pending_acks_)) double_wrtes++;
-        // the OKAYs of the host's WRTEs after the batch (two in it are two
-        // in flight), ack_delay later
-        if (wrtes && !pending_acks_) ack_at_ = Clock::now() + ack_delay;
-        pending_acks_ += wrtes;
-        if (pending_acks_ && Clock::now() >= ack_at_) {
-            for (; pending_acks_; pending_acks_--) send(g, {adb::kOkay, kId, host_id_, {}});
-        }
-        flush(g);
     }
 
 private:
     static constexpr uint32_t kId = 7;
 
-    void reset_connection()
+    // One host connection's state
+    struct Conn {
+        uint32_t host_port = 0;
+        uint32_t host_id = 0;
+        uint32_t fwd_cnt = 0;  // its credit: what this guest consumed of it
+        size_t consumed = 0;   // since its last credit update
+        adb::Reader reader;
+        bool closed = false;
+        bool open = false;
+        bool awaiting = false;
+        bool close_after = false;
+        bool sending = false;
+        unsigned pending_acks = 0;
+        Clock::time_point ack_at;
+        std::string service, sin, send_arg, send_data;
+        uint64_t send_size = 0;
+        std::deque<std::pair<Clock::time_point, std::string>> out;
+        std::vector<std::pair<std::chrono::milliseconds, std::string>> timed;  // a slow command's output
+    };
+
+    void serve(GuestVsock& g, Conn& c)
     {
-        reader_ = adb::Reader();
-        host_port_ = 0;
-        closed_ = false;
-        open_ = false;
-        service_.clear();
-        sin_.clear();
-        out_.clear();
-        awaiting_ = false;
-        close_after_ = false;
-        sending_ = false;
-        pending_acks_ = 0;
+        const std::string bytes = g.take_data(c.host_port, vs::kAdbGuestPort);
+        if (!bytes.empty()) {
+            c.consumed += bytes.size();
+            c.fwd_cnt += static_cast<uint32_t>(bytes.size());
+            if (c.consumed >= 32 * 1024) {
+                c.consumed = 0;
+                g.fwd_cnt = c.fwd_cnt;
+                g.send(g.to_host(vs::kAdbGuestPort, c.host_port, vs::kOpCreditUpdate));
+            }
+        }
+        c.reader.feed(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+        adb::Message m;
+        unsigned wrtes = 0;
+        while (c.reader.next(m)) {
+            if (m.command == adb::kWrte && m.arg1 == kId) wrtes++;
+            handle(g, c, m);
+        }
+        if (wrtes > 1 || (wrtes && c.pending_acks)) double_wrtes++;
+        // the OKAYs of the host's WRTEs after the batch (two in it are two
+        // in flight), ack_delay later
+        if (wrtes && !c.pending_acks) c.ack_at = Clock::now() + ack_delay;
+        c.pending_acks += wrtes;
+        if (c.pending_acks && Clock::now() >= c.ack_at) {
+            for (; c.pending_acks; c.pending_acks--) send(g, c, {adb::kOkay, kId, c.host_id, {}});
+        }
+        flush(g, c);
     }
 
-    void send(GuestVsock& g, const adb::Message& m)
+    void send(GuestVsock& g, Conn& c, const adb::Message& m)
     {
         const std::string raw = adb::encode(m);
+        g.fwd_cnt = c.fwd_cnt;
         for (size_t at = 0; at < raw.size(); at += vs::kMaxPacketPayload) {
-            g.send_rw(vs::kAdbGuestPort, host_port_, raw.substr(at, vs::kMaxPacketPayload));
+            g.send_rw(vs::kAdbGuestPort, c.host_port, raw.substr(at, vs::kMaxPacketPayload));
         }
     }
 
     // the stream's bytes to the host, one WRTE at a time, not before `at`
-    void queue(const std::string& bytes, Clock::time_point at = {})
+    void queue(Conn& c, const std::string& bytes, Clock::time_point at = {})
     {
-        for (size_t i = 0; i < bytes.size(); i += wrte_max) out_.emplace_back(at, bytes.substr(i, wrte_max));
+        for (size_t i = 0; i < bytes.size(); i += wrte_max) c.out.emplace_back(at, bytes.substr(i, wrte_max));
     }
-    void flush(GuestVsock& g)
+    void flush(GuestVsock& g, Conn& c)
     {
-        if (!open_ || awaiting_) return;
-        if (!out_.empty()) {
-            if (Clock::now() < out_.front().first) return;
-            send(g, {adb::kWrte, kId, host_id_, out_.front().second});
-            out_.pop_front();
-            awaiting_ = true;
-        } else if (close_after_) {
-            close_after_ = false;
-            send(g, {adb::kClse, kId, host_id_, {}});
-            open_ = false;
+        if (!c.open || c.awaiting) return;
+        if (!c.out.empty()) {
+            if (Clock::now() < c.out.front().first) return;
+            send(g, c, {adb::kWrte, kId, c.host_id, c.out.front().second});
+            c.out.pop_front();
+            c.awaiting = true;
+        } else if (c.close_after) {
+            c.close_after = false;
+            send(g, c, {adb::kClse, kId, c.host_id, {}});
+            c.open = false;
         }
     }
 
-    void handle(GuestVsock& g, const adb::Message& m)
+    void handle(GuestVsock& g, Conn& c, const adb::Message& m)
     {
         if (silent) return;
         switch (m.command) {
         case adb::kCnxn: {
             std::string banner = "device::ro.product.name=sdk;";
             banner += v2 ? "features=shell_v2,cmd,stat_v2,ls_v2,fixed_push_mkdir" : "features=shell_v2,cmd";
-            send(g, {adb::kCnxn, adb::kVersion, 1024 * 1024, banner});
+            send(g, c, {adb::kCnxn, adb::kVersion, 1024 * 1024, banner});
             break;
         }
         case adb::kOpen:
-            host_id_ = m.arg0;
-            service_.assign(m.data.c_str());
-            open_ = true;
-            send(g, {adb::kOkay, kId, host_id_, {}});
-            if (service_.rfind("shell:", 0) == 0) {
-                timed_.clear();
-                const std::string out = shell(service_.substr(6));
+            c.host_id = m.arg0;
+            c.service.assign(m.data.c_str());
+            c.open = true;
+            send(g, c, {adb::kOkay, kId, c.host_id, {}});
+            if (c.service.rfind("shell:", 0) == 0) {
+                c.timed.clear();
+                const std::string out = shell(c, c.service.substr(6));
                 const auto now = Clock::now();
-                for (const auto& [after, bytes] : timed_) queue(bytes, now + after);
-                queue(out, timed_.empty() ? now : now + timed_.back().first);
-                close_after_ = true;
+                for (const auto& [after, bytes] : c.timed) queue(c, bytes, now + after);
+                queue(c, out, c.timed.empty() ? now : now + c.timed.back().first);
+                c.close_after = true;
             }
             break;
         case adb::kOkay:
-            if (m.arg1 == kId) awaiting_ = false;
+            if (m.arg1 == kId) c.awaiting = false;
             break;
         case adb::kWrte:
-            if (m.arg1 == kId && service_ == "sync:") {
-                sin_ += m.data;
-                serve_sync();
+            if (m.arg1 == kId && c.service == "sync:") {
+                c.sin += m.data;
+                serve_sync(c);
             }
             break;
         case adb::kClse:
-            if (m.arg1 == kId && open_) {
-                send(g, {adb::kClse, kId, host_id_, {}});
-                open_ = false;
+            if (m.arg1 == kId && c.open) {
+                send(g, c, {adb::kClse, kId, c.host_id, {}});
+                c.open = false;
             }
             break;
         default:
@@ -345,48 +382,52 @@ private:
 
     // ---- sync: ----
 
-    void serve_sync()
+    void serve_sync(Conn& c)
     {
         for (;;) {
-            if (sending_) {
-                if (sin_.size() < 8) return;
-                const uint32_t id = rd32(sin_, 0), len = rd32(sin_, 4);
+            if (c.sending) {
+                if (c.sin.size() < 8) return;
+                const uint32_t id = rd32(c.sin, 0), len = rd32(c.sin, 4);
                 if (id == fs::sync::kData) {
-                    if (sin_.size() < 8 + len) return;
-                    send_data_ += sin_.substr(8, len);
-                    sin_.erase(0, 8 + len);
+                    if (c.sin.size() < 8 + len) return;
+                    if (store_sends) {
+                        c.send_data += c.sin.substr(8, len);
+                    }
+                    c.send_size += len;
+                    c.sin.erase(0, 8 + len);
                     continue;
                 }
-                sending_ = false;
-                sin_.erase(0, 8);
+                c.sending = false;
+                c.sin.erase(0, 8);
                 if (id != fs::sync::kDone) {
-                    queue(tag("FAIL") + le32(9) + "bad chunk");
+                    queue(c, tag("FAIL") + le32(9) + "bad chunk");
                     continue;
                 }
-                const size_t comma = send_arg_.rfind(',');
-                const std::string path = send_arg_.substr(0, comma);
-                send_mode_ = static_cast<uint32_t>(std::stoul(send_arg_.substr(comma + 1)));
-                add_file(path, send_data_, len);
-                queue(tag("OKAY") + le32(0));
+                const size_t comma = c.send_arg.rfind(',');
+                const std::string path = c.send_arg.substr(0, comma);
+                send_mode_ = static_cast<uint32_t>(std::stoul(c.send_arg.substr(comma + 1)));
+                add_file(path, c.send_data, len);
+                if (!store_sends) files[path].size = c.send_size;
+                queue(c, tag("OKAY") + le32(0));
                 continue;
             }
-            if (sin_.size() < 8) return;
-            const uint32_t id = rd32(sin_, 0), len = rd32(sin_, 4);
-            if (sin_.size() < 8 + len) return;
-            const std::string arg = sin_.substr(8, len);
-            sin_.erase(0, 8 + len);
+            if (c.sin.size() < 8) return;
+            const uint32_t id = rd32(c.sin, 0), len = rd32(c.sin, 4);
+            if (c.sin.size() < 8 + len) return;
+            const std::string arg = c.sin.substr(8, len);
+            c.sin.erase(0, 8 + len);
             if (id == fs::sync::kQuit) {
-                close_after_ = true;
+                c.close_after = true;
                 return;
             }
             if (id == fs::sync::kStat || id == fs::sync::kSta2 || id == fs::sync::kLst2) {
                 const Node* n = find(arg, id == fs::sync::kSta2);
                 if (id == fs::sync::kStat) {
-                    queue(n ? stat_v1(n->mode, static_cast<uint32_t>(size_of(*n)), static_cast<uint32_t>(n->mtime))
+                    queue(c, n ? stat_v1(n->mode, static_cast<uint32_t>(size_of(*n)), static_cast<uint32_t>(n->mtime))
                             : stat_v1(0, 0, 0));
                 } else {
                     const char* name = id == fs::sync::kSta2 ? "STA2" : "LST2";
-                    queue(n ? stat_v2(name, 0, n->mode, size_of(*n), n->mtime) : stat_v2(name, 2, 0, 0, 0));
+                    queue(c, n ? stat_v2(name, 0, n->mode, size_of(*n), n->mtime) : stat_v2(name, 2, 0, 0, 0));
                 }
             } else if (id == fs::sync::kList || id == fs::sync::kLis2) {
                 const bool v2rec = id == fs::sync::kLis2;
@@ -403,27 +444,29 @@ private:
                     }
                 }
                 out += v2rec ? done_v2() : done_v1();
-                queue(out);
+                queue(c, out);
             } else if (id == fs::sync::kSend) {
-                send_arg_ = arg;
+                c.send_arg = arg;
                 const std::string path = arg.substr(0, arg.rfind(','));
                 if (path.rfind("/storage/emulated/0/ReadOnly/", 0) == 0) {
                     // refused at once, as adbd refuses a file it cannot create
                     const std::string msg = "Permission denied";
-                    queue(tag("FAIL") + le32(static_cast<uint32_t>(msg.size())) + msg);
-                    close_after_ = true;
+                    queue(c, tag("FAIL") + le32(static_cast<uint32_t>(msg.size())) + msg);
+                    c.close_after = true;
                     return;
                 }
-                send_data_.clear();
-                sending_ = true;
+                c.send_data.clear();
+                c.send_size = 0;
+                c.sending = true;
+                sends.push_back(path);
             } else if (id == fs::sync::kRecv) {
                 if (stall_recv) return;
                 const Node* n = find(arg, true);
                 if (!n || (n->mode & S_IFMT) != S_IFREG) {
                     const std::string msg = "No such file or directory";
-                    queue(tag("FAIL") + le32(static_cast<uint32_t>(msg.size())) + msg);
+                    queue(c, tag("FAIL") + le32(static_cast<uint32_t>(msg.size())) + msg);
                 } else {
-                    queue(fs::sync::data(n->data) + tag("DONE") + le32(0));
+                    queue(c, fs::sync::data(n->data) + tag("DONE") + le32(0));
                 }
             }
         }
@@ -431,7 +474,7 @@ private:
 
     // ---- shell: "{ <command>; } 2>&1; echo @rc=$?" ----
 
-    std::string shell(const std::string& line)
+    std::string shell(Conn& c, const std::string& line)
     {
         const std::string prefix = "{ ", suffix = "; } 2>&1; echo @rc=$?";
         if (line.rfind(prefix, 0) != 0 || line.size() < prefix.size() + suffix.size() ||
@@ -451,6 +494,7 @@ private:
             return rc(0);
         }
         if (w.size() >= 3 && w[0] == "df") {
+            if (df_delay.count()) c.timed.emplace_back(df_delay, std::string());
             return rc(0, "Filesystem     1K-blocks    Used Available Use% Mounted on\n"
                          "/dev/fuse        6082144 2097152   3985000  35% /storage/emulated\n");
         }
@@ -493,9 +537,9 @@ private:
                 }
                 files.erase(path);
                 removed++;
-                if (verbose && removed % 64 == 0) timed_.emplace_back(rm_entry_time * removed, ".\n");
+                if (verbose && removed % 64 == 0) c.timed.emplace_back(rm_entry_time * removed, ".\n");
             }
-            timed_.emplace_back(rm_entry_time * removed, verbose ? errors : std::string());
+            c.timed.emplace_back(rm_entry_time * removed, verbose ? errors : std::string());
             const bool left = files.count(p) != 0;
             const bool told = std::find(w.begin(), w.end(), "some of it could not be removed") != w.end();
             if (!left) return rc(0);
@@ -676,20 +720,7 @@ public:
 private:
     std::map<std::string, std::string> packages_;
     unsigned installs_ = 0;
-    unsigned pending_acks_ = 0;
-    Clock::time_point ack_at_;
-    adb::Reader reader_;
-    uint32_t host_port_ = 0;
-    uint32_t host_id_ = 0;
-    bool closed_ = false;
-    bool open_ = false;
-    bool awaiting_ = false;
-    bool close_after_ = false;
-    bool sending_ = false;
-    std::string service_, sin_, send_arg_, send_data_;
-    std::deque<std::pair<Clock::time_point, std::string>> out_;
-    std::vector<std::pair<std::chrono::milliseconds, std::string>> timed_;  // a slow command's output
-    size_t consumed_ = 0;
+    std::map<uint32_t, Conn> conns_;  // by host port
 };
 
 // fn on a thread while the test plays the guest, until it returns (or limit)
@@ -715,6 +746,41 @@ double play(Rig& rig, FakeAdbd& adbd, const std::function<void()>& fn,
     return seconds;
 }
 
+// fns, each on a thread of its own, while the test plays the guest, until
+// every one returned (or limit); meanwhile on the guest's thread
+void play_all(Rig& rig, FakeAdbd& adbd, const std::vector<std::function<void()>>& fns,
+              std::chrono::milliseconds limit = std::chrono::milliseconds(60000),
+              const std::function<void(double)>& meanwhile = {})
+{
+    std::atomic<unsigned> left{static_cast<unsigned>(fns.size())};
+    std::vector<std::thread> threads;
+    for (const auto& fn : fns) threads.emplace_back([&left, fn] {
+        fn();
+        left.fetch_sub(1);
+    });
+    const auto t0 = Clock::now();
+    while (left.load() && Clock::now() - t0 < limit) {
+        adbd.step(rig.g);
+        if (meanwhile) meanwhile(std::chrono::duration<double>(Clock::now() - t0).count());
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    for (auto& t : threads) t.join();
+    adbd.step(rig.g);
+}
+
+// Until pred holds (true) or limit passes (false), on a worker's thread
+bool wait_until(const std::function<bool()>& pred, std::chrono::milliseconds limit = std::chrono::milliseconds(20000))
+{
+    const auto end = Clock::now() + limit;
+    while (!pred()) {
+        if (Clock::now() >= end) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+double since(Clock::time_point t0) { return std::chrono::duration<double>(Clock::now() - t0).count(); }
+
 std::string random_bytes(size_t n, unsigned seed)
 {
     std::mt19937 gen(seed);
@@ -729,6 +795,15 @@ std::string temp_path(const char* name)
     std::string base = dir && *dir ? dir : "/tmp";
     if (base.back() != '/') base += '/';
     return base + "van-guest-files-" + std::to_string(::getpid()) + "-" + name;
+}
+
+// A host file of `size` zero bytes that takes no room (a hole)
+bool sparse_file(const std::string& path, uint64_t size)
+{
+    const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    const bool ok = ::ftruncate(fd, static_cast<off_t>(size)) == 0;
+    return ::close(fd) == 0 && ok;
 }
 
 bool write_file(const std::string& path, const std::string& data)
@@ -1156,4 +1231,344 @@ TEST(operations_over_the_guest_vsock)
     fs::run_stopping();
     ::unlink(host.c_str());
     ::unlink(back.c_str());
+}
+
+// The quick lane beside a transfer: listings (and a stat, the free space,
+// a folder made and renamed, a file removed) while a 200 MiB push runs,
+// each within its time alone, the push still running at its end
+TEST(lanes_quick_operations_beside_a_200_mib_push)
+{
+    fs::Bounds bounds;
+    bounds.idle = std::chrono::milliseconds(3000);
+    bounds.install = std::chrono::milliseconds(5000);
+    fs::set_bounds(bounds);
+    Rig rig;
+    FakeAdbd adbd;
+    REQUIRE(rig.g.probe());
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+    adbd.add_dir(kRoot + "/Download");
+    for (int i = 0; i < 40; i++) adbd.add_file(kRoot + "/Download/f" + std::to_string(i), "x");
+    adbd.add_file(kRoot + "/Download/gone.txt", "x");
+    adbd.store_sends = false;
+
+    std::vector<fs::Entry> v;
+    std::string why;
+    bool ok = false;
+    double alone = 1e9;
+    for (int i = 0; i < 3; i++) {
+        const double t = play(rig, adbd, [&] { ok = fs::list(kRoot + "/Download", &v, &why); });
+        REQUIRE(ok && v.size() == 41u);
+        alone = std::min(alone, t);
+    }
+
+    const std::string big = temp_path("big.bin");
+    constexpr uint64_t kBig = 200ull << 20;
+    REQUIRE(sparse_file(big, kBig));
+    std::atomic<uint64_t> pushed{0};
+    std::atomic<bool> push_ended{false};
+    bool push_ok = false;
+    std::string push_why;
+    double push_secs = 0;
+    struct Quick {
+        std::string what;
+        bool ok = false;
+        double seconds = 0;
+        bool beside = false;  // the push still ran at its end
+        std::string why;
+    };
+    std::vector<Quick> quick;
+    play_all(rig, adbd,
+             {[&] {
+                  const auto t0 = Clock::now();
+                  push_ok = fs::push(big, kRoot + "/big.bin",
+                                     [&](fs::Phase, uint64_t done, uint64_t) {
+                                         pushed.store(done);
+                                         return true;
+                                     },
+                                     &push_why);
+                  push_secs = since(t0);
+                  push_ended.store(true);
+              },
+              [&] {
+                  wait_until([&] { return pushed.load() >= (8u << 20) || push_ended.load(); });
+                  auto timed = [&](const std::string& what, const std::function<bool(std::string*)>& op) {
+                      Quick q;
+                      q.what = what;
+                      const auto t0 = Clock::now();
+                      q.ok = op(&q.why);
+                      q.seconds = since(t0);
+                      q.beside = !push_ended.load();
+                      quick.push_back(q);
+                  };
+                  for (int i = 0; i < 5; i++) {
+                      timed("list", [&](std::string* w) {
+                          std::vector<fs::Entry> listed;
+                          return fs::list(kRoot + "/Download", &listed, w) && listed.size() == 41u;
+                      });
+                  }
+                  timed("stat", [&](std::string* w) {
+                      fs::Entry e;
+                      return fs::stat(kRoot + "/Download/f3", &e, w) == 1;
+                  });
+                  timed("space", [&](std::string* w) {
+                      uint64_t a = 0, t = 0;
+                      return fs::space(kRoot, &a, &t, w);
+                  });
+                  timed("mkdir", [&](std::string* w) { return fs::make_dir(kRoot + "/Made", w); });
+                  timed("rename", [&](std::string* w) { return fs::rename(kRoot + "/Made", kRoot + "/Renamed", w); });
+                  timed("remove a file", [&](std::string* w) { return fs::remove(kRoot + "/Download/gone.txt", w); });
+              }});
+    if (!push_ok) std::fprintf(stderr, "push: %s\n", push_why.c_str());
+    CHECK(push_ok);
+    CHECK(adbd.files.count(kRoot + "/big.bin") && adbd.files[kRoot + "/big.bin"].size == kBig);
+    REQUIRE(quick.size() == 10u);
+    double most = 0;
+    for (const Quick& q : quick) {
+        if (!q.ok || !q.beside || q.seconds >= 1.0)
+            std::fprintf(stderr, "%s: %s in %.3f s, %s the push\n", q.what.c_str(), q.ok ? "ok" : q.why.c_str(),
+                         q.seconds, q.beside ? "beside" : "after");
+        CHECK(q.ok);
+        CHECK(q.beside);
+        CHECK(q.seconds < 1.0);
+        if (q.what == "list") most = std::max(most, q.seconds);
+    }
+    CHECK(adbd.files.count(kRoot + "/Renamed") && !adbd.files.count(kRoot + "/Download/gone.txt"));
+    std::fprintf(stderr, "a listing alone %.3f s, beside the 200 MiB push at most %.3f s; the push %.1f s\n", alone,
+                 most, push_secs);
+    fs::run_stopping();
+    ::unlink(big.c_str());
+}
+
+// The transfers' queue: one at a time in the order of their calls, the
+// queued ones told their place (Queued, the transfers ahead), a queued
+// one's cancel before it reaches the guest, a running one's cancel
+// letting the next one start, a folder's removal in its turn, the run's
+// stop ending the running and the queued ones
+TEST(lanes_transfers_queue_in_order_and_cancel)
+{
+    fs::Bounds bounds;
+    bounds.idle = std::chrono::milliseconds(3000);
+    bounds.install = std::chrono::milliseconds(5000);
+    fs::set_bounds(bounds);
+    Rig rig;
+    FakeAdbd adbd;
+    REQUIRE(rig.g.probe());
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+    adbd.store_sends = false;
+    adbd.ack_delay = std::chrono::milliseconds(2);
+    const std::string big = temp_path("queue-big.bin"), small = temp_path("queue-small.bin");
+    REQUIRE(sparse_file(big, 24ull << 20));
+    REQUIRE(write_file(small, random_bytes(100000, 3)));
+
+    // what each transfer's progress saw, in order
+    struct Seen {
+        std::mutex mu;
+        std::vector<std::pair<fs::Phase, uint64_t>> reports;
+        std::atomic<bool> copying{false};
+        std::atomic<bool> queued{false};
+        int cancel_after_queued = -1;  // its progress cancels at this Queued report (from 1)
+        uint64_t cancel_after_bytes = 0;
+        fs::Progress progress()
+        {
+            return [this](fs::Phase phase, uint64_t done, uint64_t) {
+                std::lock_guard lock(mu);
+                reports.emplace_back(phase, done);
+                if (phase == fs::Phase::Queued) queued.store(true);
+                if (phase == fs::Phase::Copy) copying.store(true);
+                const auto n = std::count_if(reports.begin(), reports.end(),
+                                             [](const auto& r) { return r.first == fs::Phase::Queued; });
+                if (phase == fs::Phase::Queued && cancel_after_queued > 0 && n >= cancel_after_queued) return false;
+                if (phase == fs::Phase::Copy && cancel_after_bytes && done >= cancel_after_bytes) return false;
+                return true;
+            };
+        }
+        std::vector<std::pair<fs::Phase, uint64_t>> got()
+        {
+            std::lock_guard lock(mu);
+            return reports;
+        }
+    };
+
+    // A running; B, C, D queued in that order (each once the one before
+    // is in); D cancelled at its second report; a folder's removal after
+    // them; E queued behind it
+    Seen a, b, c, d, e;
+    d.cancel_after_queued = 2;
+    adbd.add_dir(kRoot + "/Old");
+    for (int i = 0; i < 10; i++) adbd.add_file(kRoot + "/Old/f" + std::to_string(i), "x");
+    bool ok_a = false, ok_b = false, ok_c = false, ok_d = true, ok_e = false, ok_rm = false;
+    std::string why_a, why_b, why_c, why_d, why_e, why_rm;
+    std::atomic<bool> rm_started{false};
+    play_all(rig, adbd,
+             {[&] { ok_a = fs::push(big, kRoot + "/A.bin", a.progress(), &why_a); },
+              [&] {
+                  wait_until([&] { return a.copying.load(); });
+                  ok_b = fs::push(small, kRoot + "/B.bin", b.progress(), &why_b);
+              },
+              [&] {
+                  wait_until([&] { return b.queued.load(); });
+                  ok_c = fs::push(small, kRoot + "/C.bin", c.progress(), &why_c);
+              },
+              [&] {
+                  wait_until([&] { return c.queued.load(); });
+                  ok_d = fs::push(small, kRoot + "/D.bin", d.progress(), &why_d);
+              },
+              [&] {
+                  wait_until([&] { return d.queued.load(); });
+                  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                  rm_started.store(true);
+                  ok_rm = fs::remove(kRoot + "/Old", &why_rm);
+              },
+              [&] {
+                  wait_until([&] { return rm_started.load(); });
+                  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                  ok_e = fs::push(small, kRoot + "/E.bin", e.progress(), &why_e);
+              }});
+    CHECK(ok_a && ok_b && ok_c && ok_e && ok_rm);
+    CHECK(!ok_d && why_d == "cancelled");
+    // the guest saw them one after the other, in order, D never
+    const std::vector<std::string> order = {"A.bin", "B.bin", "C.bin", "E.bin"};
+    std::vector<std::string> sent;
+    for (const std::string& path : adbd.sends) sent.push_back(path.substr(path.rfind('/') + 1));
+    REQUIRE(sent.size() == 4u);
+    for (size_t i = 0; i < 4; i++) CHECK(sent[i].find(".van-partial-") == 0);
+    CHECK(adbd.files.count(kRoot + "/A.bin") && adbd.files.count(kRoot + "/B.bin") &&
+          adbd.files.count(kRoot + "/C.bin") && adbd.files.count(kRoot + "/E.bin"));
+    CHECK(!adbd.files.count(kRoot + "/D.bin") && !adbd.files.count(kRoot + "/Old"));
+    // the order of the renames over the targets (each push's last command)
+    std::vector<std::string> renamed;
+    size_t rm_at = 0;
+    for (const std::string& cmd : adbd.commands) {
+        for (const std::string& name : order)
+            if (cmd.find("mv -f -- ") != std::string::npos && cmd.find("/" + name + "'") != std::string::npos)
+                renamed.push_back(name);
+        if (cmd.rfind("rm -rfv -- '" + kRoot + "/Old'", 0) == 0) rm_at = renamed.size();
+    }
+    CHECK(renamed == order);
+    CHECK(rm_at == 3u);  // the folder's removal after C, before E
+    // A never waited; B one ahead (A), C two (A, B), then one; D two
+    auto queued_places = [](const std::vector<std::pair<fs::Phase, uint64_t>>& r) {
+        std::vector<uint64_t> places;
+        for (const auto& [phase, done] : r)
+            if (phase == fs::Phase::Queued && (places.empty() || places.back() != done)) places.push_back(done);
+        return places;
+    };
+    const auto ra = a.got(), rb = b.got(), rc = c.got(), rd = d.got();
+    CHECK(queued_places(ra).empty());
+    REQUIRE(!rb.empty() && !rc.empty() && !rd.empty());
+    CHECK(rb.front().first == fs::Phase::Queued && rb.front().second == 1u);
+    CHECK(rc.front().first == fs::Phase::Queued && rc.front().second == 2u);
+    CHECK(rd.front().first == fs::Phase::Queued && rd.front().second == 3u);
+    CHECK(queued_places(rc) == (std::vector<uint64_t>{2, 1}));
+    CHECK(std::all_of(rd.begin(), rd.end(), [](const auto& r) { return r.first == fs::Phase::Queued; }));
+    // each one's reports: Queued ones first, then the copy's
+    for (const auto* r : {&rb, &rc}) {
+        bool copy = false;
+        for (const auto& [phase, done] : *r) {
+            if (phase == fs::Phase::Copy) copy = true;
+            CHECK(!(copy && phase == fs::Phase::Queued));
+        }
+        CHECK(copy);
+    }
+
+    // a running transfer's cancel: the next one starts, nothing left of it
+    Seen f, g;
+    f.cancel_after_bytes = 4u << 20;
+    bool ok_f = true, ok_g = false;
+    std::string why_f, why_g;
+    double g_waited = 0;
+    play_all(rig, adbd,
+             {[&] { ok_f = fs::push(big, kRoot + "/F.bin", f.progress(), &why_f); },
+              [&] {
+                  wait_until([&] { return f.copying.load(); });
+                  const auto t0 = Clock::now();
+                  ok_g = fs::push(small, kRoot + "/G.bin", g.progress(), &why_g);
+                  g_waited = since(t0);
+              }});
+    CHECK(!ok_f && why_f == "cancelled");
+    CHECK(ok_g && adbd.files.count(kRoot + "/G.bin") && !adbd.files.count(kRoot + "/F.bin"));
+    CHECK(g_waited < 2.0);
+    unsigned partials = 0;
+    for (const auto& [path, node] : adbd.files) partials += path.find("/.van-partial-") != std::string::npos;
+    CHECK(partials == 0u);
+
+    // the run's stop: the running one and the queued ones end at once,
+    // the queued ones never reaching the guest
+    Seen h, i, j;
+    bool ok_h = true, ok_i = true, ok_j = true;
+    std::string why_h, why_i, why_j;
+    const size_t sends_before = adbd.sends.size();
+    bool stopped = false;
+    double stop_at = 0, ended_at = 0;
+    const auto t_stop = Clock::now();
+    play_all(rig, adbd,
+             {[&] { ok_h = fs::push(big, kRoot + "/H.bin", h.progress(), &why_h); },
+              [&] {
+                  wait_until([&] { return h.copying.load(); });
+                  ok_i = fs::push(small, kRoot + "/I.bin", i.progress(), &why_i);
+              },
+              [&] {
+                  wait_until([&] { return i.queued.load(); });
+                  ok_j = fs::push(small, kRoot + "/J.bin", j.progress(), &why_j);
+                  ended_at = since(t_stop);
+              }},
+             std::chrono::milliseconds(20000), [&](double t) {
+                 if (!stopped && j.queued.load()) {
+                     stopped = true;
+                     stop_at = t;
+                     fs::run_stopping();
+                 }
+             });
+    CHECK(stopped);
+    CHECK(!ok_h && why_h == "the guest stopped");
+    CHECK(!ok_i && why_i == "the guest stopped" && !ok_j && why_j == "the guest stopped");
+    CHECK(adbd.sends.size() == sends_before + 1);
+    CHECK(ended_at - stop_at < 1.0);
+    {
+        // after the stop: refused at once
+        std::vector<fs::Entry> v;
+        std::string why;
+        CHECK(!fs::list(kRoot, &v, &why) && why == "the guest is not running");
+        CHECK(!fs::push(small, kRoot + "/K.bin", {}, &why) && why == "the guest is not running");
+    }
+    ::unlink(big.c_str());
+    ::unlink(small.c_str());
+}
+
+// The quick lane's limit: at most kQuickMax at once (the guest's adbd sees
+// no more connections), the next one in a slot that came free within the
+// bound, one that waited past it refused
+TEST(lanes_quick_operations_at_most_four_at_once)
+{
+    fs::Bounds bounds;
+    bounds.idle = std::chrono::milliseconds(800);
+    bounds.install = std::chrono::milliseconds(5000);
+    fs::set_bounds(bounds);
+    Rig rig;
+    FakeAdbd adbd;
+    REQUIRE(rig.g.probe());
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+    // each df answers 500 ms late: 4 run, 4 wait 0.5 s, 4 more 1 s
+    adbd.df_delay = std::chrono::milliseconds(500);
+    constexpr unsigned kCalls = 3 * fs::kQuickMax;
+    std::vector<int> outcome(kCalls, -1);  // 1 ok, 0 too many, 2 other
+    std::vector<std::string> whys(kCalls);
+    std::vector<std::function<void()>> fns;
+    for (unsigned k = 0; k < kCalls; k++) {
+        fns.push_back([&, k] {
+            uint64_t a = 0, t = 0;
+            const bool ok = fs::space(kRoot, &a, &t, &whys[k]);
+            outcome[k] = ok ? 1 : whys[k] == fs::kTooMany ? 0 : 2;
+        });
+    }
+    play_all(rig, adbd, fns);
+    const auto n_ok = std::count(outcome.begin(), outcome.end(), 1);
+    const auto n_many = std::count(outcome.begin(), outcome.end(), 0);
+    if (n_ok != 2 * fs::kQuickMax || n_many != fs::kQuickMax)
+        for (unsigned k = 0; k < kCalls; k++) std::fprintf(stderr, "space %u: %d %s\n", k, outcome[k], whys[k].c_str());
+    CHECK(n_ok == static_cast<long>(2 * fs::kQuickMax));
+    CHECK(n_many == static_cast<long>(fs::kQuickMax));
+    CHECK(adbd.max_open <= fs::kQuickMax);
+    CHECK(adbd.max_open == fs::kQuickMax);
+    fs::run_stopping();
 }

@@ -30,7 +30,11 @@ on a stand-in probe and guest with a simulated clock:
   - a probe that ends (a process that aborts, as the app did when a
     kernel panic reached abort()): Probe.wait_state() and Guest.wait() fail
     within seconds with its exit status, not at their timeouts, and a state
-    among the probe's last lines still counts.
+    among the probe's last lines still counts;
+  - replies by sequence number (the probe's "bg" commands, as
+    check_lanes() runs a push beside listings): a later command's reply
+    that comes first is its own, the earlier one's is there once it came
+    and not before.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -375,8 +379,29 @@ def probe_ends() -> None:
     probe.close()
 
 
+def replies_by_sequence() -> None:
+    """A real Probe on a stand-in that answers a later command first (as
+    the probe answers a listing while its "bg" push runs)"""
+    scratch = os.environ.get("VAN_TEST_SCRATCH") or tempfile.mkdtemp()
+    os.makedirs(scratch, exist_ok=True)
+    err = os.path.join(scratch, "probe-replies.err")
+    later = ("import sys, time; print('ready', flush=True); a = sys.stdin.readline().split()[0]; "
+             "b = sys.stdin.readline().split()[0]; print(f'reply {b} ok ls', flush=True); time.sleep(0.5); "
+             "print(f'reply {a} ok push done=5', flush=True); sys.stdin.readline()")
+    probe = vt.Probe([sys.executable, "-I", "-c", later], err)
+    check(probe.replies.get(timeout=30) == "ready", "the stand-in started")
+    seq = probe.start("bg push 00 00")
+    check(probe.result(seq, 0) is None, "a background command's reply is not there before it came")
+    got = probe.call("ls 00", timeout=10)
+    check(got == "ok ls", f"a later command's reply that came first is its own ({got!r})")
+    got = probe.result(seq, 10)
+    check(got == "ok push done=5", f"the background command's reply once it came ({got!r})")
+    probe.close()
+
+
 def main() -> int:
     probe_ends()
+    replies_by_sequence()
     vt.time = FakeTime()
     # frames only while the guest posts: wait_quiet() needs 3 s without one,
     # which a world of steady rates never gives; the checks of the windows

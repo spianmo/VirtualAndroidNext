@@ -16,8 +16,13 @@
 // ls_v2. The rest (mkdir, rename, remove, free space, pm) are commands of
 // the shell service, each path single-quoted.
 //
-// One operation at a time per process (the next waits up to its bound); a
-// run's operations end at the extension's stop (run_stopping()).
+// Two lanes per process (runtime/README.md, The guest's files: lanes):
+// the quick operations (list, stat, space, make_dir, rename, the removal of
+// anything but a folder), each on adb connections of its own, up to
+// kQuickMax at once and never behind a transfer; and the transfers (push,
+// pull, install, the removal of a folder), one at a time in the order they
+// came. A run's operations, queued ones too, end at the extension's stop
+// (run_stopping()).
 #pragma once
 
 #include <atomic>
@@ -163,10 +168,15 @@ std::string errno_text(uint32_t error);
 // guest's adbd's vsock port). rt (or null: tests) gets the log lines.
 void run_started(devices::virtio::VirtioVsock* vsock, uint32_t port, Runtime* rt);
 // The extension's stop (before the board goes): no operation starts any
-// more, the ones in progress are cancelled and waited for, at most 10 s
-// (they see the cancel within 50 ms); one still running then ends the
-// process (it would use the board's freed vsock).
+// more, the ones in progress and the queued transfers are cancelled and
+// waited for, at most 10 s (they see the cancel within 50 ms); one still
+// running then ends the process (it would use the board's freed vsock).
 void run_stopping();
+
+// The quick operations that run at once; another waits up to the idle
+// bound for a slot, then fails (kTooMany)
+inline constexpr unsigned kQuickMax = 4;
+inline constexpr const char* kTooMany = "too many file operations of the guest at once";
 
 // The bounds of an operation's waits for the guest (tests shorten them)
 struct Bounds {
@@ -177,9 +187,13 @@ void set_bounds(const Bounds& bounds);
 
 // ---- the operations (any thread but the guest's callbacks: they wait) ----
 
-enum class Phase : uint32_t { Copy = 0, Install = 1 };
+// Queued: a transfer waits for its turn (done: the transfers ahead of it,
+// the running one included; total 0), reported once it has to wait, at
+// each new place and every 250 ms
+enum class Phase : uint32_t { Copy = 0, Install = 1, Queued = 2 };
 // Bytes done of total (0: unknown), called on the operation's thread at
-// least every 250 ms; false cancels it. It must return at once.
+// least every 250 ms; false cancels it (a queued transfer leaves the queue
+// without reaching the guest). It must return at once.
 using Progress = std::function<bool(Phase phase, uint64_t done, uint64_t total)>;
 
 enum class Type : uint32_t { Other = 0, Regular = 1, Directory = 2 };
@@ -209,7 +223,8 @@ bool make_dir(const std::string& path, std::string* why);
 bool rename(const std::string& from, const std::string& to, std::string* why);
 // Removes a file or a folder with everything in it (within the storage,
 // not the storage itself); rm -v's lines keep a long one within the bound
-// without progress
+// without progress. A folder's removal (its lstat: a link is no folder) is
+// a transfer: it waits for its turn behind the ones queued before it.
 bool remove(const std::string& path, std::string* why);
 // The host's file to the guest's path (created or replaced; its folders
 // made), with the host file's time: written to a hidden file beside it

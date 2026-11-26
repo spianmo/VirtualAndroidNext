@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 
@@ -429,7 +430,7 @@ Type type_of(uint32_t mode)
     }
 }
 
-// ---- the run's adbd: the gate of the operations ----
+// ---- the run's adbd: the lanes of the operations ----
 
 namespace {
 
@@ -443,6 +444,9 @@ constexpr const char* kPushPathTooLong = "the folder's path is too long for a pu
 constexpr milliseconds kReportEvery(250);
 constexpr auto kStopWait = std::chrono::seconds(10);
 
+// The run's adbd and the operations' two lanes (guest_files.h): the quick
+// ones that run, the transfer that runs and the queued ones' tickets in
+// their order
 struct Gate {
     std::mutex mu;
     std::condition_variable cv;
@@ -450,9 +454,14 @@ struct Gate {
     uint32_t port = 0;
     Runtime* rt = nullptr;
     bool open = false;
-    bool busy = false;
     std::atomic<bool> stop{false};
     Bounds bounds;
+    unsigned quick = 0;
+    bool transferring = false;
+    std::deque<uint64_t> queue;
+    uint64_t tickets = 0;
+    // the operations in progress or queued (the stop waits for them)
+    unsigned ops = 0;
 };
 
 Gate& gate()
@@ -461,27 +470,21 @@ Gate& gate()
     return *g;
 }
 
-// One operation: the run's vsock, its cancels (the run's stop, the
-// caller's progress) and its waits' bound
+enum class Lane { Quick, Transfer };
+
+// One operation: its lane's slot, the run's vsock, its cancels (the run's
+// stop, the caller's progress) and its waits' bound
 class Op {
 public:
-    Op(const Progress* progress, std::string* why) : progress_(progress)
+    Op(Lane lane, const Progress* progress, std::string* why) : lane_(lane), progress_(progress)
     {
         Gate& g = gate();
         std::unique_lock lock(g.mu);
-        const auto deadline = Clock::now() + g.bounds.idle;
-        while (g.open && g.busy) {
-            if (Clock::now() >= deadline) {
-                if (why) *why = "another file operation of the guest is still running";
-                return;
-            }
-            g.cv.wait_for(lock, kSlice);
-        }
         if (!g.open) {
             if (why) *why = "the guest is not running";
             return;
         }
-        g.busy = true;
+        if (lane == Lane::Quick ? !take_quick(lock, why) : !take_transfer(lock, why)) return;
         held_ = true;
         vsock = g.vsock;
         port = g.port;
@@ -496,7 +499,12 @@ public:
         Gate& g = gate();
         {
             std::lock_guard lock(g.mu);
-            g.busy = false;
+            if (lane_ == Lane::Quick) {
+                g.quick--;
+            } else {
+                g.transferring = false;
+            }
+            g.ops--;
         }
         g.cv.notify_all();
     }
@@ -532,6 +540,73 @@ public:
     bool cleanup = false;  // the last command of a cancelled operation (its temporary file)
 
 private:
+    // A slot of the quick lane: up to the idle bound for one
+    bool take_quick(std::unique_lock<std::mutex>& lock, std::string* why)
+    {
+        Gate& g = gate();
+        const auto deadline = Clock::now() + g.bounds.idle;
+        while (g.open && g.quick >= kQuickMax) {
+            if (Clock::now() >= deadline) {
+                if (why) *why = kTooMany;
+                return false;
+            }
+            g.cv.wait_for(lock, kSlice);
+        }
+        if (!g.open) {
+            if (why) *why = g.stop.load() ? "the guest stopped" : "the guest is not running";
+            return false;
+        }
+        g.quick++;
+        g.ops++;
+        return true;
+    }
+
+    // The transfers' turn: a ticket at the queue's end, until it is the
+    // first and no transfer runs; Queued reported while it waits (its
+    // progress' false takes it out); the run's stop ends the wait
+    bool take_transfer(std::unique_lock<std::mutex>& lock, std::string* why)
+    {
+        Gate& g = gate();
+        const uint64_t ticket = ++g.tickets;
+        g.queue.push_back(ticket);
+        g.ops++;
+        auto leave = [&](const char* reason) {
+            g.queue.erase(std::find(g.queue.begin(), g.queue.end(), ticket));
+            g.ops--;
+            g.cv.notify_all();
+            if (why) *why = reason;
+            return false;
+        };
+        bool reported = false;
+        uint64_t place = 0;
+        Clock::time_point last;
+        for (;;) {
+            if (!g.open) return leave(g.stop.load() ? "the guest stopped" : "the guest is not running");
+            if (!g.transferring && g.queue.front() == ticket) {
+                g.queue.pop_front();
+                g.transferring = true;
+                // the next ones see their new places
+                g.cv.notify_all();
+                return true;
+            }
+            const auto at = std::find(g.queue.begin(), g.queue.end(), ticket);
+            const uint64_t ahead = static_cast<uint64_t>(at - g.queue.begin()) + (g.transferring ? 1 : 0);
+            // at once, at each new place and every kReportEvery
+            if (progress_ && *progress_ && (!reported || ahead != place || Clock::now() - last >= kReportEvery)) {
+                reported = true;
+                place = ahead;
+                lock.unlock();
+                const bool go = (*progress_)(Phase::Queued, ahead, 0);
+                lock.lock();
+                last = Clock::now();
+                if (!go) return leave("cancelled");
+                continue;
+            }
+            g.cv.wait_for(lock, kSlice);
+        }
+    }
+
+    Lane lane_;
     const Progress* progress_;
     bool held_ = false;
     bool user_cancel_ = false;
@@ -1043,11 +1118,13 @@ void run_stopping()
 {
     Gate& g = gate();
     std::unique_lock lock(g.mu);
-    if (!g.open && !g.busy) return;
+    if (!g.open && !g.ops) return;
     g.open = false;
     g.stop.store(true);
     g.cv.notify_all();
-    if (!g.cv.wait_for(lock, kStopWait, [&g] { return !g.busy; })) {
+    // the queued transfers leave at once, the running operations within
+    // a slice
+    if (!g.cv.wait_for(lock, kStopWait, [&g] { return g.ops == 0; })) {
         if (g.rt) g.rt->log("android: files: an operation did not end within 10 s of the run's stop");
         std::fprintf(stderr, "van: a guest file operation did not end within 10 s of the run's stop\n");
         std::abort();
@@ -1067,7 +1144,7 @@ bool list(const std::string& dir_in, std::vector<Entry>* out, std::string* why)
 {
     std::string dir;
     if (!normalize(dir_in, &dir, why)) return false;
-    Op op(nullptr, why);
+    Op op(Lane::Quick, nullptr, why);
     if (!op.held()) return false;
     std::vector<sync::Dent> dents;
     bool v2 = false;
@@ -1117,7 +1194,7 @@ int stat(const std::string& path_in, Entry* out, std::string* why)
 {
     std::string path;
     if (!normalize(path_in, &path, why)) return -1;
-    Op op(nullptr, why);
+    Op op(Lane::Quick, nullptr, why);
     if (!op.held()) return -1;
     Sync s(op);
     sync::Stat st;
@@ -1136,7 +1213,7 @@ bool space(const std::string& path_in, uint64_t* available, uint64_t* total, std
 {
     std::string path;
     if (!normalize(path_in, &path, why)) return false;
-    Op op(nullptr, why);
+    Op op(Lane::Quick, nullptr, why);
     if (!op.held()) return false;
     std::string out;
     if (!run(op, "df -k -- " + quote(path), &out, why)) return false;
@@ -1149,7 +1226,7 @@ bool make_dir(const std::string& path_in, std::string* why)
     std::string path;
     if (!normalize(path_in, &path, why)) return false;
     if (!in_storage(path, false)) return fail("not within the shared storage", why);
-    Op op(nullptr, why);
+    Op op(Lane::Quick, nullptr, why);
     if (!op.held()) return false;
     return run(op, "mkdir -- " + quote(path), nullptr, why);
 }
@@ -1159,7 +1236,7 @@ bool rename(const std::string& from_in, const std::string& to_in, std::string* w
     std::string from, to;
     if (!normalize(from_in, &from, why) || !normalize(to_in, &to, why)) return false;
     if (!in_storage(from, false) || !in_storage(to, false)) return fail("not within the shared storage", why);
-    Op op(nullptr, why);
+    Op op(Lane::Quick, nullptr, why);
     if (!op.held()) return false;
     const std::string q = quote(to);
     return run(op,
@@ -1168,24 +1245,46 @@ bool rename(const std::string& from_in, const std::string& to_in, std::string* w
                nullptr, why);
 }
 
-bool remove(const std::string& path_in, std::string* why)
+namespace {
+
+// rm -v names each entry it removed: a line of "." every 64 of them keeps a
+// long removal within the bound without progress; its errors ("rm: ...")
+// pass; rm -f says nothing of what it could not remove: what is left fails
+// it
+bool remove_tree(Op& op, const std::string& path, std::string* why)
 {
-    std::string path;
-    if (!normalize(path_in, &path, why)) return false;
-    if (!in_storage(path, false)) return fail("not within the shared storage", why);
-    Op op(nullptr, why);
-    if (!op.held()) return false;
     const std::string q = quote(path);
-    // rm -v names each entry it removed: a line of "." every 64 of them
-    // keeps a long removal within the bound without progress; its errors
-    // ("rm: ...") pass; rm -f says nothing of what it could not remove:
-    // what is left fails it
     return run(op,
                "rm -rfv -- " + q +
                    " 2>&1 | { n=0; while IFS= read -r l; do case $l in 'rm: '*) echo \"$l\";; *) n=$((n+1)); "
                    "[ $((n % 64)) -ne 0 ] || echo .;; esac; done; }; if [ -e " +
                    q + " ] || [ -L " + q + " ]; then echo 'some of it could not be removed'; false; fi",
                nullptr, why);
+}
+
+}  // namespace
+
+bool remove(const std::string& path_in, std::string* why)
+{
+    std::string path;
+    if (!normalize(path_in, &path, why)) return false;
+    if (!in_storage(path, false)) return fail("not within the shared storage", why);
+    {
+        // what is there (the entry itself: a link is no folder): anything
+        // but a folder goes on the quick lane
+        Op op(Lane::Quick, nullptr, why);
+        if (!op.held()) return false;
+        sync::Stat st;
+        {
+            Sync s(op);
+            if (!s.open(why) || !s.stat(path, false, &st, why)) return false;
+        }
+        if (st.error || type_of(st.mode) != Type::Directory) return remove_tree(op, path, why);
+    }
+    // a folder: a transfer, in its turn
+    Op op(Lane::Transfer, nullptr, why);
+    if (!op.held()) return false;
+    return remove_tree(op, path, why);
 }
 
 bool push(const std::string& host, const std::string& guest_in, const Progress& progress, std::string* why)
@@ -1201,7 +1300,7 @@ bool push(const std::string& host, const std::string& guest_in, const Progress& 
         ::close(fd);
         return fail("the host file is not a regular file", why);
     }
-    Op op(&progress, why);
+    Op op(Lane::Transfer, &progress, why);
     bool ok = false;
     if (op.held()) {
         // written under a hidden name beside it, then renamed over it: a
@@ -1247,7 +1346,7 @@ bool pull(const std::string& guest_in, const std::string& host, const Progress& 
 {
     std::string guest;
     if (!normalize(guest_in, &guest, why)) return false;
-    Op op(&progress, why);
+    Op op(Lane::Transfer, &progress, why);
     if (!op.held()) return false;
     const auto t0 = Clock::now();
     Sync s(op);
@@ -1332,7 +1431,7 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
             return done(false);
         }
     }
-    Op op(&progress, &r.message);
+    Op op(Lane::Transfer, &progress, &r.message);
     if (!op.held()) {
         if (fd >= 0) ::close(fd);
         return done(false);

@@ -27,7 +27,10 @@
 // battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE | stop MS |
 // quit (footprint: the process's physical footprint in bytes; keyboard:
 // van_vm_set_keyboard() with VALUE as given: 0 default, 1 host, 2 guest),
-// and the guest's files (file_command(): paths and texts hex-encoded)
+// and the guest's files (file_command(): paths and texts hex-encoded);
+// "bg <file command>" runs one on a thread of its own while the next
+// commands are answered, its reply (with its own sequence number) once it
+// ended
 #include <unistd.h>
 
 #include <algorithm>
@@ -485,6 +488,9 @@ int main(int argc, char** argv)
         feeder = std::thread(feed);
     }
     say("ready");
+    // the file commands of "bg", joined before the guest goes (a stop
+    // ends them)
+    std::vector<std::thread> background;
     for (std::string line; std::getline(std::cin, line);) {
         std::istringstream in(line);
         std::string seq, cmd;
@@ -585,11 +591,25 @@ int main(int argc, char** argv)
         } else if (cmd == "quit") {
             say("ok");
             break;
+        } else if (cmd == "bg") {
+            std::string sub, rest;
+            in >> sub;
+            std::getline(in, rest);
+            background.emplace_back([vm, seq, sub, rest] {
+                std::istringstream args(rest);
+                std::string reply;
+                if (!file_command(vm, sub, args, &reply)) reply = "err unknown command " + sub;
+                ::say("reply " + seq + " " + reply);
+            });
         } else if (std::string reply; file_command(vm, cmd, in, &reply)) {
             say(reply);
         } else {
             say("err unknown command " + cmd);
         }
+    }
+    if (!background.empty()) {
+        van_vm_stop(vm, 30000);
+        for (std::thread& t : background) t.join();
     }
     van_vm_destroy(vm);
     g_host.quit.store(true);
