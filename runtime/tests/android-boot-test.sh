@@ -40,9 +40,12 @@
 # frames). The test passes when, within the timeout, sys.boot_completed is
 # 1, the runtime logged the guest's QemuMiscPipe boot completion,
 # init.svc.surfaceflinger is running, getenforce gives the requested mode,
-# the launcher is the resumed activity and was displayed, the renderer wrote
+# the launcher is the resumed activity and was displayed ("Displayed", or
+# on API 33 its window drawn and ready for display: a launch joined by a
+# second HOME start logs none), the renderer wrote
 # a screenshot after that (<scratch>/logs/screen.png), odrefresh found the image's boot class path
-# and system_server artifacts up to date, the renderer offered read color
+# and system_server artifacts up to date (Android 13's compiles only the
+# 32-bit boot class path, which the image lacks), the renderer offered read color
 # buffer DMA (goldfish_address_space's shared slots) and the guest's
 # `screencap -p` (SurfaceFlinger's screenshot, read by the CPU through
 # mapper.ranchu's rcReadColorBufferDMA into a shared slot;
@@ -52,9 +55,17 @@
 # while the screen changed is taken again, one that differs while it did
 # not fails), and logcat has no tombstone of system_server,
 # surfaceflinger, the composer, the allocator or screencap; it prints the
-# boot time (kernel uptime at sys.boot_completed). The webview stage then
-# (once no bug report runs) requires ro.hardware.vulkan empty (the renderer has no Vulkan, so the
-# guest has no Vulkan driver), opens Settings' third-party licences
+# boot time (kernel uptime at sys.boot_completed); logcat has no failed
+# check of the vendor interface (VintfObject.verifyWithoutAvb() returning
+# non-zero: system_server's "internal problem with your device" dialog);
+# fs.verity.require_signatures, where su reads it, is 1 on API 33 (its
+# init's lock) and 0 on the later levels; binder's pending_frozen is N on
+# API 33 (its profile's binder.pending_frozen=0) and Y on the others.
+# The webview stage then (once no bug report runs) requires
+# ro.boot.hardware.vulkan empty (the renderer has no Vulkan, so the
+# instance names no guest Vulkan driver) and ro.hardware.vulkan empty or,
+# on API 33 and 34, whose vendor names its driver itself, ranchu with the
+# probe below given, opens Settings' third-party licences
 # (`am start -a android.settings.LICENSE`: HTML Viewer, a WebView), and
 # requires its "Displayed com.android.htmlviewer" within 20 s, no ANR of
 # HTML Viewer or WebView (am_anr) in the 15 s after, and, with --vkprobe
@@ -364,7 +375,20 @@ done
 # A frame drawn after the launcher's first draw (ActivityTaskManager's
 # "Displayed"), once the screen has settled: the screenshot is rewritten
 # only when the frame changes, so the last one is the screen as it is.
-until grep -aq 'ActivityTaskManager: Displayed com.android.launcher3/' "$logs/logcat.log"; do
+# A launch that a second HOME start joins before its first draw (Android
+# 13 starts HOME twice within a second, at times) logs no "Displayed": on
+# API 33 the launcher's window drawn and ready for display then counts as
+# its draw.
+launcher_drawn() {
+	[ "$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')" = 33 ] || return 1
+	adb 'dumpsys window windows' | tr -d '\r' | awk '
+		/^  Window #/ { w = /com\.android\.launcher3\/[^ ]*Launcher\}/ }
+		w && /isReadyForDisplay\(\)=true/ { r = 1 }
+		w && /mDrawState=HAS_DRAWN/ { d = 1 }
+		END { exit !(r && d) }'
+}
+until grep -aq 'ActivityTaskManager: Displayed com.android.launcher3/' "$logs/logcat.log" || launcher_drawn; do
+	responsive
 	[ "$(date +%s)" -lt "$deadline" ] || fail "the launcher was never displayed"
 	sleep 5
 done
@@ -378,9 +402,49 @@ done
 want=Enforcing
 [ "$selinux" = enforcing ] || want=Permissive
 [ "$(adb getenforce | tr -d '\r\n')" = "$want" ] || fail "getenforce is not $want"
-grep -aq 'odrefresh: Boot images on /system OK' "$logs/logcat.log" &&
-	grep -aq 'odrefresh: system_server artifacts on /system OK' "$logs/logcat.log" ||
-	fail "odrefresh did not find the image's artifacts up to date"
+# no "internal problem with your device" dialog: the framework found the
+# vendor interface compatible (libvintf; API 33 and 34 boot with a
+# -mainline release for it, kernel/README.md)
+vintf=$(grep -a -m 1 -o 'VintfObject.verifyWithoutAvb() returns [1-9].*' "$logs/logcat.log" || true)
+[ -z "$vintf" ] || fail "the framework found the vendor interface incompatible: ${vintf:0:300}"
+# odrefresh: the image's boot class path and system_server artifacts up to
+# date. Android 13's says so only of what it compiles: there, only the 32-bit
+# boot class path (arm) that its zygote64_32 asks for and the 64-bit-only
+# image does not ship
+# the guest's level (the checks of the older levels here and in the webview stage)
+sdk=$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')
+if [ "$sdk" = 33 ]; then
+	compiled=$(grep -a -o 'odrefresh: Compiling [a-z_ ]*([a-z0-9]*)\|odrefresh: Compiling system_server' \
+		"$logs/logcat.log" | sort -u | tr '\n' '|' || true)
+	grep -aq "odrefresh: Incomplete boot classpath artifacts on /system. Missing file: '/system/framework/arm/boot.oat'" \
+		"$logs/logcat.log" && [ "$compiled" = "odrefresh: Compiling boot classpath (arm)|" ] ||
+		fail "odrefresh compiled more than the 32-bit boot class path: ${compiled:-nothing}"
+else
+	grep -aq 'odrefresh: Boot images on /system OK' "$logs/logcat.log" &&
+		grep -aq 'odrefresh: system_server artifacts on /system OK' "$logs/logcat.log" ||
+		fail "odrefresh did not find the image's artifacts up to date"
+fi
+# binder (kernel/README.md): API 33's profile makes a oneway call to a
+# frozen process complete as before Linux 6.7 (binder.pending_frozen=0)
+f=/sys/module/binder/parameters/pending_frozen
+frozen=$(adb "cat $f 2>/dev/null || su 0 cat $f 2>/dev/null; true" | tr -d '\r\n')
+want_frozen=Y
+[ "$sdk" != 33 ] || want_frozen=N
+[ "$frozen" = "$want_frozen" ] || fail "binder's pending_frozen is '$frozen' on API $sdk, not $want_frozen"
+echo "android-boot-test: binder.pending_frozen $frozen (API $sdk)"
+# fs-verity (kernel/README.md): Android 13's and 14's init locks the
+# .fs-verity keyring after odsign (fsverity_init --lock), which on 13
+# also sets fs.verity.require_signatures to 1, as on a stock kernel; the
+# later levels leave the kernel's 0. Read as root where the image has su.
+verity=$(adb 'su 0 cat /proc/sys/fs/verity/require_signatures 2>/dev/null; true' | tr -d '\r\n')
+case $sdk in 33) want_verity=1 ;; *) want_verity=0 ;; esac
+if [ -n "$verity" ]; then
+	[ "$verity" = "$want_verity" ] ||
+		fail "fs.verity.require_signatures is $verity on API $sdk, not $want_verity"
+	echo "android-boot-test: fs.verity.require_signatures $verity (API $sdk)"
+else
+	echo "android-boot-test: fs.verity.require_signatures not read (no su on this image)"
+fi
 
 # screencap: a CPU read of a GPU buffer, the renderer writing the guest's
 # shared slot in place, against the renderer's own readback of the screen
@@ -473,8 +537,19 @@ webview=()
 # a bug report holds SurfaceFlinger: none may run while the app starts
 wait_bugreports
 vk=$(adb 'getprop ro.hardware.vulkan' | tr -d '\r\n')
+bootvk=$(adb 'getprop ro.boot.hardware.vulkan' | tr -d '\r\n')
 responsive
-[ -z "$vk" ] || webview+=("ro.hardware.vulkan is '$vk', not empty")
+# the instance names no driver; the one the image's vendor names itself
+# on API 33 and 34 (their build.prop: ranchu) must answer the probe, and
+# no other level may name one
+[ -z "$bootvk" ] || webview+=("the instance names a Vulkan driver: ro.boot.hardware.vulkan is '$bootvk'")
+if [ -n "$vk" ]; then
+	case $sdk:$vk in
+	33:ranchu|34:ranchu)
+		[ -n "$vkprobe" ] || webview+=("ro.hardware.vulkan is the image's '$vk': its driver needs the probe (--vkprobe)") ;;
+	*)	webview+=("ro.hardware.vulkan is '$vk', not empty (API $sdk)") ;;
+	esac
+fi
 from=$(wc -c <"$logs/logcat.log")
 adb 'am start -a android.settings.LICENSE' >/dev/null
 responsive
@@ -519,7 +594,9 @@ if [ ${#webview[@]} -gt 0 ]; then
 	printf 'android-boot-test: webview: %s\n' "${webview[@]}" >&2
 	fail "webview: ${#webview[@]} of the checks failed"
 fi
-echo "android-boot-test: webview: ro.hardware.vulkan empty, ${displayed#ActivityTaskManager: }, no ANR in 15 s," \
+vk_said="ro.hardware.vulkan empty"
+[ -z "$vk" ] || vk_said="ro.hardware.vulkan the image's $vk"
+echo "android-boot-test: webview: $vk_said, ${displayed#ActivityTaskManager: }, no ANR in 15 s," \
 	"the sandboxed renderer started, no SIGSYS sanity failure, death or tombstone of it or HTML Viewer" \
 	"(multiplier $hw_timeout_multiplier: the input ANR would come after $((5 * (hw_timeout_multiplier > 0 ? hw_timeout_multiplier : 1))) s);" \
 	"vkprobe: ${probe#vkprobe: }"

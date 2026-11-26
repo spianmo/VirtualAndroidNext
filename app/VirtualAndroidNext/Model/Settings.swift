@@ -643,6 +643,17 @@ enum LaunchOptionNotes {
             """, comment: "Boot plan note")
     }
 
+    /// A note to the boot plan's Boot animation when Settings turned the
+    /// animation off and the plan keeps it: the profiles of Android 13 and
+    /// 14 (images/profiles, `no_boot_animation = none`) keep it, as their
+    /// composer HAL crashes at the first frame without it; nil otherwise.
+    static func bootAnimation(settings: AppSettings, delivered: Bool) -> String? {
+        guard !settings.bootAnimation, delivered else { return nil }
+        return String(localized: """
+            Kept: Android 13 and 14 keep the boot animation, as their display composer crashes without it.
+            """, comment: "Boot plan note")
+    }
+
     /// Why prepare refuses these settings for an image of API `apiMajor`,
     /// naming the setting to change; nil when nothing the app knows of
     /// stands in the way.
@@ -687,6 +698,12 @@ enum LaunchOptionNotes {
 ///   -VANIncomingCall <number>  a simulated incoming call from <number> ("unknown":
 ///                              no number) once Android of a start runs, after
 ///                              -VANIncomingCallDelay S seconds (default 60)
+///   -VANInstallImage <path>    the catalog's image of that package path installed
+///                              through the library, its licence accepted only when
+///                              -VANLicenseSHA1 <sha1> names its text's SHA-1, then
+///                              the Device tab's image (-VANAutoStart boots it then)
+///   -VANDeleteImage <path>     every installed image of that package path deleted
+///                              with its device at launch (LaunchImages.swift)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -723,6 +740,16 @@ struct LaunchOptions: Equatable, Sendable {
     /// answered at once (ApkInbox)
     var openURL: URL?
     var openURLInstall = false
+    /// -VANInstallImage <package path>: installed through the library at
+    /// launch, then the Device tab's image (LaunchImages.swift); nil: none
+    var installImage: String?
+    /// -VANLicenseSHA1: the SHA-1 of the licence text -VANInstallImage may accept
+    var licenseSHA1: String?
+    /// -VANDeleteImage <package path>: its installed images deleted with
+    /// their devices at launch; nil: none
+    var deleteImage: String?
+
+    var hasLaunchImages: Bool { installImage != nil || deleteImage != nil }
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -771,6 +798,9 @@ struct LaunchOptions: Equatable, Sendable {
             o.openURL = openURL(path)
         }
         o.openURLInstall = defaults.bool(forKey: "VANOpenURLInstall")
+        o.installImage = named("VANInstallImage")
+        o.licenseSHA1 = named("VANLicenseSHA1")
+        o.deleteImage = named("VANDeleteImage")
         return o
 #else
         return LaunchOptions()

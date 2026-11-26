@@ -256,9 +256,14 @@ struct HelperOutcome {
 // is the user's turn-off) is kept so, also across an uninstall that
 // dropped the record (disallow_listener once ours is installed records it
 // again; *keep_off, where given, carries it to the caller's next try).
-// off: pm uninstall alone (which drops Android's record of its access),
-// read back: still installed is a failure with its access untouched (no
-// user-set turn-off left behind).
+// A helper installed where the guest's data had none whose access is set
+// and off is allowed: that is the record Android 13 and 14 keep of an
+// uninstalled helper (from Android 15 on the uninstall drops it), not a
+// user's turn-off, which needs the helper installed.
+// off: pm uninstall alone (which drops Android's record of its access;
+// Android 13 and 14 keep its user-set record), read back: still installed
+// is a failure with its access untouched (no user-set turn-off left
+// behind).
 HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on, bool* keep_off = nullptr);
 
 // ---- the worker ----

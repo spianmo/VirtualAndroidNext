@@ -824,6 +824,10 @@ van_add_python_test(NAME runtime-boot-test-script SUITE tooling TIMEOUT 300 SKIP
 van_add_python_test(NAME runtime-suspension-check SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_suspension_check.py")
 
+# the plan of the older levels' boot tests (tests/tier-images.cmake): one
+# image per level, 33 and 34 only with the guest Vulkan probe
+van_add_test(NAME runtime-tier-images SUITE tooling TIMEOUT 60
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tier_images.cmake")
 # runtime-vm-darwin's checks (tests/vm/vm-test.py) on a stand-in probe and
 # guest: the frame windows (a static screen, the display off), the search
 # field's text from the window hierarchy, the retry after a recreated
@@ -893,11 +897,14 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
     # on 4 vCPUs (SMP), with spaces in the path of every file of a run (the
-    # option file on the kernel's command line, the disk, the console file)
+    # option file on the kernel's command line, the disk, the console file),
+    # the goldfish pipe's misc device under the name API 28-33 open and the
+    # release suffix of API 33 and 34 (kernel/README.md)
     van_add_test(NAME runtime-board-boot-freestanding-smp SUITE integration TIMEOUT 1800
         COMMAND bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
             --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --suite board --freestanding
             --host-page 16384 --vcpus 4
+            --append "goldfish_pipe_dprctd.device_name=goldfish_pipe uts_release_suffix=-mainline"
             --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding-smp/with spaces"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
@@ -1042,6 +1049,45 @@ if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
             RESOURCE_LOCK van-kernel-work)
     endforeach()
 endif()
+# The same boot test of the older supported levels (images/README.md,
+# Support: API 33-36): VAN_ANDROID_TIER_IMAGES lists installed images of
+# them (vanimg store directories, android-<level>_<tag>_arm64-v8a-r<n>; one
+# per level, tests/tier-images.cmake: a second one of a level is left out,
+# and API 33 and 34, whose vendor names its own Vulkan driver, without
+# VAN_TEST_VKPROBE); each gets runtime-android-boot-api<level> (the
+# freestanding kernel of VAN_KERNEL_WORK, an aarch64 Linux host) and
+# runtime-android-boot-darwin-api<level> (VAN_KERNEL_IMAGE's package,
+# macOS), on 4 vCPUs with SELinux enforcing, as API 37.0's -smp tests.
+set(VAN_ANDROID_TIER_IMAGES "" CACHE STRING
+    "Installed images of the older supported levels for their boot tests (a list, one per level)")
+include("${CMAKE_CURRENT_SOURCE_DIR}/tests/tier-images.cmake")
+van_tier_image_plan(tier IMAGES "${VAN_ANDROID_TIER_IMAGES}" VKPROBE "${VAN_TEST_VKPROBE}")
+foreach(line IN LISTS tier_SKIPPED)
+    message(STATUS "${line}")
+endforeach()
+foreach(tier_level IN LISTS tier_LEVELS)
+    set(tier_image "${tier_IMAGE_${tier_level}}")
+    if(VAN_KERNEL_WORK AND TARGET vanimg AND TARGET van_gfx AND TARGET van_runtime_android
+       AND VAN_PLATFORM STREQUAL "linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        van_add_test(NAME runtime-android-boot-api${tier_level} SUITE integration TIMEOUT 3600
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+                --work "${VAN_KERNEL_WORK}" --image "${tier_image}"
+                --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --mode engine --freestanding --host-page 16384 --vcpus 4 --selinux enforcing --timeout 2400
+                ${vkprobe_args}
+            REQUIRES "${VAN_KERNEL_WORK}" "${tier_image}/manifest.json"
+            RESOURCE_LOCK van-kernel-work)
+    endif()
+    if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-run AND TARGET vanimg
+       AND TARGET van_gfx AND TARGET van_runtime_android)
+        van_add_test(NAME runtime-android-boot-darwin-api${tier_level} SUITE integration TIMEOUT 3600
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+                --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
+                --image "${tier_image}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --selinux enforcing --timeout 2400 --vcpus 4 ${vkprobe_args}
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${tier_image}/manifest.json")
+    endif()
+endforeach()
 # The bridges boot test (tests/android-bridges-test.sh; README.md, Host
 # bridges): the freestanding kernel of VAN_KERNEL_WORK on 4 vCPUs in an
 # iPhone's low window, SELinux enforcing, the app's defaults, booted by

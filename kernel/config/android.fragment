@@ -150,6 +150,9 @@ CONFIG_QFMT_V2=y
 CONFIG_FS_ENCRYPTION=y
 CONFIG_FS_ENCRYPTION_INLINE_CRYPT=y
 CONFIG_FS_VERITY=y
+# the .fs-verity keyring: Android 13's odsign adds its key there (fsverity_init)
+# and, failing, skips odrefresh's check of the boot artifacts
+CONFIG_FS_VERITY_BUILTIN_SIGNATURES=y
 CONFIG_OVERLAY_FS=y
 CONFIG_VFAT_FS=y
 # CONFIG_NFS_FS is not set
@@ -282,8 +285,9 @@ CONFIG_NETFILTER_XT_MATCH_TIME=y
 CONFIG_NETFILTER_XT_MATCH_U32=y
 CONFIG_NETFILTER_XT_CONNMARK=y
 # pending: CONFIG_NETFILTER_XT_MATCH_QTAGUID=y gone since Android 10 (API 28 kernels only)
-# pending: CONFIG_NETFILTER_XT_MATCH_QUOTA2=y ACK only (netd's alert quotas)
-# pending: CONFIG_NETFILTER_XT_MATCH_QUOTA2_LOG=y ACK only
+# netd's alert quotas (Android 13's global alert; the series' xt_quota2)
+CONFIG_NETFILTER_XT_MATCH_QUOTA2=y
+CONFIG_NETFILTER_XT_MATCH_QUOTA2_LOG=y
 CONFIG_IP_NF_IPTABLES=y
 CONFIG_IP_NF_IPTABLES_LEGACY=y
 CONFIG_IP_NF_MATCH_ECN=y

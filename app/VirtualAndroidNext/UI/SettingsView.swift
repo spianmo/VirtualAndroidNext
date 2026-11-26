@@ -83,7 +83,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Boot options")
                 } footer: {
-                    Text("Without the boot animation Android spends no time drawing it. Applies at the next start.")
+                    Text("""
+                        Without the boot animation Android spends no time drawing it. Applies at the next start; \
+                        Android 13 and 14 keep it, as their display composer crashes without it.
+                        """)
                 }
 
                 Section {

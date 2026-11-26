@@ -71,6 +71,10 @@ std::optional<std::string> expand(const std::string &value, const Vars &vars,
     return out;
 }
 
+// The kernel's goldfish pipe driver, the name of its misc device and of its
+// parameters.
+constexpr const char *kPipeDriver = "goldfish_pipe_dprctd";
+
 std::string cmdline_arg(const std::string &key, const std::string &value)
 {
     if (value.find('"') != std::string::npos || value.find('\n') != std::string::npos)
@@ -217,11 +221,20 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     // Classified again with the profiles at hand; the manifest's own support
     // fields record the profiles present at install time.
     Support support = classify(m, &profiles);
-    if (support.tier <= 0)
-        throw Error("the image is not supported: " + support.reason);
-    const Profile *pr = profiles.by_id(support.profile_id);
-    if (!pr)
-        throw Error("profile " + support.profile_id + " is not in " + profiles.dir().string());
+    const Profile *pr = nullptr;
+    if (support.tier > 0) {
+        pr = profiles.by_id(support.profile_id);
+        if (!pr)
+            throw Error("profile " + support.profile_id + " is not in " + profiles.dir().string());
+    } else {
+        // only a level its profile marks unsupported, the image itself fit
+        // for the profile (the reason is the profile's own)
+        const Profile *level = profiles.for_api(ApiLevel::parse(m.api_level));
+        if (!settings.unsupported_level || !level || level->tier() > 0 ||
+            support.reason != level->get("profile.note", "profile marks API " + level->api() + " unsupported"))
+            throw Error("the image is not supported: " + support.reason);
+        pr = level;
+    }
     if (auto bad = pr->validate(); !bad.empty())
         throw Error("profile " + support.profile_id + " is invalid: " + bad.front());
 
@@ -306,8 +319,11 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     else
         props.erase("selinux");
 
+    // Applies a launch option's effects; false when it has none on this
+    // level ("none").
     auto apply_option = [&](const std::string &option) {
-        for (const auto &e : parse_option_effects(pr->get("options." + option))) {
+        std::vector<OptionEffect> effects = parse_option_effects(pr->get("options." + option));
+        for (const auto &e : effects) {
             if (e.target == "props") {
                 props[e.key] = e.value;
             } else if (e.target == "qemud_props") {
@@ -321,10 +337,10 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
                     cmdline_props.emplace_back(e.key, e.value);
             }
         }
+        return !effects.empty();
     };
-    b.boot_animation = !settings.no_boot_animation;
-    if (settings.no_boot_animation)
-        apply_option("no_boot_animation");
+    // A profile whose no_boot_animation is "none" keeps the boot animation.
+    b.boot_animation = !(settings.no_boot_animation && apply_option("no_boot_animation"));
 
     // Debug ramdisk fragment: first-stage init copies /adb_debug.prop to
     // /debug_ramdisk when /force_debuggable exists; second-stage init loads
@@ -382,6 +398,11 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
             }
         }
     }
+    // The goldfish pipe's misc device under the name the image opens: the
+    // kernel's driver registers goldfish_pipe_dprctd unless its device_name
+    // parameter names another (kernel/README.md).
+    if (pr->get("devices.pipe") == "1" && pr->get("transport.pipe_device") != kPipeDriver)
+        append_words(cmdline, std::string(kPipeDriver) + ".device_name=" + pr->get("transport.pipe_device"));
     if (!has_initrd)
         append_words(cmdline, "root=" + pr->get("boot.root") + " rootwait ro init=/init");
     for (const auto &[k, v] : cmdline_props)

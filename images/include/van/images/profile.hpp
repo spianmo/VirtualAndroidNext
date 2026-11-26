@@ -100,7 +100,8 @@ struct ConsolePortSpec {
 std::vector<ConsolePortSpec> parse_console_ports(std::string_view tokens);
 
 // A launch option's effect ([options] in a profile): "props:<key>=<value>",
-// "qemud_props:<key>=<value>" or "cmdline_props:<key>=<value>" tokens.
+// "qemud_props:<key>=<value>" or "cmdline_props:<key>=<value>" tokens, or
+// "none" alone (the option has no effect on the level: no effects).
 struct OptionEffect {
     std::string target;   // props, qemud_props, cmdline_props
     std::string key;

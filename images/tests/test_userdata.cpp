@@ -67,6 +67,7 @@ fs::path instance(const std::string &name, vt::Layout layout = vt::Layout::Api37
     InstallResult inst = install(req);
     PrepareSettings s;
     s.userdata_mib = mib;
+    s.unsupported_level = layout == vt::Layout::Api28;   // its encryption, on an unsupported level
     prepare(inst.dir, dir / "vm", profiles(), s);
     return dir / "vm";
 }

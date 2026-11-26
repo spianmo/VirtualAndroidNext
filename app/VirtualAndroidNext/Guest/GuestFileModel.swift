@@ -409,8 +409,11 @@ enum ApkArchive {
     /// profile, whose .dm would make the install's dexopt a speed-profile
     /// compile that was never measured on an iPhone (it stays verify, as
     /// without a profile, and the .dm waits for the guest's background
-    /// dexopt: runtime/README.md, The guest's files); never in the
-    /// Simulator or on a Mac
+    /// dexopt; before API 35 such an install goes without the .dm:
+    /// runtime/README.md, The guest's files); never in the Simulator or on
+    /// a Mac. Before API 35 the install itself keeps the guest's own filter,
+    /// so an install that compiles may still take up to installd's limit
+    /// there (runtime/README.md, big APKs)
     static func installVerified(dexBytes: UInt64?, apkBytes: UInt64, baselineProfile: Bool = false,
                                 device: Bool) -> Bool {
         guard device else { return false }

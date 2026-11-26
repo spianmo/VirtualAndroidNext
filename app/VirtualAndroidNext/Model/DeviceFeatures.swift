@@ -94,6 +94,36 @@ enum DeviceFeatures {
         }
     }
 
+    /// Why a row's feature is not available on a device of `apiMajor`, in
+    /// the user's words; nil where it is. The Virtual SIM (and with it the
+    /// Calls row) needs the radio HAL that speaks to the runtime's modem on
+    /// the second console's "modem" port, which the images have from API
+    /// 36 on (runtime/README.md, Console ports): before that Android has no
+    /// SIM, whatever the switch. Face ID (Touch ID) automatically needs the
+    /// fingerprint HAL's log of its sessions, which Android 13's (API 33,
+    /// a HIDL HAL) does not write (runtime/README.md, Host bridges): there
+    /// it never comes up by itself
+    static func unavailableReason(_ id: ID, apiMajor: Int, android: String) -> LocalizedStringResource? {
+        if id == .autoFingerprint, apiMajor < firstFingerprintRequestsAPI {
+            return LocalizedStringResource("""
+                Not available on Android \(android): its fingerprint service does not tell the app when it asks \
+                for a fingerprint.
+                """, comment: "Device features: Face ID or Touch ID automatically on Android 13; the Android version")
+        }
+        guard id == .cellular, apiMajor < firstCellularAPI else { return nil }
+        return LocalizedStringResource("""
+            Not available on Android \(android): its phone service needs the modem the app gives Android 16 \
+            and later, so Android has no SIM and makes no calls.
+            """, comment: "Device features: the Virtual SIM and Calls rows on Android 13 to 15; the Android version")
+    }
+
+    /// The first API level whose fingerprint HAL (the AIDL one) logs its
+    /// sessions, which the runtime reads as the guest's fingerprint requests
+    static let firstFingerprintRequestsAPI = 34
+
+    /// The first API level whose images have the modem's radio HAL
+    static let firstCellularAPI = 36
+
     /// Face ID automatically's state: the device's biometrics first while
     /// on (refused for the app: off in iOS's Settings; not set up; none on
     /// the device; a lockout prompts, so it says nothing), then as state()

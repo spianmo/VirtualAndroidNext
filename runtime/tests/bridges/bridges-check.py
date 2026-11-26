@@ -262,6 +262,7 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         amplitude of 1..255; LatinIME's prebaked clicks (its key presses
         without the overlay) are counted and named
     bridges-check.py ime-writes <dumpsys settings> --since EPOCH --now EPOCH --uptime S --zone +HHMM
+                                [--history-records-selection [--history-before VALUE]]
         Android's input method settings (each Settings.Secure name with
         "input_method" in it: the default and the enabled input methods,
         the subtypes and their history) not written from --since on (the
@@ -274,7 +275,16 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         date +%z) is set later; they are taken in UTC or --zone, whichever
         puts every one of them between the boot (--now less --uptime, the
         guest's /proc/uptime) and --now, each within 120 s; where both do,
-        a write after --since in either fails
+        a write after --since in either fails. --history-records-selection
+        (API 33): updates of the input method subtype history alone pass
+        where the history is the value before --since (--history-before,
+        read before the overlay's APK was written; without it the fresh
+        data's "<the default input method>;-1") or that fresh value became
+        the selection alone, "<the default input method>;<its selected
+        subtype>" (Android 13's InputMethodManagerService records the
+        selection, unchanged, in the history at any package change, an
+        identity compare of the subtype it parses anew; 14 compares with
+        equals); any other history fails
     bridges-check.py notification <kernel.log> <kind> [--key K] [--field NAME=VALUE]... [--after N]
         the synthetic host's notification() calls (its lines "van-run-bridges:
         notification: <json>"), from the call after the first N on: one of
@@ -404,8 +414,10 @@ def check_ui(path: str, what: str, nav_top: int) -> int:
 def check_providers(path: str, ranchu: str, google: str) -> int:
     text = read_text(path)
     found = {}
-    for m in re.finditer(r"== Camera Provider HAL \S*?ICameraProvider/(\S+?)-\d+ \(.*?\) static info: (\d+) devices",
-                         text):
+    # an AIDL provider as <descriptor>/<instance>-<id>, a HIDL one (API 33's
+    # ranchu provider) as <instance>-<id>
+    for m in re.finditer(r"== Camera Provider HAL (?:\S*?ICameraProvider/)?(\S+?)-\d+ \(.*?\) static info: "
+                         r"(\d+) devices", text):
         found[m.group(1)] = int(m.group(2))
     say(f"camera providers: {found}")
     ok = found.get(ranchu) == 1 and found.get(google) == 0
@@ -1234,9 +1246,11 @@ def bt_start_limit(props: str) -> float:
 
 
 def bt_status(text: str) -> tuple[str | None, str | None, int | None]:
-    """dumpsys bluetooth_manager: State, mEnable, crash count"""
-    status = text.split("Bluetooth Status:", 1)
-    state = re.search(r"^\s+State:\s+(\S+)", status[1], re.M) if len(status) == 2 else None
+    """dumpsys bluetooth_manager: State, mEnable, crash count (API 37's
+    "Bluetooth Status:" with "State:", or API 33-36's "Bluetooth Status"
+    with "state:")"""
+    status = re.split(r"^Bluetooth Status:?$", text, maxsplit=1, flags=re.M)
+    state = re.search(r"^\s+[Ss]tate:\s+(\S+)", status[1], re.M) if len(status) == 2 else None
     enable = re.search(r"^\s+mEnable:(\w+)", text, re.M)
     crashed = re.search(r"^Bluetooth crashed (\d+) times", text, re.M)
     return (state.group(1) if state else None, enable.group(1) if enable else None,
@@ -1257,9 +1271,11 @@ def check_bluetooth_enable(logcat: str, props: str) -> int:
     entered = []
     timeouts = []
     for line in read_text(logcat).splitlines():
-        if "BluetoothAdapterState" not in line:
+        # API 37: "BluetoothAdapterState: ON : State entered"; 33-36:
+        # "AdapterState: ON : entered"
+        if not re.search(r"\b(Bluetooth)?AdapterState\s*:", line):
             continue
-        m = re.search(r"BluetoothAdapterState: (\w+) : State entered", line)
+        m = re.search(r"\b(?:Bluetooth)?AdapterState\s*: (\w+) : (?:State )?entered", line)
         t = logcat_time(line)
         if m and t is not None:
             entered.append((t, m.group(1)))
@@ -1295,12 +1311,19 @@ def check_bluetooth_enable(logcat: str, props: str) -> int:
 
 
 def check_bluetooth_scan(logcat: str) -> int:
+    """A discovery that started and ran to its end (at least 10 s): the
+    adapter's discoveryStateChangeCallback states (API 35 on), or the
+    stack's device search, BTA_DM_API_SEARCH_EVT to BTA_DM_SEARCH_CMPL_EVT
+    (API 34, which logs no state at the stream's level)"""
     changes = []
     for line in read_text(logcat).splitlines():
         m = re.search(r"discoveryStateChangeCallback with state:(\d)", line)
+        if not m:
+            m = re.search(r"bta_dm_search_sm_execute: state:BTA_DM_SEARCH_\w+, event:BTA_DM_(API_SEARCH|SEARCH_CMPL)_EVT",
+                          line)
         t = logcat_time(line)
         if m and t is not None:
-            changes.append((t, int(m.group(1))))
+            changes.append((t, 1 if m.group(1) in ("1", "API_SEARCH") else 0))
     for i, (t, state) in enumerate(changes):
         if state != 1:
             continue
@@ -1951,6 +1974,18 @@ HOST_VIBRATE = re.compile(r"^van-run-bridges: vibrate (\d+) ms, amplitude (\d+),
 EV_FF = 0x15
 FF_RUMBLE = 0x50
 GUEST_TIME = re.compile(r"^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
+# before API 35 a record of dumpsys vibrator_manager is "createTime: <time>,
+# ..., status: <status>, effect: ...Step{amplitude=..., frequencyHz=...,
+# duration=<ms>}..., callerInfo: CallerInfo{ ..., opPkg=<package>,
+# reason=<reason>}" (API 34) or "..., attrs: ..., opPkg: <package>, reason:
+# <reason>" (API 33)
+GUEST_TIME_OLD = re.compile(r"^createTime: (\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
+
+
+def vibration_step(line: str, duration: int) -> bool:
+    """A service record's played step of duration ms: "Step=<ms>ms(...)" or,
+    before API 35, "Step{..., duration=<ms>}"."""
+    return f"Step={duration}ms" in line or re.search(r"Step\{[^}]*\bduration=" + str(duration) + r"\}", line) is not None
 
 
 def host_vibrations(path: str) -> list[tuple[int, int, int, int]]:
@@ -1991,8 +2026,13 @@ def service_vibrations(path: str, tag: str, zone_s: int, year: int) -> list[tupl
     for line in read_text(path).splitlines():
         line = line.strip()
         m = GUEST_TIME.match(line)
-        if not m or f"reason: {tag} " not in line + " ":
+        if m and f"reason: {tag} " not in line + " ":
             continue
+        if not m:
+            m = GUEST_TIME_OLD.match(line)
+            if not m or (f"reason={tag}}}" not in line and
+                         not re.search(r"\breason: " + re.escape(tag) + r"(?:,|$)", line)):
+                continue
         mo, d, h, mi, sec, ms = (int(x) for x in m.groups())
         at = (calendar.timegm((year, mo, d, h, mi, sec, 0, 0, 0)) - zone_s) * 1000 + ms
         seen.setdefault(at, line)
@@ -2034,7 +2074,7 @@ def check_vibrate(dumpsys: str, host: str, probe: str, getevent: str, before: st
     records = service_vibrations(dumpsys, "van-bridges-test", zone_s, year)
     for at, line in records:
         say(f"VibratorManagerService at {at} ms: {line}")
-    good = [r for r in records if "forwarded_to_input_devices" in r[1] and f"Step={duration}ms" in r[1]]
+    good = [r for r in records if "forwarded_to_input_devices" in r[1] and vibration_step(r[1], duration)]
     if len(good) < count:
         say(f"FAIL: {len(good)} of the service's vibrations of {duration} ms forwarded to the input devices, "
             f"not {count}")
@@ -2109,12 +2149,21 @@ def check_keyboard_haptics(dumpsys: str, host: str, before: str, count: int, dur
     for line in read_text(dumpsys).splitlines():
         line = line.strip()
         m = GUEST_TIME.match(line)
-        if not m or f"| {LATIN_IME} (" not in line:
-            continue
-        at = m.group(0)
-        if "forwarded_to_input_devices" in line and f"played: Step={duration}ms" in line:
+        if m:
+            if f"| {LATIN_IME} (" not in line:
+                continue
+            step, baked = f"played: Step={duration}ms" in line, "played: Prebaked=" in line
+        else:
+            # before API 35: the played effect, then originalEffect
+            m = GUEST_TIME_OLD.match(line)
+            if not m or not re.search(r"\bopPkg(?:=|: )" + re.escape(LATIN_IME) + ",", line):
+                continue
+            played = line.split(", originalEffect:", 1)[0]
+            step, baked = vibration_step(played, duration), "Prebaked{" in played
+        at = "{}-{} {}:{}:{}.{}".format(*m.groups())
+        if "forwarded_to_input_devices" in line and step:
             steps.setdefault(at, line)
-        elif "played: Prebaked=" in line:
+        elif baked:
             prebaked.setdefault(at, line)
     for at, line in sorted(steps.items()):
         say(f"LatinIME at {at}: {re.sub(r' +', ' ', line)[:200]}")
@@ -2167,9 +2216,37 @@ def naive_epoch(t: str) -> int:
         tzinfo=datetime.timezone.utc).timestamp())
 
 
-def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) -> int:
+SUBTYPE_HISTORY = "input_methods" + "_subtype_history"
+
+
+def history_records_selection(text: str, before: str | None = None) -> str | None:
+    """Where the input method subtype history is Android 13's record of the
+    selection: the value before (before; unknown: the fresh data's
+    "<input method>;-1", no subtype recorded) unchanged, or that fresh
+    value become the selection ("<input method>;<subtype>") alone; the
+    change in words, else None."""
+    values = []
+    for name in ("default" + "_input_method", "selected" + "_input_method_subtype", SUBTYPE_HISTORY):
+        f = secure_setting(text, name)
+        if f is None or not f.get("value"):
+            return None
+        values.append(f["value"])
+    ime, subtype, history = values
+    fresh = f"{ime};-1"
+    was = before or fresh
+    known = "" if before else " (the fresh data's)"
+    if history == was:
+        return f"{history}, as before{known}"
+    if was == fresh and history == f"{ime};{subtype}":
+        return f"{fresh}{known} -> {history}, the selection"
+    return None
+
+
+def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str,
+                     records_selection: bool = False, history_before: str | None = None) -> int:
     zone_s = zone_offset_s(zone)
-    history = secure_history(read_text(path))
+    text = read_text(path)
+    history = secure_history(text)
     if not history:
         say("FAIL: no historical operations of the secure settings")
         return 1
@@ -2194,6 +2271,17 @@ def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) 
         say(f"the secure settings' history in {name}: {len(history)} operations from {oldest - since:+d} s of "
             f"--since; input method writes before it: {len(before)} "
             f"({', '.join(sorted({h[3] for h in before})) or 'none'})")
+        recorded = history_records_selection(text, history_before) if records_selection else None
+        if after and records_selection and all(op == "update" and n == SUBTYPE_HISTORY for _, _, op, n in after):
+            if recorded is not None:
+                for e, t, op, n in sorted(after):
+                    say(f"{t} ({e - since:+d} s) {op} {n}: {recorded} "
+                        "(API 33's record of the selection at a package change)")
+                after = []
+            else:
+                f = secure_setting(text, SUBTYPE_HISTORY)
+                say(f"FAIL: the subtype history is {f.get('value') if f else None!r}: neither "
+                    f"{history_before or 'the fresh data' + chr(39) + 's <input method>;-1'} nor the selection alone")
         if after:
             for e, t, op, n in sorted(after):
                 say(f"FAIL: {t} ({e - since:+d} s) {op} {n}")
@@ -2510,6 +2598,8 @@ def main() -> int:
     p.add_argument("--now", type=int, required=True)
     p.add_argument("--uptime", type=float, required=True)
     p.add_argument("--zone", required=True)
+    p.add_argument("--history-records-selection", action="store_true")
+    p.add_argument("--history-before")
     p = sub.add_parser("notification")
     p.add_argument("log")
     p.add_argument("kind")
@@ -2604,7 +2694,8 @@ def main() -> int:
         if a.op == "keyboard-haptics":
             return check_keyboard_haptics(a.dumpsys, a.host, a.before, a.count, a.duration)
         if a.op == "ime-writes":
-            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone)
+            return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone, a.history_records_selection,
+                                    a.history_before)
         if a.op == "modem":
             return check_modem(a.logcat, a.crash, a.props0, a.props1, a.sim)
         if a.op == "cellular-default":

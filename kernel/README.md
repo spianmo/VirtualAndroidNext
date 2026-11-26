@@ -15,7 +15,9 @@ references. It boots a static busybox `/init` and runs the Android 37
 image's toybox and mksh. With `android.fragment` it has the Android kernel
 features that need no device bus: binder (binderfs, and the misc devices of
 `binder.misc_devices=1`), ashmem, the BPF JIT facade, the module sink, the
-tagged-address ABI, dm-default-key, dm-bow and dm-user. With
+tagged-address ABI, dm-default-key, dm-bow, dm-user, xt_quota2, the
+compat mmap randomization sysctl of Android 9 to 13's init and the
+fs-verity keyring of Android 13's odsign. With
 `board.fragment` it links the device runtime (`runtime/`),
 boots from the device tree of the runtime's ranchu board (`vanrt=`) and
 drives its devices through stock drivers. With `freestanding.fragment` it
@@ -165,7 +167,7 @@ fragment has to be updated. Pending in `android.fragment` today:
 
 | Absent upstream (port from ACK or not needed) | Dependencies not met |
 |---|---|
-| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil) |
+| FUSE_BPF, INCREMENTAL_FS, NETFILTER_XT_MATCH_QTAGUID, SDCARD_FS | UCLAMP_TASK, UCLAMP_TASK_GROUP (need cpufreq's schedutil) |
 
 The peripherals' drivers, which the image loads as vendor modules that
 the module sink drops, are built in: `android.fragment` has Bluetooth (`BT`,
@@ -194,7 +196,7 @@ for it without end, about one vCPU.
 options it does not set are not available on UML (no USB, cpufreq,
 joystick or magic SysRq; MAGIC_SYSRQ and INPUT_JOYSTICK depend on `!UML`),
 toolchain options of a clang build, AArch32 options, ACK-only drivers
-(UID_SYS_STATS, CPU_FREQ_TIMES, xt_quota2), BPF_JIT_ALWAYS_ON (the JIT
+(UID_SYS_STATS, CPU_FREQ_TIMES), BPF_JIT_ALWAYS_ON (the JIT
 facade keeps the interpreter), PREEMPT (the kernels run PREEMPT_NONE) and OF
 (with the device bus). `common.fragment` leaves `CONFIG_MODULES` and
 `CONFIG_SYSVIPC` to `arm64_defconfig` (off and on); `android.fragment` turns
@@ -649,8 +651,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   (`--android`, implied by `--android-sysroot` and the android suite) also
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
-  config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
+  config binder ashmem bpf bpf-android module tagged dm misc mmap-rnd
+  quota2 fsverity-keyring android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
   k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock k4-input
   k4-battery k4-rtc k4-ports k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
@@ -743,7 +745,10 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   mac80211_hwsim among them), and runs: `k3binder` (binderfs, its
   control device and `BINDER_CTL_ADD`, a context manager and a client
   exchanging a transaction on several devices, and the misc devices only
-  with `binder.misc_devices=1`: `--misc`/`--no-misc`), `k3ashmem` (names,
+  with `binder.misc_devices=1`: `--misc`/`--no-misc`; a oneway transaction
+  to a context manager frozen with `BINDER_FREEZE`: its sender reads
+  `BR_TRANSACTION_PENDING_FROZEN`, with `binder.pending_frozen=0`
+  `BR_TRANSACTION_COMPLETE`: `--pending-frozen`/`--no-pending-frozen`), `k3ashmem` (names,
   sizes, mmap limits, `/proc/self/maps`, sharing over `SCM_RIGHTS`,
   pin/unpin/purge, `PURGE_ALL_CACHES`, `SET_PROT_MASK`), `k3bpf` (JIT
   sysctls, maps, 8192 updates in a row of a hash map without
@@ -771,7 +776,12 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   bow states and its log, user with a test daemon), `k3misc` (userfaultfd with
   `UFFD_FEATURE_SIGBUS` and a handler thread, `MREMAP_DONTUNMAP`, memfd
   seals, PSI files and a trigger, io_uring, the cgroup v2 controllers
-  (cpuset, cpu, io, memory, pids) and `cgroup.freeze`), then toybox and mksh of `/android` in a chroot on
+  (cpuset, cpu, io, memory, pids) and `cgroup.freeze`), `mmap-rnd`
+  (`vm.mmap_rnd_compat_bits` beside `vm.mmap_rnd_bits`, 16 taken and read
+  back, 10 and 17 refused), `quota2` (the `quota2` match of the IPv4 and
+  IPv6 tables, `/proc/net/xt_quota`), `fsverity-keyring` (the `.fs-verity`
+  keyring of `FS_VERITY_BUILTIN_SIGNATURES` in `/proc/keys`,
+  `fs.verity.require_signatures` 0), then toybox and mksh of `/android` in a chroot on
   binderfs and ashmem; linker64's missing-configuration warning is the only
   stderr output allowed. `k3tagged` passes unchanged on a native arm64
   Linux host; `k3dm`'s oracle is dm-crypt; `k3bpf` checks
@@ -779,7 +789,10 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
 
 - The board suite (`tests/k4/k4.sh`, after the common steps): the root
   is `vda` on `virtio2` at `a003600`, `vdd` is `virtio5` at `a003c00`, the
-  console is `hvc0`, `/dev/goldfish_pipe_dprctd`, `goldfish_sync`,
+  console is `hvc0`, the pipe's misc device (`/dev/goldfish_pipe_dprctd`,
+  or the name of `goldfish_pipe_dprctd.device_name=` on the command line,
+  then without `/dev/goldfish_pipe_dprctd`; the parameter read-only and
+  equal to it), `goldfish_sync`,
   `goldfish_address_space`, `rtc0` and `vsock` exist, the battery, pipe,
   sync, address space and PL031 devices have drivers and interrupts come
   from `van-intc`; the peripherals' drivers without their devices
@@ -1062,7 +1075,14 @@ them is `arch/um/include/shared/um_engine.h`.
   mount binderfs; a misc device is a context of its own, separate from the
   binderfs device of the same name. Android 9 and 10 (API 28, 29) need
   it; later releases mount binderfs and link `/dev/binder` to it, so they
-  must boot without it.
+  must boot without it. A oneway transaction that reaches a frozen process
+  gives its sender `BR_TRANSACTION_PENDING_FROZEN` (Linux 6.7 on); the
+  read-only parameter `binder.pending_frozen=0` (default 1) gives
+  `BR_TRANSACTION_COMPLETE` instead, as earlier kernels did, for Android
+  13 (API 33), whose libbinder does not know the newer return and fails
+  the call ("BAD COMMAND"), which ends system_server once its cached app
+  freezer froze an app the framework then calls oneway (the images
+  library's profile of 33 passes it; 14 and later handle the return).
 - ashmem: the misc device `ashmem` with the ioctl ABI of the Android common
   kernel (`drivers/staging/android/uapi/ashmem.h`); ueventd copies it to
   `/dev/ashmem<boot_id>`.
@@ -1122,6 +1142,46 @@ them is `arch/um/include/shared/um_engine.h`.
   address (TBI; branch targets take the sign extension of bit 55) and
   reports FAR with its tag, which `engine.c` untags the same way; the
   ptrace and seccomp modes get FAR untagged from the host.
+- Compat mmap randomization: the subarchitecture selects
+  `HAVE_ARCH_MMAP_RND_COMPAT_BITS` (range 11 to 16, arm64's for 4 KiB
+  pages), so `vm.mmap_rnd_compat_bits` exists beside `vm.mmap_rnd_bits`:
+  Android 9 to 13's init (`SetMmapRndBits`) writes 16 into it and reboots
+  when it is missing. No compat (AArch32) task runs, so the value is only
+  stored.
+- The goldfish pipe's misc device: `/dev/goldfish_pipe_dprctd`, which
+  Android 14 and later open; the read-only parameter
+  `goldfish_pipe_dprctd.device_name=<name>` registers it as `/dev/<name>`
+  instead (the images library passes `goldfish_pipe` for Android 9 to 13,
+  whose `libqemupipe` opens `/dev/goldfish_pipe`: the profile's
+  `transport.pipe_device`, images/README.md).
+- xt_quota2 (from the Android common kernel, `NETFILTER_XT_MATCH_QUOTA2`
+  with `_LOG`): the iptables `quota2` match of netd's bandwidth alerts and
+  quotas, its counters in `/proc/net/xt_quota/<name>`; Android 13's netd
+  sets its global alert with it, which fails without it and ends
+  system_server.
+- fs-verity built-in signatures (`FS_VERITY_BUILTIN_SIGNATURES`, which
+  selects the system data verification: asymmetric keys, X.509, PKCS#7,
+  RSA): the `.fs-verity` keyring, where Android 13's odsign adds its key
+  with `fsverity_init` (without it odsign ends at once and odrefresh does
+  not check the boot artifacts), and `fs.verity.require_signatures`, 0
+  at boot. Every level gets it, and the Android images use it as on a
+  stock kernel: 13's and 14's init loads the verified keys early
+  (`fsverity_init --load-verified-keys`) and locks the keyring after
+  odsign (`--lock`); 13's lock also sets `require_signatures` to 1, so
+  from then on a file with fs-verity but without a built-in signature
+  does not open there, while 14's leaves it 0; 15's loads the keys only
+  (`require_signatures` stays 0); 16 and 17 run neither (without the
+  option 13's, 14's and 15's `fsverity_init` failed). The Android boot test checks the value on
+  each level whose image has `su`.
+- The release: `uname -r` is the version (`6.18.64`); the early parameter
+  `uts_release_suffix=<suffix>` appends `<suffix>` to the release that
+  `uname()` and `/proc/sys/kernel/osrelease` report (the banner and the
+  modules' version magic keep it plain). The images library's profiles of
+  Android 13 and 14 pass `-mainline`: their libvintf skips the kernel
+  requirements of a mainline kernel, which list no 6.18 (without it
+  system_server shows its "internal problem with your device" dialog at
+  every boot). The common steps' `uname` check requires the suffix of the
+  command line, or none.
 - Device mapper (android.fragment): `default-key` (blk-crypto with the
   crypto API fallback, `aes-xts-plain64` and Adiantum, 512 or 4096-byte
   sectors with `iv_large_sectors`), `bow` (`/sys/block/dm-N/bow/state`
@@ -1176,8 +1236,8 @@ them is `arch/um/include/shared/um_engine.h`.
   perf events have no PMU. The android suite
   loads netbpfload's objects with its own loader, not netbpfload itself
   (no pinning, bpffs or SELinux).
-- Not ported (ACK only): FUSE_BPF, INCREMENTAL_FS, xt_quota2,
-  UID_SYS_STATS and CPU_FREQ_TIMES.
+- Not ported (ACK only): FUSE_BPF, INCREMENTAL_FS, UID_SYS_STATS and
+  CPU_FREQ_TIMES.
 - Device mapper coverage: dm-user has a smoke test only (no snapuserd),
   dm-bow no restore path, dm-default-key raw keys only (`wrappedkey_v0`
   cannot work with the software fallback).

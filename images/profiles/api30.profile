@@ -9,7 +9,9 @@ include = era-cmdline.inc
 id = api30
 api = 30
 android = 11
-tier = 2
+# Not supported (tier 0): the reason the library gives.
+tier = 0
+note = Android 11 needs the ION allocator and adb over the goldfish pipe, which the kernel and the runtime do not have
 
 [boot]
 modules_overlay = lib/modules/modules.load

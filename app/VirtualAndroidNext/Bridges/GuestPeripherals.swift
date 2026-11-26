@@ -297,6 +297,23 @@ enum GuestKeyboardChoice: String, Codable, CaseIterable, Identifiable, Sendable 
     /// VAN_VM_KEYBOARD_GUEST (2)
     var vmValue: UInt32 { self == .android ? 2 : 1 }
 
+    /// Whether the image itself shows Android's keyboard beside a hardware
+    /// keyboard: the images of Android 13 to 15 (API 33 to 35) have
+    /// show_ime_with_hard_keyboard 1 by default, a value the runtime leaves
+    /// as it is (runtime/README.md, Guest settings), so with the iOS
+    /// keyboard Android's own shows too
+    static func imageShowsAndroidKeyboard(apiMajor: Int) -> Bool { (33...35).contains(apiMajor) }
+
+    /// The keyboard choice's note for a device of `apiMajor`, nil where the
+    /// iOS keyboard hides Android's
+    static func levelNote(apiMajor: Int, android: String) -> LocalizedStringResource? {
+        guard imageShowsAndroidKeyboard(apiMajor: apiMajor) else { return nil }
+        return LocalizedStringResource("""
+            On Android \(android), Android's own keyboard also shows with the iOS keyboard: this Android \
+            turns it on beside a hardware keyboard, and the app leaves Android's setting as it is.
+            """, comment: "The keyboard choice on Android 13 to 15; the Android version")
+    }
+
     /// van/vm.h's value of an instance's keyboard: VAN_VM_KEYBOARD_DEFAULT
     /// (0) when none was chosen
     static func vmValue(_ choice: GuestKeyboardChoice?) -> UInt32 { choice?.vmValue ?? 0 }

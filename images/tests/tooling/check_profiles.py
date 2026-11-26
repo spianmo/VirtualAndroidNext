@@ -65,8 +65,11 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         major, minor = vanprofile.api_key(api)
         get = p.get
         expect(problems, pid, pid == f"api{api}", f"id should be api{api}")
-        tier = 1 if major >= 33 else 2 if major >= 30 else 3
+        # 33-37 boot (tier 1); 28-32 are unsupported with the profile's note
+        # as the reason (images/README.md, Support)
+        tier = 1 if major >= 33 else 0
         expect(problems, pid, get("profile.tier") == str(tier), f"tier {get('profile.tier')} != {tier}")
+        expect(problems, pid, bool(get("profile.note")) == (tier == 0), "a note exactly on an unsupported level")
         expect(problems, pid, get("profile.abi") == "arm64-v8a", "abi")
         expect(problems, pid, get("profile.page_size") == "4096", "page size")
         expect(problems, pid, vanprofile.section(p, "disks") == DISKS, "disk order vda..vde")
@@ -192,10 +195,23 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
             keys = {k for k, v in props.items() if v}
             expect(problems, pid, B1_PROPS <= keys and keys <= B1_PROPS | OPTIONAL_PROPS,
                    f"bootconfig keys differ from the B1 set: {sorted(keys ^ B1_PROPS - OPTIONAL_PROPS)}")
-            expect(problems, pid, get("options.no_boot_animation") == "props:debug.sf.nobootanimation=1",
-                   "no boot animation through bootconfig")
+            # 33/34 keep the boot animation: their composer crashes at the
+            # first frame without it
+            want_anim = "none" if major in (33, 34) else "props:debug.sf.nobootanimation=1"
+            expect(problems, pid, get("options.no_boot_animation") == want_anim,
+                   f"no_boot_animation {want_anim}")
             expect(problems, pid, "cgroup_disable=pressure" in get("kernel.cmdline", "").split(),
                    "cgroup_disable=pressure (stock built-in command line)")
+        # 33 and 34: a -mainline release, so that their libvintf skips the
+        # kernel requirements (kernel/README.md); no other level changes it
+        suffix = [w for w in get("kernel.cmdline", "").split() if w.startswith("uts_release_suffix=")]
+        expect(problems, pid, suffix == (["uts_release_suffix=-mainline"] if major in (33, 34) else []),
+               f"uts_release_suffix {suffix}")
+        # 33: a oneway call to a frozen process completes as before Linux 6.7
+        # (its libbinder knows no BR_TRANSACTION_PENDING_FROZEN)
+        frozen = [w for w in get("kernel.cmdline", "").split() if w.startswith("binder.pending_frozen=")]
+        expect(problems, pid, frozen == (["binder.pending_frozen=0"] if major == 33 else []),
+               f"binder.pending_frozen {frozen}")
         want_pipe = "goldfish_pipe_dprctd" if major >= 34 else "goldfish_pipe"
         expect(problems, pid, get("transport.pipe_device") == want_pipe, f"pipe device {want_pipe}")
         want_userdata = "empty_data_disk" if major >= 35 else "seed"

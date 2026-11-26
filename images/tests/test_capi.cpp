@@ -79,7 +79,8 @@ TEST(capi, catalog)
     van_img_filter_init(&f);
     f.supported_only = true;
     std::size_t n = van_img_catalog_select(cat, &f);
-    CHECK(n >= 10);
+    // the 4 KiB phone images of 33-37 (28-32 are unsupported levels)
+    CHECK(n >= 8);
     CHECK(van_img_catalog_select(cat, nullptr) > 0);
     n = van_img_catalog_select(cat, &f);
     CHECK_EQ(std::string(def.url), def_url);
@@ -89,6 +90,7 @@ TEST(capi, catalog)
         for (std::size_t i = 0; i < n; i++) {
             CHECK(van_img_catalog_result(cat, i, &info));
             CHECK(info.tier > 0);
+            CHECK(info.api_major >= 33);
             CHECK(!info.preview);
             if (i == 0 && round == 0)
                 first_url = info.url;

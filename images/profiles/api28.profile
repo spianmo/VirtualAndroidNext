@@ -12,7 +12,9 @@ include = era-cmdline.inc
 id = api28
 api = 28
 android = 9
-tier = 3
+# Not supported (tier 0): the reason the library gives.
+tier = 0
+note = Android 9's SELinux policy cannot run enforcing on this kernel
 # User builds cannot boot permissive.
 tags = default google_apis
 

@@ -254,7 +254,11 @@ int van_vm_resume(van_vm *vm);
 int van_vm_touch(van_vm *vm, const van_vm_touch_point *points, uint32_t count);
 /* Lifts every finger */
 int van_vm_release_touches(van_vm *vm);
-/* A Linux key code (KEY_*: the stock qwerty2.kl's) down (1) or up (0) */
+/* A Linux key code (KEY_*: the stock qwerty2.kl's) down (1) or up (0); on
+ * API 33 and 34 the press of KEY_DELETE, on API 33 also of KEY_COPY,
+ * KEY_PASTE and KEY_CUT and of a letter while KEY_LEFTCTRL or KEY_RIGHTCTRL
+ * is down (as Ctrl and the letter), goes through the guest's shell and
+ * returns once Android dispatched it (runtime/README.md, Input) */
 int van_vm_key(van_vm *vm, uint32_t code, int down);
 /* Committed text (an input method's): characters of the US layout as key
  * presses, one stroke at a time (the next once the guest's driver passed
@@ -1013,10 +1017,14 @@ int van_vm_files_pull(van_vm *vm, const char *guest_path, const char *host_path,
 		      void *opaque, char *error, size_t error_size);
 
 /* flags of van_vm_install_apk(): this install's dexopt with the verify
- * compiler filter (pm install --dexopt-compiler-filter verify; this
- * package's install only, the guest's defaults unchanged): an install
+ * compiler filter (pm install --dexopt-compiler-filter verify; before API
+ * 35, which has no such option, pm compile -m verify -f after the install;
+ * this package only, the guest's defaults unchanged): an install
  * whose dex2oat would not finish within installd's time limit on an
- * emulated CPU (runtime/README.md, The guest's files: big APKs) */
+ * emulated CPU (runtime/README.md, The guest's files: big APKs). Before
+ * API 35 it does not shorten the install itself, which takes the guest's
+ * own filter: an install that compiles (an APK with a profile the level
+ * reads) may still run to installd's limit (570 s) there */
 #define VAN_VM_INSTALL_VERIFY 1u
 
 typedef struct van_vm_install_result {
@@ -1025,8 +1033,9 @@ typedef struct van_vm_install_result {
 	char version[128];	/* its versionName */
 	char code[128];		/* the installer's failure code (INSTALL_FAILED_...), or empty */
 	char message[1024];	/* pm install's text ("Success", "Failure [...]") or the runtime's reason */
-	/* the installed package's dexopt status (pm art dump: "verify",
-	 * "speed-profile", ...; "run-from-apk": dex2oat did not finish), or empty */
+	/* the installed package's dexopt status (pm art dump, on API 33 its
+	 * dumpsys package: "verify", "speed-profile", ...; "run-from-apk":
+	 * dex2oat did not finish), or empty */
 	char dexopt[64];
 } van_vm_install_result;
 
@@ -1038,7 +1047,8 @@ typedef struct van_vm_install_result {
  * metadata (.dm) made of it, for the guest's ART version, in one install
  * session, so the install's dexopt compiles its startup code
  * (speed-profile; with VAN_VM_INSTALL_VERIFY the guest's later background
- * dexopt does); a .dm the guest refuses is left out (runtime/README.md,
+ * dexopt does, and before API 35 the APK goes without it); a .dm the
+ * guest refuses is left out (runtime/README.md,
  * The guest's files: baseline profiles). 0 when it installed, -1
  * otherwise (result->message says why, result->code is pm's code) */
 int van_vm_install_apk(van_vm *vm, const char *host_path, const char *guest_path, uint32_t flags,

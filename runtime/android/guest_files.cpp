@@ -1387,6 +1387,19 @@ bool make_dir(const std::string& path_in, std::string* why)
     return run(op, "mkdir -- " + quote(path), nullptr, why);
 }
 
+bool keys(const std::vector<int>& keycodes, std::string* why)
+{
+    if (keycodes.empty()) return fail("no Android key code", why);
+    std::string command = keycodes.size() == 1 ? "cmd input keyevent" : "cmd input keycombination";
+    for (int keycode : keycodes) {
+        if (keycode <= 0) return fail("not an Android key code", why);
+        command += " " + std::to_string(keycode);
+    }
+    Op op(Lane::Quick, nullptr, why);
+    if (!op.held()) return false;
+    return run(op, command, nullptr, why);
+}
+
 bool rename(const std::string& from_in, const std::string& to_in, std::string* why)
 {
     std::string from, to;
@@ -1563,6 +1576,13 @@ bool pull(const std::string& guest_in, const std::string& host, const Progress& 
     return true;
 }
 
+namespace {
+
+// pm install's --dexopt-compiler-filter is Android 15's (API 35)
+constexpr int kFirstFilterOptionApi = 35;
+
+}  // namespace
+
 bool install(const std::string& host, const std::string& guest_in, uint32_t flags, const Progress& progress,
              InstallResult* result)
 {
@@ -1605,10 +1625,22 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     std::string why;
     std::string before;
     bool ok = run(op, "pm list packages -f", &before, &why);
-    // a host APK's baseline profile as the .dm of the guest's ART version
+    // the verify filter: pm install's option from API 35 on; before, the
+    // install takes the guest's own filter and the package is compiled with
+    // verify after it (pm compile -m verify -f; one package's, the guest's
+    // defaults unchanged)
+    const bool verify = (flags & kInstallVerify) != 0;
+    const int api = ok && (verify || fd >= 0) ? guest_api(op) : 0;
+    const bool verify_after = verify && api > 0 && api < kFirstFilterOptionApi;
+    const std::string filter = verify && !verify_after ? "--dexopt-compiler-filter verify " : "";
+    // a host APK's baseline profile as the .dm of the guest's ART version;
+    // none with the verify filter before API 35, where the install's own
+    // dexopt would compile the profile's methods
     profile::DexMetadata dm;
     if (ok && fd >= 0) {
-        if (const int api = guest_api(op)) {
+        if (verify_after) {
+            dm.reason = "the verify filter before API 35";
+        } else if (api) {
             const profile::Reader read = [fd](uint64_t offset, void* buf, size_t len) {
                 size_t got = 0;
                 while (got < len) {
@@ -1660,7 +1692,6 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     int status = 0;
     std::string out;
     const auto t1 = Clock::now();
-    const std::string filter = (flags & kInstallVerify) ? "--dexopt-compiler-filter verify " : "";
     bool installed = false;  // pm's answer is in status and out
     if (with_dm) {
         bool committed = false;
@@ -1711,11 +1742,24 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
         if (run(op, "dumpsys package " + quote(r.package) + " | grep -m 1 versionName=", &dump, &why))
             r.version = parse_version(dump);
     }
+    if (verify_after && !r.package.empty()) {
+        const auto t2 = Clock::now();
+        std::string compiled;
+        const bool ok_compile = run(op, "pm compile -m verify -f " + quote(r.package), &compiled, &why, op.install);
+        if (op.rt)
+            op.rt->log("android: files: %s compiled with the verify filter after its install (API %d): %s in %.1f s",
+                       r.package.c_str(), api, ok_compile ? "Success" : "failed", seconds_since(t2));
+    }
     if (!r.package.empty()) {
         // its dexopt status (run-from-apk: dex2oat did not finish, as
-        // installd's time limit ends it)
+        // installd's time limit ends it): pm art is Android 14's ART
+        // service; Android 13's package dump has the same line in its
+        // Dexopt state
         std::string dump;
         if (run(op, "pm art dump " + quote(r.package), &dump, &why)) r.dexopt = parse_dexopt(dump);
+        if (r.dexopt.empty() &&
+            run(op, "dumpsys package " + quote(r.package) + " | grep -A 3 'Dexopt state:'", &dump, &why))
+            r.dexopt = parse_dexopt(dump);
         if (op.rt)
             op.rt->log("android: files: installed %s %s: dexopt %s", r.package.c_str(), r.version.c_str(),
                        r.dexopt.empty() ? "unknown" : r.dexopt.c_str());

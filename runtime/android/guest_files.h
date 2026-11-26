@@ -240,6 +240,13 @@ bool push(const std::string& host, const std::string& guest, const Progress& pro
 // over it)
 bool pull(const std::string& guest, const std::string& host, const Progress& progress, std::string* why);
 
+// Android key codes injected into the focused window by the guest's shell
+// (one: cmd input keyevent, down and up; more: cmd input keycombination,
+// each down in order with the meta state of those before it, then each
+// up), returning once dispatched, in the quick lane: the keys a level's
+// layout cannot give (vm_input.h, KeyRouter)
+bool keys(const std::vector<int>& keycodes, std::string* why);
+
 // The install of an APK: the host's file, pushed to /data/local/tmp, or
 // the guest's file, copied there in the guest; pm install -r -t; the
 // copy removed either way. A host APK with a usable baseline profile
@@ -248,7 +255,9 @@ bool pull(const std::string& guest, const std::string& host, const Progress& pro
 // and base.dm, install-commit); a session that fails before its commit,
 // or a commit that refuses the .dm (INSTALL_FAILED_BAD_DEX_METADATA), is
 // installed again without it
-inline constexpr uint32_t kInstallVerify = 1;  // --dexopt-compiler-filter verify (README: big APKs)
+// --dexopt-compiler-filter verify, before API 35 pm compile -m verify -f after
+// the install, which goes without a .dm there (README: big APKs)
+inline constexpr uint32_t kInstallVerify = 1;
 
 struct InstallResult {
     std::string package;  // the installed package, when found

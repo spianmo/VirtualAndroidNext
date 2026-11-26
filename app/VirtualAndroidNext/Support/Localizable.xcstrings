@@ -1172,6 +1172,28 @@
         }
       }
     },
+    "Android %@ crashes on more than one vCPU; not supported until that is fixed" : {
+      "comment" : "Unsupported image; its Android version (12 or 12L)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@ 在多个 vCPU 上运行会崩溃，修复之前暂不支持"
+          }
+        }
+      }
+    },
+    "Android %@ needs the ION memory allocator and adb over the goldfish pipe, which the app's kernel and runtime do not have" : {
+      "comment" : "Unsupported image; its Android version (11)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@ 需要 ION 内存分配器和经 goldfish 管道的 adb，应用的内核和运行时尚不具备"
+          }
+        }
+      }
+    },
     "Android app" : {
       "comment" : "File browser: a row's kind (VoiceOver)",
       "localizations" : {
@@ -4019,6 +4041,17 @@
         }
       }
     },
+    "Kept: Android 13 and 14 keep the boot animation, as their display composer crashes without it." : {
+      "comment" : "Boot plan note",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保留：Android 13 和 14 会保留开机动画，因为没有它，它们的显示合成器会崩溃。"
+          }
+        }
+      }
+    },
     "Kernel command line" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4437,6 +4470,28 @@
         }
       }
     },
+    "Not available on Android %@: its fingerprint service does not tell the app when it asks for a fingerprint." : {
+      "comment" : "Device features: Face ID or Touch ID automatically on Android 13; the Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android %@ 上不可用：它的指纹服务不会告诉 App 何时需要指纹。"
+          }
+        }
+      }
+    },
+    "Not available on Android %@: its phone service needs the modem the app gives Android 16 and later, so Android has no SIM and makes no calls." : {
+      "comment" : "Device features: the Virtual SIM and Calls rows on Android 13 to 15; the Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android %@ 上不可用：其电话服务需要应用为 Android 16 及更高版本提供的调制解调器，因此 Android 没有 SIM 卡，也无法拨打电话。"
+          }
+        }
+      }
+    },
     "Not enough free storage on this device." : {
       "comment" : "Images library error; its own words follow",
       "localizations" : {
@@ -4676,6 +4731,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开启"
+          }
+        }
+      }
+    },
+    "On Android %@, Android's own keyboard also shows with the iOS keyboard: this Android turns it on beside a hardware keyboard, and the app leaves Android's setting as it is." : {
+      "comment" : "The keyboard choice on Android 13 to 15; the Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android %@ 上，选用 iOS 键盘时 Android 自带的键盘也会显示：此版本 Android 在连接硬件键盘时也会打开它，应用不更改 Android 的这项设置。"
           }
         }
       }
@@ -6305,6 +6371,17 @@
         }
       }
     },
+    "The SELinux policy of Android %@ cannot run in enforcing mode on the app's kernel" : {
+      "comment" : "Unsupported image; its Android version (9 or 10)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android %@ 的 SELinux 策略无法在应用的内核上以强制模式运行"
+          }
+        }
+      }
+    },
     "The app has no code for this Android's processor (arm64)." : {
       "comment" : "APK install",
       "localizations" : {
@@ -7842,12 +7919,12 @@
         }
       }
     },
-    "Without the boot animation Android spends no time drawing it. Applies at the next start." : {
+    "Without the boot animation Android spends no time drawing it. Applies at the next start; Android 13 and 14 keep it, as their display composer crashes without it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭开机动画后，Android 无需花时间绘制它。下次启动时生效。"
+            "value" : "关闭开机动画后，Android 无需花时间绘制它。下次启动时生效；Android 13 和 14 会保留开机动画，因为没有它，它们的显示合成器会崩溃。"
           }
         }
       }

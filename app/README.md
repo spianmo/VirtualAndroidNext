@@ -1082,8 +1082,11 @@ to the run in progress.
   again, once per boot, while the guest's Wi-Fi is on and where the join
   changes nothing else of the network). The guest detects no captive
   portal; iOS handles a portal of the iPhone's own network.
-- Virtual SIM (the switch `cellular`): on, the guest's modem has the
-  runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
+- Virtual SIM (the switch `cellular`; on Android 13 to 15, API 33 to 35,
+  not available: their images have no radio HAL on the runtime's modem
+  port, so the row and the Calls row say so in the app's words,
+  `DeviceFeatures.unavailableReason`, and Android has no SIM): on, the
+  guest's modem has the runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
   runtime/README.md, Host bridges): a SIM ("Virtual SIM" on "Virtual
   Network", the stock emulator's network code 310 260; its IMSI, a
   made-up ICCID and a number of a fiction range; Android shows the
@@ -1161,7 +1164,9 @@ to the run in progress.
   comes back or Android starts or stops, not at each redraw). It stays
   when Face ID comes up by itself.
 - Face ID automatically (the switch, `GuestPeripheralSwitches.autoFingerprint`,
-  on by default): when the guest asks for a finger (its fingerprint HAL
+  on by default; not available on Android 13, whose fingerprint HAL
+  tells the runtime nothing: its row says so,
+  `DeviceFeatures.unavailableReason`): when the guest asks for a finger (its fingerprint HAL
   started an authenticate: the lock screen, an app's BiometricPrompt; or
   an enroll: Settings' enrolment), Face ID or Touch ID comes up by itself.
   A start whose switch is on, where Face ID or Touch ID is set up and
@@ -1456,7 +1461,21 @@ runtime's.
   keyboard's keys, the rest through the guest's clipboard and its paste
   key, every input method iOS has: Chinese, Japanese, dictation, a
   hardware keyboard). Android's own input method stays hidden, as it does
-  with a hardware keyboard (the board's virtio keyboard is one).
+  with a hardware keyboard (the board's virtio keyboard is one), except on
+  Android 13 to 15 (API 33 to 35), whose images show it beside a hardware
+  keyboard by their own default, which the runtime leaves
+  (runtime/README.md, `show_ime_with_hard_keyboard`): both keyboard
+  choices of a device of those levels carry a note that says so
+  (`GuestKeyboardChoice.levelNote`, `device.keyboard.note`,
+  `guest.settings.keyboard.note`). On API 33 and 34 the virtio keyboard's
+  key layout has no copy, paste, cut, caret and forward delete keys: the
+  runtime sends the shortcuts of the same actions instead, and the
+  forward delete through the guest's shell; on API 33, whose layout has
+  no Ctrl, also copy, paste and cut, and Ctrl with a letter (Select All's
+  Ctrl+A, a hardware keyboard's Ctrl shortcuts) through the guest's shell
+  (runtime/README.md, The in-process guest), so the iOS keyboard's
+  Chinese text (a paste), the clipboard keys and Select All work there as
+  on the later levels.
 - Android keyboard (the default): the image's input method (LatinIME on
   the stock images: Latin layouts, no Chinese input) opens inside the guest's
   display when a text field takes the focus, and its keys are touches
@@ -1628,8 +1647,10 @@ back.
   one install at a time on a background queue. A failed verification
   deletes the archive; a failed install keeps it for "Retry install". The
   archive is deleted after a successful install. Unsupported images
-  (16 KiB pages, API below 28, other form factors) are listed but cannot be
-  downloaded.
+  (16 KiB pages, API below 28, other form factors, and API 28 to 32, which
+  their profiles mark unsupported; images/README.md, Support) are listed
+  with the reason but cannot be downloaded: the library offers API 33 to
+  37.
 - Cancel deletes the job's files at once, in every phase; an install still
   running stops at its next progress call and its result is dropped (an
   image it finished installing stays installed), so the same image can be
@@ -1654,7 +1675,7 @@ delivers exactly the current ones:
 | RAM | the device's (System sheet) | profile default | `ram_mib` (0) |
 | userdata size | Settings (New device data) | profile default | `userdata_mib` (0), when the device's data is made |
 | Display | the Device tab's Resolution sheet or the guest screen's settings, for every device | Fit this screen on an iPhone, else 720 × 1280 at 320 dpi; also 720 × 1280 at 320 (interpreter runs), 1080 × 1920 at 420, 1080 × 2340 at 440 (the stock emulator's) | `skin`, `lcd_density` |
-| Boot animation | Settings | on | off: `no_boot_animation` |
+| Boot animation | Settings | on | off: `no_boot_animation`; Android 13 and 14 (API 33, 34) keep it (their profiles' `none`: the composer crashes without it), and the Device tab's boot plan says so under its Boot animation row (`LaunchOptionNotes.bootAnimation`) |
 | SELinux permissive (bring-up) | Settings | off: the profile's mode, enforcing (API 28 and 29: permissive) | on: `selinux = "permissive"`; userdebug images honour it, the Play Store images (user builds) enforce anyway |
 | Timeout multiplier (bring-up) | Settings | off | `hw_timeout_multiplier` 2, 5, 10, 20 or 50: the debug ramdisk; prepare refuses it below API 32 |
 | (no setting) | | the device's time zone | `timezone`: `TimeZone.current`'s identifier (the guest's `persist.sys.timezone`) |
@@ -2036,8 +2057,11 @@ the app's components with a literal, `String(localized:)` and
 variations. The images library's reasons why an image is not supported
 are said in the app's words (`Model/SupportReason.swift`, by the start of
 the library's text: ABI, page size, API level, no profile, form factor,
-a profile that marks its API unsupported; another reason, a profile's
-own note, as the library has it). The library's warning on a licence
+a profile that marks its API unsupported, and the notes of the profiles
+of API 28 to 32: Android 12 and 12L crash on more than one vCPU, Android
+11 needs ION and adb over the goldfish pipe, Android 9 and 10's SELinux
+policy cannot run enforcing; another reason, a profile's own note, as the
+library has it). The library's warning on a licence
 (`van_img_license_warning`: the SDK licence with its Arm
 dynamic-binary-translation clause, a preview's licence, another licence
 than the plain SDK licence) is said in the app's words too
@@ -2249,7 +2273,11 @@ tabs), as on a phone whose whole screen is Android's:
   bridges). The navigation bar (three buttons, 120 pixels) is
   drawn above the hidden home indicator's line, its keys on the screen;
   a tap on them is a tap, also over the home indicator (Touch).
-  An image without an overlay boots without it.
+  An image without an overlay boots without it: Android 13's (API 33)
+  has the framework's emulator cutout but no `pixel_8_pro` overlay of
+  SystemUI (its newest is `pixel_7_pro`), so there the status bar's
+  content starts 4 dp from the screen's edge (the runtime's log: "not in
+  this image"); Android 14 to 16 (API 34 to 36) have both.
 - Orientation, like a real phone: the guest screen stays in portrait
   and iOS never turns it (`GuestOrientation.lockPortrait`, applied by
   the `guestPortraitLock` modifier while the screen is up, answered by
@@ -2470,12 +2498,16 @@ tabs), as on a phone whose whole screen is Android's:
     with at least 16 MiB of dex code (its zip directory's `classes*.dex`)
     installs with the verify compiler filter (`VAN_VM_INSTALL_VERIFY`,
     that install only: its dex2oat could outlast installd's limit on the
-    emulated CPU), and so does any APK with a baseline profile
+    emulated CPU; on Android 13 and 14 the verify compile comes after the
+    install, which keeps the guest's own filter and so may still take up
+    to installd's limit where it compiles: runtime/README.md, big APKs),
+    and so does any APK with a baseline profile
     (`assets/dexopt/baseline.prof`, `ApkArchive.contents`): its `.dm` would
     make the install's dexopt a `speed-profile` compile, which was not
     measured on an iPhone; the `.dm` stays with the package for Android's
-    background dexopt; a result of `run-from-apk` says the app starts slowly
-    until Android compiles it.
+    background dexopt (on Android 13 and 14 the APK goes without it); a
+    result of `run-from-apk` says the app starts slowly until Android
+    compiles it.
   - File browser: Internal storage (`guest.settings.files`, disabled while
     the guest does not run) pushes the browser of the shared storage
     (`/storage/emulated/0`) in the sheet. Its header: Back
@@ -2571,6 +2603,8 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
 | `-VANIncomingCall <number>` | a simulated incoming call from `<number>` (`unknown`: no number) once Android of a start from the app runs (waited for an hour at most), after `-VANIncomingCallDelay` seconds (default 60; Host bridges, Calls) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
+| `-VANInstallImage <package path>` | the catalog's image of that path (`system-images;android-36;default;arm64-v8a`) installed through the library at launch, as the Images tab's Download after its licence (download, verification, install), then the Device tab's image, which `-VANAutoStart` then boots; its licence is accepted only when `-VANLicenseSHA1 <sha1>` names the SHA-1 of its text (as `vanimg --accept-license`); an unsupported image is refused. Each step is a line of `<logs>/launch-images.log`; the install may take 3 hours at most |
+| `-VANDeleteImage <package path>` | at launch, before `-VANInstallImage`, every installed image of that path deleted with its device, as the Images tab's Delete (`launch-images.log`); both need `-VANDataRoot` and act on that root only (without it both are refused, a line of `launch-images.log`, so a launch never deletes or replaces the user's own devices), as on-device checks of an older image use them (docs/testing.md) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |
 | `-VANAdbThisHost YES` | ADB over the network also takes computers at this host's own addresses (the Simulator's Mac; the key's approval still applies) |

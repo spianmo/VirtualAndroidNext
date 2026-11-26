@@ -21,14 +21,17 @@
 // kept going by its heartbeat, one that leaves something), free space, the
 // writes outside the storage refused; an install (the copy in
 // /data/local/tmp removed by the command's own rm, the package found by its
-// new path, its version), a refused one with pm's code; an install with
-// the .dm of the APK's baseline profile (a synthetic APK: an install
-// session with base.apk and base.dm, profile 015 for API 37 and 010 for
-// API 30, the verify filter on the session, both copies removed; a .dm
-// the commit refuses and a failed write of it (the session abandoned) or
-// of the session's creation installed again without it; another failure
-// of the commit the install's; no profile, a guest file and an unknown
-// API level without a session);
+// new path, its version; with the verify filter its option, and on API 34
+// and 33, whose pm install has none, the package compiled with verify after
+// it, on 33 its status from the package's dump), a refused one with pm's
+// code; an install with the .dm of the APK's baseline profile (a synthetic
+// APK: an install session with base.apk and base.dm, profile 015 for API
+// 37 and 010 for API 30, the verify filter on the session from API 35, none
+// with it on API 34 (compiled with verify after it), both copies removed;
+// a .dm the commit refuses and a failed write of it (the session
+// abandoned) or of the session's creation installed again without it;
+// another failure of the commit the install's; no profile, a guest file
+// and an unknown API level without a session);
 // a cancel from the progress, a stop of the run and a silent guest each
 // ending an operation within its bound; no run: refused at once. The
 // lanes, with the fake serving each connection on its own: listings, a
@@ -49,6 +52,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fcntl.h>
@@ -206,6 +210,9 @@ public:
     std::vector<std::string> commands;  // the shell's
     std::string pm_install = "Success\n";
     std::string package_after;          // the package pm install adds
+    std::string sdk = "37";             // getprop ro.build.version.sdk (empty: fails)
+    bool run_from_apk = false;          // an install's dex2oat ends at installd's limit
+    std::vector<std::string> compiled;  // pm compile -m verify -f's packages
     unsigned double_wrtes = 0;          // host WRTEs before the last one's OKAY
     unsigned connections = 0;
     unsigned max_open = 0;              // the most connections open at once
@@ -600,20 +607,33 @@ private:
             for (const auto& [name, path] : packages_) out += "package:" + path + "=" + name + "\n";
             return rc(0, out);
         }
+        // pm compile -m FILTER -f PACKAGE
+        if (w.size() == 6 && w[0] == "pm" && w[1] == "compile" && w[2] == "-m" && w[4] == "-f") {
+            compiled.push_back(w[5]);
+            filter = w[3];
+            return rc(0, "Success\n");
+        }
         if (w.size() >= 5 && w[0] == "pm" && w[1] == "install") {
             // pm install -r -t [--dexopt-compiler-filter F] APK; rc=$?; rm -f -- APK; ...
             size_t at = 4;
-            filter = "speed-profile";
-            if (w[at] == "--dexopt-compiler-filter" && at + 2 < w.size()) {
-                filter = w[at + 1];
-                at += 2;
-            }
-            installed_from = w[at];
+            filter = run_from_apk ? "run-from-apk" : "speed-profile";
             // what follows pm (; rc=$?; rm -f -- APK; (exit $rc)): its rm
             // as written, pm's status
             std::vector<std::string> tail;
             const auto semi = std::find(w.begin(), w.end(), ";");
             if (semi != w.end()) tail.assign(semi + 1, w.end());
+            if (w[at] == "--dexopt-compiler-filter" && at + 2 < w.size()) {
+                if (std::atoi(sdk.c_str()) < 35) {
+                    // Android 14's pm: an exception, nothing installed
+                    run_tail(tail);
+                    return rc(255, "Exception occurred while executing 'install':\n"
+                                   "java.lang.IllegalArgumentException: Unknown option --dexopt-compiler-filter\n"
+                                   "\tat com.android.server.pm.PackageManagerShellCommand.makeInstallParams\n");
+                }
+                filter = w[at + 1];
+                at += 2;
+            }
+            installed_from = w[at];
             if (!files.count(installed_from)) {
                 run_tail(tail);
                 return rc(1, "Failure [INSTALL_FAILED_INVALID_URI]\n");
@@ -670,9 +690,18 @@ private:
             session = 0;
             return rc(0, "Success\n");
         }
+        if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package" &&
+            std::find(w.begin(), w.end(), "Dexopt state:") != w.end()) {
+            // dumpsys package PKG | grep -A 3 'Dexopt state:'
+            return rc(0, "Dexopt state:\n  [" + w[2] + "]\n    path: /data/app/x/base.apk\n      arm64: [status=" +
+                             filter + "] [reason=install]\n");
+        }
         if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package") {
             return rc(0, "    versionName=2.5.1\n");
         }
+        // pm art: Android 14's ART service
+        if (w.size() >= 4 && w[0] == "pm" && w[1] == "art" && std::atoi(sdk.c_str()) < 34)
+            return rc(255, "Unknown command: art\n");
         if (w.size() >= 4 && w[0] == "pm" && w[1] == "art" && w[2] == "dump") {
             return rc(0, "[" + w[3] + "]\n  path: /data/app/x/base.apk\n    arm64: [status=" + filter +
                              "] [reason=install] [primary-abi]\n");
@@ -801,7 +830,6 @@ public:
     std::string filter;  // the last install's compiler filter
     uint32_t send_mode_ = 0;
     // install sessions (pm install-create, -write, -commit, -abandon)
-    std::string sdk = "37";                    // getprop ro.build.version.sdk (empty: fails)
     std::string create_reply;                  // non-empty: install-create fails with it
     std::string fail_write;                    // the part whose install-write fails
     std::string commit_reply = "Success\n";    // install-commit's answer
@@ -1256,6 +1284,34 @@ TEST(operations_over_the_guest_vsock)
     bool copied = false;
     for (const auto& c : adbd.commands) copied |= c.rfind("cp -- '" + kRoot + "/Download/app.apk' '/data/local/tmp/", 0) == 0;
     CHECK(copied);
+    CHECK(adbd.compiled.empty());
+    // Android 13 and 14 (API 33, 34): their pm install has no compiler
+    // filter option (an exception, nothing installed): the install takes
+    // the guest's own filter, here ended at installd's limit, and the
+    // package is compiled with verify after it
+    adbd.sdk = "34";
+    adbd.run_from_apk = true;
+    const size_t before_34 = adbd.commands.size();
+    play(rig, adbd, [&] { ok = fs::install("", "/sdcard/Download/app.apk", fs::kInstallVerify, phased, &r); });
+    if (!ok) std::fprintf(stderr, "install on API 34: %s\n", r.message.c_str());
+    CHECK(ok && r.package == "dev.example.app" && r.dexopt == "verify");
+    CHECK(adbd.compiled == std::vector<std::string>{"dev.example.app"});
+    bool option = false;
+    for (size_t i = before_34; i < adbd.commands.size(); i++)
+        option |= adbd.commands[i].find("--dexopt-compiler-filter") != std::string::npos;
+    CHECK(!option);
+    // without the flag on API 34: no compile after it
+    adbd.compiled.clear();
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, phased, &r); });
+    CHECK(ok && r.dexopt == "run-from-apk" && adbd.compiled.empty());
+    // Android 13 (API 33): the same, its status from the package's dump
+    // (no pm art)
+    adbd.sdk = "33";
+    play(rig, adbd, [&] { ok = fs::install("", "/sdcard/Download/app.apk", fs::kInstallVerify, phased, &r); });
+    if (!ok) std::fprintf(stderr, "install on API 33: %s\n", r.message.c_str());
+    CHECK(ok && r.dexopt == "verify" && adbd.compiled.size() == 1u);
+    adbd.sdk = "37";
+    adbd.run_from_apk = false;
     adbd.pm_install = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 1 is older than current 2]\n";
     play(rig, adbd, [&] { ok = fs::install(host, "", 0, phased, &r); });
     CHECK(!ok && r.code == "INSTALL_FAILED_VERSION_DOWNGRADE" && r.message.find("Downgrade") != std::string::npos);
@@ -1470,13 +1526,29 @@ TEST(install_with_the_baseline_profile)
     }
     CHECK(streamed_apk && streamed_dm);
 
-    // API 30: profile 010; the verify filter on the session
+    // API 30: profile 010
     adbd.sdk = "30";
     adbd.committed_dm.clear();
-    play(rig, adbd, [&] { ok = fs::install(host, "", fs::kInstallVerify, none, &r); });
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
     CHECK(ok && r.dm && r.profile.rfind("profile 010", 0) == 0);
     CHECK(primary_prof(adbd.committed_dm).compare(0, 8, std::string("pro\0" "010\0", 8)) == 0);
+    CHECK(adbd.filter == "speed-profile" && r.dexopt == "speed-profile" && no_copies_left(adbd));
+    adbd.sdk = "37";
+    // the verify filter on the session (API 35 on)
+    adbd.committed_dm.clear();
+    play(rig, adbd, [&] { ok = fs::install(host, "", fs::kInstallVerify, none, &r); });
+    CHECK(ok && r.dm && r.profile.rfind("profile 015", 0) == 0 && !adbd.committed_dm.empty());
+    CHECK(adbd.filter == "verify" && r.dexopt == "verify" && no_copies_left(adbd) && adbd.compiled.empty());
+    // the verify filter on API 34, whose pm has no option for it: no .dm
+    // (the install's own dexopt would compile its methods), the plain
+    // install compiled with verify after it
+    adbd.sdk = "34";
+    const auto sessions_34 = sessions();
+    play(rig, adbd, [&] { ok = fs::install(host, "", fs::kInstallVerify, none, &r); });
+    CHECK(ok && !r.dm && r.profile == "the verify filter before API 35" && sessions() == sessions_34);
+    CHECK(adbd.compiled == std::vector<std::string>{"dev.example.profiled"});
     CHECK(adbd.filter == "verify" && r.dexopt == "verify" && no_copies_left(adbd));
+    adbd.compiled.clear();
     adbd.sdk = "37";
 
     // the commit refuses the .dm: installed again without it

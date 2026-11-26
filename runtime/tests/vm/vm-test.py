@@ -17,13 +17,13 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
   - a tap on an empty spot of the home screen reaches the touchscreen with
     the units of the mapping (getevent) and the dispatcher at the tap's
     pixels from the virtio device (dumpsys input); a tap on the launcher's
-    Phone icon opens an activity; KEY_HOME from the keyboard returns to
-    the launcher;
+    Phone icon (its place from the window hierarchy) opens an activity;
+    KEY_HOME from the keyboard returns to the launcher;
   - text typed into the Settings search field (key presses: every
     character the US layout has, at once, with no input buffer overrun in
-    the guest's log; MOVE_HOME and MOVE_END move the caret), CJK text (the clipboard and the paste key), the host
+    the guest's log; MOVE_HOME and MOVE_END move the caret, KEY_DELETE deletes forward), CJK text (the clipboard and the paste key), the host
     clipboard pasted, and the field's text copied back to the host's
-    clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
+    clipboard (Ctrl+A from the keyboard, KEY_COPY); after a host text the same copy reaches
     the host again, and a paste of that earlier copy pastes it (not the
     host text the guest's clipboard held, nor one set right after it);
   - the probe's synthetic host peripherals (van-vm-probe --host,
@@ -43,7 +43,10 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     VAN_VM_KEYBOARD_GUEST (-1) and, with the host's, sets the shell's 1
     back to 0 within 60 s; the in-process reboot's run keeps the host's
     (the 0 read and left); the start after the stop takes
-    van_vm_host.keyboard again (1 again);
+    van_vm_host.keyboard again (1 again). An image whose own default is 1
+    (API 33 to 35; the writer "android") keeps it
+    throughout: the runtime leaves another writer's 1 (runtime/README.md,
+    Guest settings);
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
@@ -157,9 +160,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import adb  # noqa: E402  (runtime/scripts/adb.py)
 
 TOUCH_MAX = 0x7FFF
-KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_COPY, KEY_PASTE = 29, 30, 102, 133, 135
+KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_DELETE, KEY_COPY, KEY_PASTE = 29, 30, 102, 111, 133, 135
 MOVE_HOME, MOVE_END = 452, 453  # qwerty2.kl's caret keys (the host's Home and End)
-PHONE = (102.0, 1019.0)  # the launcher's hotseat Phone icon, 720x1280
+PHONE = (102.0, 1019.0)  # API 37's hotseat Phone icon, 720x1280, where the hierarchy has none
 EMPTY = (360.0, 300.0)   # an empty spot of its home screen
 # every character the text path types as keys of the US layout (vm_input.h)
 KEY_TEXT = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) not in "`~")
@@ -417,6 +420,27 @@ class Guest:
                 return node.get("text", "")
         return "(no search field)"
 
+    def launcher_icon(self, label: str) -> tuple[float, float] | None:
+        """The centre of the launcher's icon of that label (its content-desc
+        or text) in the window's hierarchy, in display pixels; None when
+        the hierarchy has none (the hotseat sits elsewhere on each
+        launcher: API 37's at y 1019, 33 and 34's lower)"""
+        out = self.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; cat /data/local/tmp/vm-ui.xml",
+                      timeout=120)
+        try:
+            root = ElementTree.fromstring(out[out.find("<?xml"):] if "<?xml" in out else out)
+        except ElementTree.ParseError:
+            return None
+        for node in root.iter("node"):
+            if node.get("package") != "com.android.launcher3" or label not in (node.get("content-desc"),
+                                                                                node.get("text")):
+                continue
+            m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if m:
+                x0, y0, x1, y1 = (int(v) for v in m.groups())
+                return ((x0 + x1) / 2, (y0 + y1) / 2)
+        return None
+
 
 def getevent(guest: Guest, device: str, seconds: int, count: int, out: list[str]) -> threading.Thread:
     """getevent of count events on device (it exits after them, which
@@ -547,8 +571,10 @@ def check_input(probe: Probe, guest: Guest) -> None:
     # the launcher's Phone icon opens the dialer (its window focused, so
     # that the tap has a window to touch)
     guest.wait("the launcher focused", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
+    phone = guest.launcher_icon("Phone") or PHONE
+    log(f"the launcher's Phone icon at {phone}")
     frames0, _ = probe.frames()
-    probe.call(f"tap {PHONE[0]} {PHONE[1]}")
+    probe.call(f"tap {phone[0]} {phone[1]}")
     guest.wait("an activity over the launcher after the tap",
                lambda: (r := guest.resumed()) and "com.android.launcher3/" not in r and r, 180, 3)
     log(f"the tap opened {guest.resumed()}")
@@ -605,14 +631,21 @@ def relaunches(logs: str) -> int:
     return logcat_lines(logs, lambda line: RELAUNCH.search(line) is not None)
 
 
-def select_all_and_copy(probe: Probe, want: str) -> None:
-    """Ctrl+A and KEY_COPY in the field: want reaches the host's clipboard"""
-    with probe.lock:
-        clips_before = len(probe.clips)
+def select_all(probe: Probe) -> None:
+    """Ctrl+A in the field from the keyboard, as the app's Select All sends
+    it (on API 33, whose key layout has no Ctrl, the runtime sends Ctrl+A
+    through the guest's shell)"""
     probe.call(f"keydown {KEY_LEFTCTRL}")
     probe.call(f"key {KEY_A}")
     probe.call(f"keyup {KEY_LEFTCTRL}")
     time.sleep(2)
+
+
+def select_all_and_copy(probe: Probe, guest: Guest, want: str) -> None:
+    """Ctrl+A and KEY_COPY in the field: want reaches the host's clipboard"""
+    with probe.lock:
+        clips_before = len(probe.clips)
+    select_all(probe)
     probe.call(f"key {KEY_COPY}")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
@@ -644,18 +677,24 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
         raise Failure(f"the guest's input buffer overran while {len(KEY_TEXT)} characters were typed")
     log(f"key presses: {len(KEY_TEXT)} characters in {took:.1f} s, all in the field, no overrun")
     # over the selection: the field then holds only what follows
-    probe.call(f"keydown {KEY_LEFTCTRL}")
-    probe.call(f"key {KEY_A}")
-    probe.call(f"keyup {KEY_LEFTCTRL}")
-    time.sleep(2)
-    # with the caret keys: "an", to the start, "V", to the end, "1"
+    select_all(probe)
+    # with the caret keys: "an", to the start, "V", to the end, "1" (on API
+    # 33 and 34 the runtime sends Alt+Left and Alt+Right for them)
     probe.text("an")
     probe.call(f"key {MOVE_HOME}")
     probe.text("V")
     probe.call(f"key {MOVE_END}")
     probe.text("1")
     field_holds(guest, "typed text with MOVE_HOME and MOVE_END", "Van1", 120)
-    log("key presses and the caret keys: the search field holds 'Van1'")
+    # the forward delete at the start (on API 33 and 34, whose layout has
+    # no FORWARD_DEL, through the guest's shell), the "V" again
+    probe.call(f"key {MOVE_HOME}")
+    probe.call(f"key {KEY_DELETE}")
+    field_holds(guest, "the forward delete at the start", "an1", 120)
+    probe.text("V")
+    probe.call(f"key {MOVE_END}")
+    field_holds(guest, "typed text after the forward delete", "Van1", 120)
+    log("key presses, the caret keys and the forward delete: the search field holds 'Van1'")
     probe.text("你好")
     field_holds(guest, "composed text", "Van1你好", 120)
     log("composed text through the clipboard and KEY_PASTE: 'Van1你好'")
@@ -665,12 +704,12 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     want = "Van1你好Zq-7"
     field_holds(guest, "the host clipboard pasted", want, 120)
     log(f"host to guest: the host clipboard pasted: {want!r}")
-    select_all_and_copy(probe, want)
+    select_all_and_copy(probe, guest, want)
     log(f"guest to host: the copied text reached the host: {want!r}")
     # the host sets another text; the same copy again reaches the host
     probe.clip("Host-M")
     time.sleep(2)
-    select_all_and_copy(probe, want)
+    select_all_and_copy(probe, guest, want)
     log("guest to host: the same copy again after a host text")
     # text over the selection (its clipboard then holds 世), then a paste of
     # the earlier copy: that copy, not 世
@@ -737,6 +776,30 @@ def check_wifi(guest: Guest, logs: str, scratch: str) -> None:
         "127.0.0.1 through 10.0.2.2")
 
 
+def ranchu_camera_instance(guest: Guest) -> str | None:
+    """The ranchu camera provider's VINTF instance: its manifest fragment's
+    <fqname> (ICameraProvider/<instance>) or, on older vendors, an
+    <instance> of its <interface>; on API 33, whose vendor declares that
+    HIDL provider in its own manifest.xml, that one's <fqname>"""
+    manifest = guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml 2>/dev/null")
+    m = re.search(r"<fqname>[^<]*ICameraProvider/(\S+?)</fqname>", manifest) or \
+        re.search(r"<name>ICameraProvider</name>\s*<instance>(\S+?)</instance>", manifest)
+    if not m:
+        own = guest.sh("cat /vendor/etc/vintf/manifest.xml")
+        m = re.search(r"<name>android\.hardware\.camera\.provider</name>\s*<transport>hwbinder</transport>\s*"
+                      r"<fqname>[^<]*ICameraProvider/(\S+?)</fqname>", own)
+    return m.group(1) if m else None
+
+
+def provider_devices(dumpsys: str, instance: str) -> int | None:
+    """The devices dumpsys media.camera lists for the provider of that
+    instance: an AIDL one as <descriptor>/<instance>-<id>, a HIDL one (API
+    33's ranchu provider) as <instance>-<id>; None without it"""
+    m = re.search(rf"== Camera Provider HAL (?:\S*?ICameraProvider/)?{re.escape(instance)}-\d+ \(.*?\) "
+                  r"static info: (\d+) devices", dumpsys)
+    return int(m.group(1)) if m else None
+
+
 def check_host(probe: Probe, guest: Guest) -> None:
     """The probe's synthetic van_vm_host (--host) in the guest: its camera
     listed by the ranchu provider (the stock fake camera off), its
@@ -745,15 +808,13 @@ def check_host(probe: Probe, guest: Guest) -> None:
     battery in dumpsys battery"""
     if guest.sh("getprop vendor.qemu.sf.fake_camera").strip() != "none":
         raise Failure("vendor.qemu.sf.fake_camera is not none with a host camera")
-    ranchu = re.search(r"<fqname>ICameraProvider/(\S+?)</fqname>",
-                       guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml"))
+    ranchu = ranchu_camera_instance(guest)
     if not ranchu:
         raise Failure("no VINTF instance of the ranchu camera provider")
-    cameras = guest.sh("dumpsys media.camera")
-    m = re.search(rf"ICameraProvider/{re.escape(ranchu.group(1))}-\d+ \(.*?\) static info: (\d+) devices", cameras)
-    if not m or m.group(1) != "1":
-        raise Failure(f"the ranchu provider ({ranchu.group(1)}) does not list the host camera")
-    log(f"host: the ranchu provider {ranchu.group(1)} lists 1 camera, fake_camera none")
+    n = provider_devices(guest.sh("dumpsys media.camera"), ranchu)
+    if n != 1:
+        raise Failure(f"the ranchu provider ({ranchu}) does not list the host camera ({n} devices)")
+    log(f"host: the ranchu provider {ranchu} lists 1 camera, fake_camera none")
 
     def accel() -> bool:
         out = guest.sh("dumpsys sensorservice")
@@ -843,9 +904,35 @@ def guest_setting(guest: Guest) -> tuple[str, str]:
     return lines[0].strip(), m.group(1) if m else ""
 
 
-def check_keyboard(probe: Probe, guest: Guest, logs: str) -> None:
+def check_keyboard(probe: Probe, guest: Guest, logs: str) -> bool:
     """The start's guest keyboard (1 by the shell), a bad value refused,
-    the host's live (the shell's 1 back to 0)"""
+    the host's live (the shell's 1 back to 0). On an image whose own
+    default is 1 (Android 13 to 15's images: the system's "android" its
+    writer) the guest keyboard leaves it, and so does the
+    host's (another writer's 1 is kept: runtime/README.md, Guest settings);
+    true on such an image"""
+    wait_setting_line(guest, logs, "", 0, 180)
+    image_default = any(line.startswith(f"van-rt: android: guest setting {IME}: 1 already (the guest's keyboard; "
+                                        "set by android, left as it is)") for line in runtime_log_lines(logs))
+    if image_default:
+        got = guest_setting(guest)
+        if got != ("1", "android"):
+            raise Failure(f"the image's own default: {IME} is {got[0]!r} by {got[1]!r}, not 1 by android")
+        log(f"keyboard: the image's own {IME} 1 (by android) left as it is")
+        try:
+            probe.call("keyboard 3")
+            raise Failure("van_vm_set_keyboard(vm, 3) did not return -1")
+        except Failure as e:
+            if "err keyboard" not in str(e):
+                raise
+        after = len(runtime_log_lines(logs))
+        probe.call("keyboard 1")
+        wait_setting_line(guest, logs, ": untouched (the host's keyboard; its 1 was set by android, not the runtime)",
+                          after, 60)
+        if guest_setting(guest) != ("1", "android"):
+            raise Failure(f"the host's keyboard changed the image's own {IME}")
+        log(f"keyboard: van_vm_set_keyboard(vm, VAN_VM_KEYBOARD_HOST) left the image's own {IME} 1")
+        return True
     wait_setting_line(guest, logs, " = 1 (the guest's keyboard", 0, 180)
     got = guest_setting(guest)
     if got != ("1", "com.android.shell"):
@@ -866,6 +953,7 @@ def check_keyboard(probe: Probe, guest: Guest, logs: str) -> None:
     if got[0] != "0":
         raise Failure(f"the host's keyboard live: {IME} is {got[0]!r}, not 0")
     log(f"keyboard: van_vm_set_keyboard(vm, VAN_VM_KEYBOARD_HOST) set {IME} to 0 in {time.monotonic() - t:.1f} s")
+    return False
 
 
 def stop_and_check_footprint(probe: Probe) -> None:
@@ -1448,10 +1536,12 @@ def files_check(args, data: str) -> int:
             raise Failure(f"a path with ..: {why}")
         log(f"refused: /data ('no access'), writes outside the storage, '..'")
 
-        # a cancelled push, then the next operation
+        # a cancelled push, then the next operation: 256 MiB, which take
+        # longer than the first report of progress (250 ms) at the 260-300
+        # MiB/s of a push on an M2 Max (64 MiB could end before it)
         big = os.path.join(host, "big.bin")
         with open(big, "wb") as f:
-            for _ in range(64):
+            for _ in range(256):
                 f.write(os.urandom(1 << 20))
         why = probe_error(probe, f"push {hexs(big)} {hexs(folder + '/big.bin')} {8 << 20}", timeout=300)
         if why != "cancelled":
@@ -1908,7 +1998,9 @@ def main() -> int:
         log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
         guest.boot(600)
         check_vcpus("first boot")
-        check_keyboard(probe, guest, logs)
+        image_default = check_keyboard(probe, guest, logs)
+        # the value the host's keyboard leaves: 0, or the image's own 1
+        host_left = ("1", "android") if image_default else ("0", "com.android.shell")
         info = probe.info()
         log(f"renderer {bytes.fromhex(info['renderer']).decode()}, display {info['display']}")
         n, number = probe.frames()
@@ -1943,10 +2035,11 @@ def main() -> int:
         if probe.frames()[0] <= frames_before:
             raise Failure("no frame after the reboot")
         check_vcpus("in-process reboot")
-        wait_setting_line(guest, logs, ": untouched (the host's keyboard; it is 0)", log_before_reboot, 180)
-        if guest_setting(guest)[0] != "0":
-            raise Failure(f"in-process reboot: {IME} is {guest_setting(guest)[0]!r}, not 0")
-        log(f"in-process reboot: the host's keyboard kept, {IME} 0 read and left")
+        wait_setting_line(guest, logs, ": untouched (the host's keyboard; its 1 was set by android, not the runtime)"
+                          if image_default else ": untouched (the host's keyboard; it is 0)", log_before_reboot, 180)
+        if guest_setting(guest)[0] != host_left[0]:
+            raise Failure(f"in-process reboot: {IME} is {guest_setting(guest)[0]!r}, not {host_left[0]}")
+        log(f"in-process reboot: the host's keyboard kept, {IME} {host_left[0]} read and left")
         info = probe.info()
         log(f"in-process reboot: run {info['boots']} booted {time.monotonic() - t1:.0f} s after the reboot")
         check_surface(probe)
@@ -1961,9 +2054,11 @@ def main() -> int:
         guest.boot(600)
         check_vcpus("start after the stop")
         # van_vm_start() takes van_vm_host.keyboard again (the logs are new)
-        wait_setting_line(guest, logs, " = 1 (the guest's keyboard", 0, 180)
-        if guest_setting(guest) != ("1", "com.android.shell"):
-            raise Failure(f"start after the stop: {IME} is {guest_setting(guest)!r}, not 1 by the shell")
+        wait_setting_line(guest, logs, ": 1 already (the guest's keyboard; set by android"
+                          if image_default else " = 1 (the guest's keyboard", 0, 180)
+        want = ("1", "android") if image_default else ("1", "com.android.shell")
+        if guest_setting(guest) != want:
+            raise Failure(f"start after the stop: {IME} is {guest_setting(guest)!r}, not 1 by {want[1]}")
         log(f"start after the stop: van_vm_host.keyboard again, {IME} 1")
         frames_before, _ = probe.frames()
         probe.call(f"tap {PHONE[0]} {PHONE[1]}")

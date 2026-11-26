@@ -228,7 +228,14 @@
 #            helper uninstalled (no user-set record left), the host's
 #            state none; on again: installed and allowed anew, connected;
 #            no crash or ANR of the helper. Before the fingerprint stage,
-#            which sets a PIN of its own
+#            which sets a PIN of its own.
+#            API 33 posts no keyboard notification and a shell post
+#            cannot carry a content intent: there a tap of a shell post
+#            is answered "no-intent" (the post kept, the helper's
+#            activity not in Recents, its log line "open
+#            com.android.shell #<hash>: no-intent" instead), and the
+#            history at a connection is a shell post left in place
+#            across the off and on at the stage's end
 #   fingerprint
 #            the guest's fingerprint requests (van_vm_host.fingerprint_request:
 #            the runtime's one logcat of the HAL's, the power service's and
@@ -350,6 +357,23 @@
 #                           [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #                           [--stages "<names>"] [--keyboard default|host|guest]
 #                           [--bluetooth on|off] [--wifi on|off] [--sim on|off]
+#
+# On the older supported levels (images/README.md, Support) not every stage
+# applies: API 33 to 35 have no radio HAL on the modem port (no modem,
+# cellular and calls stages) and no UWB port (no uwb), and their image's
+# show_ime_with_hard_keyboard is 1 (no keyboard stage: runtime-vm-darwin's
+# checks cover their keyboard); API 33's Bluetooth logs no discovery state
+# (no bluetooth stage), and its HIDL fingerprint HAL logs no session (no
+# fingerprint stage: the runtime hears no request); a caller names the
+# others with --stages. The
+# camera providers' instances are read from an <fqname> or, on 33 and 34,
+# an interface's <instance> (33's ranchu provider from the vendor's own
+# manifest.xml); before 35 the vibrate and offs stages run cmd
+# vibrator_manager as root (vibrator_cmd), on 33 the vibrate stage's
+# input method settings may have the selection recorded in their history
+# (keyboard_haptics: a package change's record, from the value before
+# the overlay or the fresh data's only), and after the notifications stage's off the
+# helper's listener keeps its user-set record.
 #
 # --bluetooth off: the synthetic host offers no LE central
 # (VAN_BRIDGES_BLUETOOTH=off), as the app's Bluetooth switch off: the
@@ -592,18 +616,32 @@ while kill -0 "$booting" 2>/dev/null; do
 done
 wait "$booting" || fail "sys.boot_completed is not 1"
 booted=$(date +%s)
+sdk=$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')
+case $sdk in ''|*[!0-9]*) fail "ro.build.version.sdk is '$sdk'" ;; esac
+# VibratorManagerService's shell command (cmd vibrator_manager): before API
+# 35 its vibrations have the usage TOUCH, which the service ignores from a
+# process in the background (status ignored_background), as the shell's
+# is: there as root, whose uid the service has no process state of (so in
+# the foreground)
+vibrator_cmd() {
+	if [ "$sdk" -lt 35 ]; then echo "su 0 cmd vibrator_manager"; else echo "cmd vibrator_manager"; fi
+}
 # The secure settings right after the runtime's keyboard haptics overlay
 # (the vibrate stage's check of Android's input method settings):
 # SettingsProvider keeps only a table's latest 20 operations, and the
 # stage may come minutes later. In the background from the boot, its own
 # adb error file; its outcome in $out/settings-overlay.{since,at,txt,done}
-# or .err
+# or .err. First, at once, the input method subtype history with the
+# guest's time of its read (settings-overlay.history: API 33's check
+# takes it as the value before the overlay where it was read before the
+# overlay's APK was written)
 overlay_snapshot() {
 	local t line apk since a
 	sadb() {
 		timeout 90 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 60 \
 			shell "$1" </dev/null 2>"$scratch/adb-snapshot.err" | tr -d '\r'
 	}
+	sadb 'echo $(date +%s) $(settings get secure input_methods_subtype_history)' >"$out/settings-overlay.history"
 	t=$(( $(date +%s) + 400 ))
 	until line=$(grep -m 1 -E '^van-rt: android: guest overlay org\.virtualandroidnext\.latinime\.haptics( installed and enabled | enabled \(installed|: enabled in the guest|: version [0-9]+, disabled| not installed|: not installed after)' \
 		"$logs/runtime.log"); do
@@ -710,8 +748,18 @@ stage_camera() {
 	local fq_r fq_g n try pics xy t new
 	[ "$(adb 'getprop vendor.qemu.sf.fake_camera' | tr -d '\r\n')" = none ] ||
 		fail "vendor.qemu.sf.fake_camera is not none"
-	fq_r=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml' | sed -n 's|.*<fqname>ICameraProvider/\(.*\)</fqname>.*|\1|p')
-	fq_g=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider*google*.xml' | sed -n 's|.*<fqname>ICameraProvider/\(.*\)</fqname>.*|\1|p')
+	# a provider's instance: its <fqname> (ICameraProvider/<instance>), or
+	# on older vendors (API 33, 34) its interface's <instance>
+	fq_r=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml' | tr -d '\r\n' |
+		sed -n -e 's|.*<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p;t' \
+			-e 's|.*<name>ICameraProvider</name> *<instance>\([^<]*\)</instance>.*|\1|p')
+	# API 33: the ranchu provider (HIDL 2.4, legacy/0) is in the vendor's
+	# own manifest, without a fragment of its own
+	[ -n "$fq_r" ] || fq_r=$(adb 'cat /vendor/etc/vintf/manifest.xml' | tr -d '\r\n' |
+		sed -n 's|.*<name>android\.hardware\.camera\.provider</name> *<transport>hwbinder</transport> *<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p')
+	fq_g=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider*google*.xml' | tr -d '\r\n' |
+		sed -n -e 's|.*<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p;t' \
+			-e 's|.*<name>ICameraProvider</name> *<instance>\([^<]*\)</instance>.*|\1|p')
 	[ -n "$fq_r" ] && [ -n "$fq_g" ] || fail "no VINTF instances of the camera providers"
 	adb 'dumpsys media.camera' >"$out/camera-0.txt"
 	python3 -I -B "$check" providers "$out/camera-0.txt" "$fq_r" "$fq_g" || fail "camera providers"
@@ -981,7 +1029,7 @@ stage_vibrate() {
 	probing=$!
 	sleep 4
 	for i in 1 2 3; do
-		adb 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 300 200' >"$out/vibrate-cmd-$i.txt"
+		adb "$(vibrator_cmd) synced -f -d van-bridges-test oneshot -a 300 200" >"$out/vibrate-cmd-$i.txt"
 		sleep 1
 	done
 	# Android writes each play (EV_FF) without a SYN_REPORT, and Linux
@@ -1003,7 +1051,7 @@ stage_vibrate() {
 	# touch and keyboard haptic feedback: Android's InputManager does not
 	# play a prebaked effect on input devices (the documented limit)
 	n0=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
-	adb 'cmd vibrator_manager synced -f -d van-bridges-test prebaked 0' >"$out/vibrate-prebaked.txt"
+	adb "$(vibrator_cmd) synced -f -d van-bridges-test prebaked 0" >"$out/vibrate-prebaked.txt"
 	sleep 2
 	n1=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
 	say "vibrate: a prebaked click: InputManager's 'not supported' warnings $n0 -> $n1"
@@ -1038,7 +1086,17 @@ keyboard_haptics() {
 	# InputMethodManagerService writes them within a second of a
 	# force-stop of the selected input method's package: the secure
 	# settings 2 s after the runtime's line (overlay_snapshot); the
-	# history's times have no zone (bridges-check.py ime-writes)
+	# history's times have no zone (bridges-check.py ime-writes). On API
+	# 33 a package change (the overlay's install and enable, as any app's)
+	# makes InputMethodManagerService record the selection, unchanged, in
+	# the subtype history (--history-records-selection): the history then
+	# is its value before the overlay (read before its APK was written),
+	# or the fresh data's "<ime>;-1" became the selection alone
+	local records=() read_at history_before
+	if [ "$sdk" -eq 33 ]; then
+		records=(--history-records-selection)
+		read -r read_at history_before <"$out/settings-overlay.history" || true
+	fi
 	t=$(( $(date +%s) + 120 ))
 	until [ -f "$out/settings-overlay.done" ] || [ -f "$out/settings-overlay.err" ]; do
 		alive
@@ -1049,8 +1107,19 @@ keyboard_haptics() {
 	since=$(cat "$out/settings-overlay.since")
 	read -r now zone up <"$out/settings-overlay.at"
 	say "vibrate: the secure settings $(( now - since )) s after the overlay's install"
+	if [ "$sdk" -eq 33 ]; then
+		case $read_at in
+		''|*[!0-9]*) say "vibrate: no read of the subtype history before the overlay: the fresh data's value taken" ;;
+		*)	if [ "$read_at" -lt "$since" ] && [ -n "$history_before" ] && [ "$history_before" != null ]; then
+				say "vibrate: the subtype history $(( since - read_at )) s before the overlay's APK: $history_before"
+				records+=(--history-before "$history_before")
+			else
+				say "vibrate: the subtype history read $(( read_at - since )) s after the overlay's APK: the fresh data's value taken"
+			fi ;;
+		esac
+	fi
 	python3 -I -B "$check" ime-writes "$out/settings-overlay.txt" --since "$since" --now "$now" --uptime "$up" \
-		--zone "$zone" || fail "the overlay's install wrote Android's input method settings"
+		--zone "$zone" ${records[@]+"${records[@]}"} || fail "the overlay's install wrote Android's input method settings"
 	# LatinIME's exits, the latest first (the stop's: USER REQUESTED, STOP APP)
 	adb 'dumpsys activity exit-info com.android.inputmethod.latin' >"$out/exit-info-latin.txt"
 	grep -m 2 -o 'reason=[0-9]* ([A-Z_ ]*) subreason=[0-9]* ([A-Z_ ]*)' "$out/exit-info-latin.txt" |
@@ -2151,7 +2220,7 @@ stage_offs() {
 	# a vibration of a minute playing (its shell command waits for it, in
 	# the background), so the run's end stops that too
 	(timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 120 \
-		shell 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 60000 200' </dev/null >/dev/null 2>&1) &
+		shell "$(vibrator_cmd) synced -f -d van-bridges-test oneshot -a 60000 200" </dev/null >/dev/null 2>&1) &
 	vibrating=$!
 	t=$(( $(date +%s) + 60 ))
 	until grep -a -q '^van-run-bridges: vibrate 60000 ms, ' "$logs/kernel.log"; do
@@ -2315,7 +2384,13 @@ notification_conversations() {
 }
 
 stage_notifications() {
-	local n0 r0 i top
+	local n0 r0 i top tapped kbd_notification=yes
+	# API 33 posts no keyboard notification ("qwerty2 configured"), and a
+	# shell post cannot carry a content intent (cmd notification post -c:
+	# the shell may not send as package android): there the tap of the
+	# keyboard notification is a tap of a shell post, answered no-intent,
+	# and the history at a connection is checked at the last one
+	[ "$sdk" -ge 34 ] || kbd_notification=no
 	# installed and allowed once the boot completed
 	notifications_logged 'helper installed and allowed \(the guest.s data had none\)' 0 240
 	await_notification 0 120 state --field state=1
@@ -2328,7 +2403,7 @@ stage_notifications() {
 	adb 'settings get secure enabled_notification_listeners' | grep -q "$helper/" ||
 		fail "notifications: enabled_notification_listeners lacks the helper"
 	# the history at the connection: Android's keyboard notification, silent
-	await_notification 0 30 posted "--key=$kbd_key" --field package=android
+	[ "$kbd_notification" = no ] || await_notification 0 30 posted "--key=$kbd_key" --field package=android
 	# no launcher icon: no MAIN/LAUNCHER activity, and not in the launcher's app list
 	adb "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER" \
 		>"$out/launcher-activities.txt"
@@ -2406,34 +2481,54 @@ stage_notifications() {
 	n0=$(notification_calls)
 	adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_bridges|2000'" >/dev/null
 	await_notification "$n0" 30 removed --key '0|com.android.shell|2020|van_bridges|2000' --field reason=18
-	# a tap of the keyboard notification: its content intent, Settings' page
-	n0=$(notification_calls)
-	printf '%s\n' "$kbd_key" >"$notification_open"
-	await_notification "$n0" 30 opened "--key=$kbd_key" --field detail=sent
-	await_notification "$n0" 30 removed "--key=$kbd_key" --field reason=10
-	t=$(( $(date +%s) + 30 ))
-	until top=$(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=') && case $top in *com.android.settings/*) true ;; *) false ;; esac; do
-		alive
-		before "$t" || fail "notifications: the tap did not bring Settings to the front ($top)"
-		sleep 1
-	done
-	say "notifications: after the tap: ${top# *}"
+	if [ "$kbd_notification" = yes ]; then
+		# a tap of the keyboard notification: its content intent, Settings' page
+		tapped=$kbd_key
+		n0=$(notification_calls)
+		printf '%s\n' "$tapped" >"$notification_open"
+		await_notification "$n0" 30 opened "--key=$tapped" --field detail=sent
+		await_notification "$n0" 30 removed "--key=$tapped" --field reason=10
+		t=$(( $(date +%s) + 30 ))
+		until top=$(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=') && case $top in *com.android.settings/*) true ;; *) false ;; esac; do
+			alive
+			before "$t" || fail "notifications: the tap did not bring Settings to the front ($top)"
+			sleep 1
+		done
+		say "notifications: after the tap: ${top# *}"
+	else
+		# a tap of a shell post (no content intent): the helper's activity
+		# claims the ticket and answers no-intent; the post stays
+		tapped='0|com.android.shell|2020|van_open|2000'
+		n0=$(notification_calls)
+		adb "cmd notification post -t 'VAN open' van_open 'VAN open'" >/dev/null
+		await_notification "$n0" 30 posted "--key=$tapped"
+		n0=$(notification_calls)
+		printf '%s\n' "$tapped" >"$notification_open"
+		await_notification "$n0" 30 opened "--key=$tapped" --field detail=no-intent
+		sleep 2
+		python3 -I -B "$check" notification "$logs/kernel.log" removed "--key=$tapped" --after "$n0" >/dev/null &&
+			fail "notifications: the tapped shell post was removed"
+		say "notifications: after the tap: $(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=' | sed 's/^ *//')"
+	fi
 	# Recents as the launcher lists them: the helper's task (excludeFromRecents) not among them
 	adb 'dumpsys activity recents' >"$out/notification-recents.txt"
 	python3 -I -B "$check" recents "$out/notification-recents.txt" --absent "$helper" ||
 		fail "notifications: the helper's activity is in Recents"
 	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	[ "$kbd_notification" = yes ] || adb "cmd notification snooze --for 3600000 '$tapped'" >/dev/null
 	# a key that is gone
 	n0=$(notification_calls)
 	printf '%s\n' '0|com.example.none|1|null|10999' >"$notification_open"
 	await_notification "$n0" 30 opened --key '0|com.example.none|1|null|10999' --field detail=gone
 	# the logs name a tapped key's package and hash, never the key (its tag is the app's string)
-	grep -a -q -F -e "$kbd_key" -e '|com.example.none|' "$logs/runtime.log" &&
+	grep -a -q -F -e "$tapped" -e '|com.example.none|' "$logs/runtime.log" &&
 		fail "notifications: the runtime log has a notification's key"
-	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -F -e "$kbd_key" -e '|com.example.none|' &&
+	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -F -e "$tapped" -e '|com.example.none|' &&
 		fail "notifications: the helper's log has a notification's key"
-	grep -a -E -m 1 '^van-rt: android: notifications: open android #[0-9a-f]{8}: sent$' "$logs/runtime.log" |
-		sed 's/^van-rt: /android-bridges-test: /' | grep . || fail "notifications: no 'open android #<hash>: sent' line"
+	local opened='open android #[0-9a-f]{8}: sent'
+	[ "$kbd_notification" = yes ] || opened='open com\.android\.shell #[0-9a-f]{8}: no-intent'
+	grep -a -E -m 1 "^van-rt: android: notifications: $opened\$" "$logs/runtime.log" |
+		sed 's/^van-rt: /android-bridges-test: /' | grep . || fail "notifications: no '$opened' line"
 	# a tap on a locked guest (a PIN) whose unlock comes 40 s later, past
 	# the 30 s in which the helper's activity claims its ticket: no answer
 	# before the unlock, then the notification's (a shell post has no
@@ -2482,6 +2577,12 @@ stage_notifications() {
 	n0=$(notification_calls)
 	adb "cmd notification allow_listener $helper/.NotificationsListener 0" >/dev/null
 	await_notification "$n0" 90 state --field state=1
+	# a post left in place for the history at the last connection (API 33)
+	if [ "$kbd_notification" = no ]; then
+		n0=$(notification_calls)
+		adb "cmd notification post -t 'VAN history' van_history 'VAN history'" >/dev/null
+		await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_history|2000'
+	fi
 	# off: uninstalled, Android's record of its access gone with it
 	n0=$(notification_calls)
 	r0=$(wc -l <"$logs/runtime.log")
@@ -2490,7 +2591,11 @@ stage_notifications() {
 	await_notification "$n0" 30 state --field state=0
 	adb "pm list packages $helper" | grep -q "^package:$helper\$" && fail "notifications: off left the helper installed"
 	listener_lines off
-	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set no ||
+	# (Android 13 and 14 keep the uninstalled listener's user-set record,
+	# which the next on takes for none)
+	set_after_off=no
+	[ "$sdk" -ge 35 ] || set_after_off=yes
+	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set "$set_after_off" ||
 		fail "notifications: off left a record of the listener"
 	# on again: installed and allowed anew
 	n0=$(notification_calls)
@@ -2498,6 +2603,11 @@ stage_notifications() {
 	echo on >"$notifications_file"
 	notifications_logged 'helper installed and allowed' "$r0" 120
 	await_notification "$n0" 60 state --field state=1
+	if [ "$kbd_notification" = no ]; then
+		# the history at this connection: the post left in place
+		await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_history|2000'
+		adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_history|2000'" >/dev/null
+	fi
 	# no crash or ANR of the helper
 	adb 'logcat -b crash -d' >"$out/notification-crash.txt"
 	grep -q "$helper" "$out/notification-crash.txt" && fail "notifications: the helper crashed"

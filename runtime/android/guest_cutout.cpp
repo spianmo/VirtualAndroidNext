@@ -218,13 +218,15 @@ std::string check_command()
 {
     // mksh and toybox; dumpsys's "Broken pipe" when grep -m1 leaves goes
     // to stderr. Display 0's part of the window manager's dump runs from
-    // its "Display: mDisplayId=0" to the next display's.
+    // its "Display: mDisplayId=0" to the next display's. The status bar's
+    // insets source is "type=statusBars" from API 34 on and
+    // "type=ITYPE_STATUS_BAR" in API 33's dump.
     return "d=$(dumpsys display 2>/dev/null | grep -m1 'DisplayDeviceInfo{.*uniqueId=\"local:' | grep -o 'cutout "
            "DisplayCutout{insets=Rect([^)]*)'); w=$(dumpsys window displays 2>/dev/null | sed -n '/Display: "
            "mDisplayId=0/,/Display: mDisplayId=[1-9]/p'); echo \"van-cutout:display:$d\"; echo "
            "\"van-cutout:window:$(printf '%s\\n' \"$w\" | grep -m1 -o "
            "'mDisplayCutout=DisplayCutout{insets=Rect([^)]*)')\"; "
-           "echo \"van-cutout:status:$(printf '%s\\n' \"$w\" | grep -m1 -o 'type=statusBars "
+           "echo \"van-cutout:status:$(printf '%s\\n' \"$w\" | grep -m1 -o -E 'type=(statusBars|ITYPE_STATUS_BAR) "
            "frame=\\[[^]]*\\]\\[[^]]*\\]')\"; echo \"van-cutout:rotation:$(printf '%s\\n' \"$w\" | grep -m1 -o "
            "'mRotation=[0-3] ')\"; echo van-cutout:end";
 }

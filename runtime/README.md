@@ -832,8 +832,23 @@ go on the kernel's command line quoted, as van-run's.
   gfx/README.md, Frames; only after guest posts), the guest's clipboard.
 - Input: touches in display pixels to the virtio touchscreen's units
   (`vm_input.h`: the nearest unit whose pixel in Android's mapping is the
-  point), Linux key codes of the stock qwerty2.kl to the virtio keyboard.
-  Committed text (`van_vm_text()`, an input method's): ASCII characters of
+  point), Linux key codes of the stock qwerty2.kl to the virtio keyboard;
+  on API 33 and 34, whose images lay that keyboard out with their own
+  `qwerty.kl` (no COPY, PASTE, CUT, MOVE_HOME, MOVE_END, FORWARD_DEL and
+  585), COPY to MOVE_END as the shortcuts of the same actions in a
+  TextView: Ctrl+C, Ctrl+V, Ctrl+X, Alt+Left and Alt+Right (`vm_input.h`,
+  `layout_events`; the paste key below too), and KEY_DELETE at its press
+  through the guest's shell, `cmd input keyevent` with Android's
+  KEYCODE_FORWARD_DEL (`shell_keycode`, `files::keys` in the files' quick
+  lane: it returns once the focused window's key was dispatched); 585,
+  which the app never sends, gives nothing there. API 33's `qwerty.kl` has no Ctrl
+  either: there COPY, PASTE and CUT go through the shell as KEYCODE_COPY,
+  KEYCODE_PASTE and KEYCODE_CUT, and the runtime keeps the Ctrl and Shift
+  keys' state (`KeyRouter`, fresh at each start): a letter pressed while
+  a Ctrl key is down goes through the shell with it, `cmd input
+  keycombination` with KEYCODE_CTRL_LEFT, KEYCODE_SHIFT_LEFT when a Shift
+  key is down, and the letter (the app's Select All, Ctrl+A; a hardware
+  keyboard's Ctrl+Z), its up to nowhere. Committed text (`van_vm_text()`, an input method's): ASCII characters of
   the US layout as key presses (Shift around the shifted ones; one stroke
   at a time, the next once the guest's driver passed the last one's events
   on to evdev and 16 ms later: a burst overruns evdev's buffer of 64
@@ -894,8 +909,8 @@ character of the US layout typed at once into the Settings search field
 (all of them in the field, no input buffer overrun in logcat), text typed
 over the selection with MOVE_HOME and MOVE_END moving the caret, CJK text
 through the paste, the host's clipboard
-pasted, the field's text copied back to the host's clipboard (Ctrl+A,
-`KEY_COPY`), the same copy again after a host text, a paste of that copy
+pasted, the field's text copied back to the host's clipboard (Ctrl+A
+from the keyboard, as the app's Select All sends it, `KEY_COPY`), the same copy again after a host text, a paste of that copy
 after the guest's clipboard held another text, not replaced by a host
 text set right after it (in a fresh, focused search
 activity; up to three times, again only after a failure while logcat shows
@@ -1026,7 +1041,8 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   `INSTALL_PARSE_FAILED_...` code, the package (the one of `pm list
   packages -f` that is new or has a new code path), its `versionName`
   (`dumpsys package`) and its dexopt status (`pm art dump`'s primary
-  ABI's `[status=...]`).
+  ABI's `[status=...]`; on Android 13, which has no `pm art`, the same
+  line of its `dumpsys package` Dexopt state).
 - Big APKs: installd ends dex2oat after 570 s whatever
   `ro.hw_timeout_multiplier` says, and on the iPhone's emulated CPU a
   large app's `speed-profile` compile (an APK with a baseline profile)
@@ -1035,7 +1051,17 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   this one install's dexopt `verify` (`pm install
   --dexopt-compiler-filter verify`): no compiled code, but verified dex
   that starts without that cost. It is a per-install option of the
-  package manager; the guest's `dalvik.vm.*` and `pm.dexopt.*` defaults
+  package manager from API 35 on; before (Android 13 and 14, whose `pm
+  install` refuses the option as unknown) the install takes the guest's
+  own filter, which for such an APK may run to installd's limit, and the
+  runtime then compiles the one package with `pm compile -m verify -f`
+  (its log line; `getprop ro.build.version.sdk` tells the level): there
+  the flag does not shorten the install itself (no option of their `pm
+  install` skips or limits its dexopt; their `pm.dexopt.install` is
+  `speed-profile`, which compiles only with a profile the level reads:
+  the image's 178 to 194 MiB WebView APK, without one, installs as
+  `verify` in 2 to 3 s on the build server; not measured on an iPhone). The
+  guest's `dalvik.vm.*` and `pm.dexopt.*` defaults
   stay as the image has them, and the guest's own background dexopt
   later compiles the package as it compiles any other. On the Mac the
   image's 215 MiB WebView APK installs with it in 6.8 s (`verify`), its
@@ -1053,7 +1079,8 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   (010 on API 28-30, 015 from API 31; no dex metadata before 28) as the one
   stored entry `primary.prof` of a zip, and pushes that `.dm` beside the
   APK. The two go in one install session: `pm install-create -r -t`
-  (with `--dexopt-compiler-filter verify` under `VAN_VM_INSTALL_VERIFY`),
+  (with `--dexopt-compiler-filter verify` under `VAN_VM_INSTALL_VERIFY`,
+  from API 35 on),
   `pm install-write -S <size> <session> base.apk <copy>` and `base.dm`,
   `pm install-commit`. The package manager keeps `base.dm` beside the
   installed APK and the install's dexopt makes it the package's reference
@@ -1071,8 +1098,11 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   dexopt compiled the package. A session that fails before its commit, or
   a commit that refuses the `.dm` (`INSTALL_FAILED_BAD_DEX_METADATA`),
   installs again without it. No `.dm` for a guest file, an APK without a profile, one
-  whose profile matches none of its code or cannot be read, or an unknown
-  API level. The log says which, with the profile's counts and the
+  whose profile matches none of its code or cannot be read, an unknown
+  API level, or an install under `VAN_VM_INSTALL_VERIFY` before API 35,
+  whose install keeps the guest's own filter and would compile the
+  profile's methods (`without a .dm (the verify filter before API 35)`;
+  the verify compile after it, as for big APKs). The log says which, with the profile's counts and the
   result's dexopt status: `android: files: install of a 10.7 MiB APK with
   a .dm of its baseline profile (profile 015: 1 dex files, 10018 hot,
   10858 startup, 10859 post-startup methods, 2937 classes): copied in
@@ -1243,7 +1273,11 @@ battery).
     host's touches), but logs each step at debug level under its tag;
     and the lock screen authenticates while the display sleeps as well (a
     rear sensor wakes it), so a request counts only while the guest is
-    awake. From the guest's boot completion on, a thread of the
+    awake. Android 13 (API 33) has a HIDL HAL instead
+    (`android.hardware.biometrics.fingerprint@2.1-service`), which logs
+    no session's steps: there the host hears no request (the app's Face
+    ID automatically says it is not available). From the guest's boot
+    completion on, a thread of the
     extension's runs one long-lived `logcat -b main,system -v tag -s
     fingerprint-service.ranchu:V PowerManagerService:I
     BiometricStateCallback:D` through the
@@ -1419,7 +1453,8 @@ battery).
     built-in display's cutout (`dumpsys display`, its
     `DisplayDeviceInfo`), and of display 0 the window manager's
     (`dumpsys window displays`, `mDisplayCutout`), the status bar's frame
-    (`type=statusBars`) and the rotation (`mRotation`). A miss is a
+    (`type=statusBars`; on API 33 `type=ITYPE_STATUS_BAR`) and the
+    rotation (`mRotation`). A miss is a
     display with a cutout and a window manager with none, or at rotation
     0 a status bar laid out shorter than the cutout's top; it is checked
     again 2 s later, then repaired once with `cmd activity update-appinfo
@@ -1713,7 +1748,9 @@ on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
 the iPhone's low window with the app's defaults (no hardware timeout
 multiplier) and SELinux enforcing, and checks with the guest's tools
-(`tests/bridges/bridges-check.py`):
+(`tests/bridges/bridges-check.py`; on API 33 to 35 the stages those
+levels have, which `--stages` names: no modem, cellular, calls, uwb and
+keyboard stages, on 33 no bluetooth and fingerprint stages either: the script's header):
 
 - bluetooth (first, by default): the controller (Bluetooth, above) turned
   on by the stack's own enable at boot (`dumpsys bluetooth_manager`:
@@ -1750,7 +1787,8 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   connection, the ATT requests and notifications, and the host's scan and
   connection are not left on;
 - camera: `vendor.qemu.sf.fake_camera` is `none`; the ranchu provider
-  (its VINTF instance) has 1 device and Google's 0; Camera2, with its
+  (its VINTF instance; on API 33 a HIDL provider in the vendor's own
+  `manifest.xml`) has 1 device and Google's 0; Camera2, with its
   camera and location permissions granted and its first-run prompt
   answered with photo locations on, shows the bars in its preview
   (`screencap`, every bar within 3 per channel), the preview stream makes
@@ -1812,7 +1850,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 - vibrate: the runtime set the guest's `vibrate_input_devices` to 1 (the
   test's fresh data never had it); three vibrations of 300 ms through
   VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
-  200`), which forwards them to the input devices, each reach the host's
+  200`; before API 35 as root, as those levels give the shell command's
+  vibrations the usage TOUCH, which the service ignores from a process in
+  the background, as the shell is), which forwards them to the input
+  devices, each reach the host's
   `vibrate()` as 300 ms at the amplitude asked for (200) within 100 ms of the
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device
@@ -1922,7 +1963,13 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   turned on again by hand (`allow_listener`): connected; off (a live
   change, the synthetic host's notifications file): the helper
   uninstalled, no record of its listener left, the state none; on again:
-  installed, allowed, connected; no crash or ANR of the helper;
+  installed, allowed, connected; no crash or ANR of the helper. API 33
+  posts no keyboard notification and a shell post cannot carry a content
+  intent (`cmd notification post -c`: the shell may not send as package
+  `android`): there the tap is of a shell post, `no-intent`, the post
+  kept and the helper's task not among Recents' (`open com.android.shell
+  #<hash>: no-intent`), and the history at a connection is a shell post
+  left in place across the off and on, at the host after the on;
 - fingerprint: the guest's fingerprint requests at the host and its
   answers with the app's prompts, no touch of the test's own but the
   panel key's: with a PIN set (`locksettings set-pin`), Settings'
@@ -2249,8 +2296,8 @@ and its data APN is the image's own (the stock emulator's network).
 | Settings.Global `captive_portal_mode` 0 (`CAPTIVE_PORTAL_MODE_IGNORE`: Android's network validation off, so a network validates without Google's probes) | the host gives the guest a network: through the Wi-Fi, its access point with an uplink (`wifi.backend`; the in-process guest's `van_vm_host.network`, the app's Wi-Fi network switch), or through the virtual SIM, its mobile data on eth0 (`ext.android.sim = on` with a `net.backend`; `van_vm_host.cellular`, the app's Virtual SIM switch), also without the Wi-Fi's uplink; written only where the guest's data never had it (once per instance's data, whichever of the two networks the run has); a network Android joined before the write validates with the old mode, from its next join on with 0 | kept, also in runs without either network; a mode set since (a user's `settings put global captive_portal_mode 1`) is kept | by the user: 2026-11-25 for the Wi-Fi where Google is unreachable; 2026-11-26 ("也关掉", off too) for the virtual SIM's mobile data without the Wi-Fi's uplink | no captive portal detection in the guest (iOS handles a portal of the iPhone's network) |
 | the Wi-Fi's saved network "AndroidWifi" joined again | with the Wi-Fi's uplink (not for the virtual SIM's mobile data alone) and `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
-| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME's process is ended once after an install or enable (`am stop-app`), so that its next process reads the value: a keyboard shown just then closes and comes back from that process, which InputMethodManagerService binds at once with the selection as it was; never a force-stop, which Android takes for the loss of the selected input method: it would choose the default input method and its subtype anew |
-| the notification helper `org.virtualandroidnext.notifications` ("VirtualAndroid notifications", zh-CN "VirtualAndroid 通知同步"; `android/helpers/notifications/`, ours): an app installed into the guest's /data as the shell user, no root, whose listener (`.NotificationsListener`) is allowed as a notification listener (`cmd notification allow_listener <component> 0`, which Android records as the user's choice), so that Android's notifications reach the host (Host bridges, notifications) | `van_vm_host.notifications` `ON` (the app's Notifications to iPhone switch, off by default), at each boot and at once on a change (`van_vm_set_notifications()`): installed where the guest's data has none or another APK than the runtime's (the package's files' SHA-256 against the embedded APK's: a newer versionCode, other bytes or a split are replaced too, so no other app of that name is ever allowed; `pm install -r`; another signer's or a newer versionCode is uninstalled first: the helper keeps no data), allowed where the user never set its access | undone by `VAN_VM_NOTIFICATIONS_OFF` (the switch off; also a start without the switch): `pm uninstall`, which drops Android's record of its access too (one that fails leaves the access as it was); a user's turn-off in Android's Settings (Notification access) is kept and never undone (the state revoked: the app's state line), also over a replacement that uninstalls; a user's uninstall, like a data reset, leaves the data without it, installed and allowed again at the next boot with `ON`; `VAN_VM_NOTIFICATIONS_DEFAULT` (never chosen, the macOS viewer) changes nothing | by the user, 2026-11-26: a helper app with a notification listener, installed and allowed automatically, without a launcher icon, the user's own turn-off respected | Android's Settings list it under Apps and on the Notification access page (hiding it there would need a system app, an image change); no launcher icon: it requests no permission and has no launcher activity (Android 10 on shows an "app details" icon only for an app that requests a permission and whose manifest enables a launcher activity by default, one hidden at run time: `LauncherAppsService.shouldShowSyntheticActivity`; the helper meets neither condition); its process runs while Android binds the listener (Android's own lifecycle for listeners); a tap of the host's copy starts its transparent activity for a moment (not in Recents) |
+| the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME's process is ended once after an install or enable (`am stop-app`), so that its next process reads the value: a keyboard shown just then closes and comes back from that process, which InputMethodManagerService binds at once with the selection as it was; never a force-stop, which Android takes for the loss of the selected input method: it would choose the default input method and its subtype anew; on API 33 its install, like any package change there, makes Android record the selection, unchanged, in Settings.Secure `input_methods_subtype_history` (the fresh data's `<ime>;-1` becomes `<ime>;<subtype>`: No input method selection is changed, below) |
+| the notification helper `org.virtualandroidnext.notifications` ("VirtualAndroid notifications", zh-CN "VirtualAndroid 通知同步"; `android/helpers/notifications/`, ours): an app installed into the guest's /data as the shell user, no root, whose listener (`.NotificationsListener`) is allowed as a notification listener (`cmd notification allow_listener <component> 0`, which Android records as the user's choice), so that Android's notifications reach the host (Host bridges, notifications) | `van_vm_host.notifications` `ON` (the app's Notifications to iPhone switch, off by default), at each boot and at once on a change (`van_vm_set_notifications()`): installed where the guest's data has none or another APK than the runtime's (the package's files' SHA-256 against the embedded APK's: a newer versionCode, other bytes or a split are replaced too, so no other app of that name is ever allowed; `pm install -r`; another signer's or a newer versionCode is uninstalled first: the helper keeps no data), allowed where the user never set its access | undone by `VAN_VM_NOTIFICATIONS_OFF` (the switch off; also a start without the switch): `pm uninstall`, which drops Android's record of its access too (one that fails leaves the access as it was; Android 13 and 14 keep its user-set record, which the next `ON`, finding no helper before its install, takes for none and allows); a user's turn-off in Android's Settings (Notification access) is kept and never undone (the state revoked: the app's state line), also over a replacement that uninstalls; a user's uninstall, like a data reset, leaves the data without it, installed and allowed again at the next boot with `ON`; `VAN_VM_NOTIFICATIONS_DEFAULT` (never chosen, the macOS viewer) changes nothing | by the user, 2026-11-26: a helper app with a notification listener, installed and allowed automatically, without a launcher icon, the user's own turn-off respected | Android's Settings list it under Apps and on the Notification access page (hiding it there would need a system app, an image change); no launcher icon: it requests no permission and has no launcher activity (Android 10 on shows an "app details" icon only for an app that requests a permission and whose manifest enables a launcher activity by default, one hidden at run time: `LauncherAppsService.shouldShowSyntheticActivity`; the helper meets neither condition); its process runs while Android binds the listener (Android's own lifecycle for listeners); a tap of the host's copy starts its transparent activity for a moment (not in Recents) |
 | Settings.Secure `show_ime_with_hard_keyboard` 1 (Android's input method, LatinIME on the stock images, shows its view on a focused field although the board's virtio keyboard is a hardware keyboard) | the guest's keyboard (`van_vm_host.keyboard` `VAN_VM_KEYBOARD_GUEST`, `van_vm_set_keyboard()`): in the app by default (every device whose keyboard the user did not choose) and with the Android keyboard chosen; written unless the value is 1 already (whoever wrote it), one decision command at each boot and at once on a change during the run; never read or written with `VAN_VM_KEYBOARD_DEFAULT`, the runtime's default for an embedder that does not choose (the macOS viewer) | undone only by the host's keyboard (`VAN_VM_KEYBOARD_HOST`, the app's iOS keyboard chosen): 0 where the value is 1 written by `com.android.shell` (the runtime's own, or a user's `adb shell settings put`); another writer's 1 (root, an app holding WRITE_SECURE_SETTINGS, Settings where it offers the toggle) and any 0 kept; nothing recorded on the host (SettingsProvider names each value's writer) | by the user, only for the keyboard option (the app's Android keyboard); as the app's default by the user's decision of 2026-11-25 | LatinIME's view covers the display's lower part on every focused field (Back hides it until the next focus); it types Latin letters only (Chinese: the iOS keyboard from the panel, or an input method the user installs in Android and picks there); the iOS keyboard sets a user's own shell-written 1 back to 0; Android's input method selection is never changed |
 | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) | by the user, for Fit this screen's display cutout (the app names them: app/README.md, Guest screen) | at most one more guest boot (`svc power reboot`) on a boot whose overlays came too late for it; the record `<instance>/guest-cutout` on the host; only overlays a boot named are changed, never Developer options' Display cutout choices or another overlay |
 | /data's ext4 grown online to the userdata disk's size (`resize2fs`, as root through `su`; the filesystem becomes `meta_bg` where it had no reserved descriptor blocks) | after the boot completed, in a run whose instance has a pending grow (`userdata-grow.json`): one try per boot, up to 3 | kept: a filesystem does not shrink; a cancel before it grew shrinks the disk back on the host (images/README.md) | a grow the user asks for (the app's Storage sheet, `vanimg grow`) is the user's action; a test grows only a scratch instance (docs/testing.md), never the user's data without the user's approval | the new groups' inode tables are written, about 1/64 of the growth allocated on the host; a pending grow keeps the disk's clone from before it until the filesystem grew |
@@ -2265,7 +2312,15 @@ takes a force-stop of the selected input method's package, its
 anew: it clears it and chooses a default input method and subtype;
 `am stop-app`, the haptics overlay's stop of LatinIME, ends the process
 without it; `repository-input-method-selection` checks every source;
-the bridges test's vibrate stage reads the settings' history), so an input
+the bridges test's vibrate stage reads the settings' history; on API 33
+any package change, the haptics overlay's install and enable or the
+notification helper's install as an app's install, update or removal,
+makes InputMethodManagerService record the selection, unchanged, in
+`input_methods_subtype_history`, whose fresh data's `<ime>;-1` then
+becomes `<ime>;<subtype>`: Android 13 takes the subtype it parses anew
+for another one, an identity compare that 14 replaced with `equals`; the
+vibrate stage passes that change or the value before the overlay and
+nothing else), so an input
 method the user installs and picks in Android stays theirs, and
 `show_ime_with_hard_keyboard` = 1 shows its view as it shows LatinIME's.
 
@@ -2592,6 +2647,15 @@ changing the setting. The keyboard (`van/vm.h`, `enum van_vm_keyboard`):
   already (whoever wrote it), set to 1.
 - `VAN_VM_KEYBOARD_HOST` (1): the setting is read and set back to 0 only
   when it is 1 written by the runtime; any other value or writer is left.
+
+On API 33 to 35 the image's own value on fresh data is 1 (its default,
+`pkg:android`; `dumpsys settings` `default:1`): the guest's keyboard finds it set
+(`1 already (... set by android, left as it is)`), and the host's leaves
+it (`untouched (the host's keyboard; its 1 was set by android, not the
+runtime)`), so Android's keyboard shows beside the host's there; the app
+says so at its keyboard choice for those levels (app/README.md,
+Keyboard). Turning the image's own 1 to 0 would be a guest change of its
+own, not in Guest settings.
 
 The runtime keeps no record of its own for it: the guest's
 SettingsProvider names each value's last writer (`dumpsys settings`,
@@ -3401,8 +3465,16 @@ and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
 of Running Android, then `screencap -p` in the guest against the
 renderer's readback of the same screen, pixel for pixel
 (`tests/png-compare.py`; the screenshot period is 1 s, and a capture
-that differs while the screen changed is taken again). Its webview stage
-(once no bug report runs) requires `ro.hardware.vulkan` empty, opens
+that differs while the screen changed is taken again). odrefresh must
+have found the image's artifacts up to date (Android 13's compiles only
+the 32-bit boot class path, which its 64-bit-only image lacks), and
+logcat must have no failed check of the vendor interface
+(`VintfObject.verifyWithoutAvb() returns` non-zero: system_server's
+"internal problem with your device" dialog). Its webview stage
+(once no bug report runs) requires `ro.boot.hardware.vulkan` empty (the
+instance names no guest Vulkan driver) and `ro.hardware.vulkan` empty,
+or the probe below given where the image's vendor names a driver itself
+(API 33 and 34's `build.prop`: `ranchu`, which answers it), opens
 Settings' third-party licences (`am start -a android.settings.LICENSE`,
 HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
 20 s and no `am_anr` of HTML Viewer or WebView in the 15 s after, and with
@@ -3464,4 +3536,10 @@ by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
 pages of `--host-page` (default 16384); the same mode runs on Linux with
 the ELF and Mesa, where the host then enforces 16 KiB pages too.
 `runtime-android-suspend-darwin` (macOS) is that boot with `--suspend
-600`.
+600`. `-DVAN_ANDROID_TIER_IMAGES=<store directories>` (a list of
+installed images of the older supported levels, 33 to 36;
+images/README.md, Support) registers the same test of each:
+`runtime-android-boot-api<level>` (the freestanding kernel of
+`VAN_KERNEL_WORK`, aarch64 Linux) and `runtime-android-boot-darwin-api<level>`
+(macOS), on 4 vCPUs with SELinux enforcing; API 33 and 34 need
+`-DVAN_TEST_VKPROBE` (their vendor's Vulkan driver).

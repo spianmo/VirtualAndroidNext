@@ -3,8 +3,9 @@
 // Why the images library does not support an image, in the user's language.
 // The library words its reason in English (images/src/catalog.cpp,
 // classify()); the app recognises each kind by the start of that text and
-// says it from its own catalog, with the image's fields. A reason of
-// another kind (a profile's own note) is shown as the library has it.
+// says it from its own catalog, with the image's fields, as it does the
+// notes of the profiles that mark a level unsupported (images/profiles,
+// API 28-32). A reason of another kind is shown as the library has it.
 import Foundation
 
 enum SupportReason {
@@ -17,6 +18,12 @@ enum SupportReason {
         case noProfile(api: String)
         case formFactor(tag: String)
         case profileUnsupported(api: String)
+        /// API 31, 32: Android 12 and 12L crash on more than one vCPU
+        case multipleVcpus
+        /// API 30: Android 11 needs ION and adb over the goldfish pipe
+        case ionAndPipeAdb
+        /// API 28, 29: their SELinux policy cannot run enforcing
+        case selinuxPolicy
     }
 
     /// The kind of the library's `reason`; nil for another (a profile's
@@ -41,6 +48,15 @@ enum SupportReason {
         let marks = "profile marks API "  // i18n-verbatim: the library's text
         if let rest = remainder(reason, after: marks), rest.hasSuffix(" unsupported") {
             return .profileUnsupported(api: String(rest.dropLast(" unsupported".count)))
+        }
+        // the notes of the profiles of 28-32 (images/profiles/api<level>.profile)
+        if reason.hasPrefix("Android 12 and 12L run corrupted on more than one vCPU") {  // i18n-verbatim: the library's text
+            return .multipleVcpus
+        }
+        if reason.hasPrefix("Android 11 needs the ION allocator") { return .ionAndPipeAdb }  // i18n-verbatim: the library's text
+        if reason.hasPrefix("Android "),  // i18n-verbatim: the library's text
+           reason.hasSuffix("SELinux policy cannot run enforcing on this kernel") {  // i18n-verbatim: the library's text
+            return .selinuxPolicy
         }
         return nil
     }
@@ -67,6 +83,15 @@ enum SupportReason {
         case .profileUnsupported(let api):
             String(localized: "The profile of API \(api) marks it unsupported",
                    comment: "Unsupported image; its API level")
+        case .multipleVcpus:
+            String(localized: "Android \(android) crashes on more than one vCPU; not supported until that is fixed",
+                   comment: "Unsupported image; its Android version (12 or 12L)")
+        case .ionAndPipeAdb:
+            String(localized: "Android \(android) needs the ION memory allocator and adb over the goldfish pipe, which the app's kernel and runtime do not have",
+                   comment: "Unsupported image; its Android version (11)")
+        case .selinuxPolicy:
+            String(localized: "The SELinux policy of Android \(android) cannot run in enforcing mode on the app's kernel",
+                   comment: "Unsupported image; its Android version (9 or 10)")
         case nil:
             reason
         }

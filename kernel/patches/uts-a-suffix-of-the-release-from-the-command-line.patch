@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Thu, 26 Nov 2026 12:00:00 +0000
+Subject: [PATCH] uts: a suffix of the release from the command line
+
+
+Android 13 and 14 check the running kernel against the kernel
+requirements of their framework compatibility matrix at every boot
+(libvintf); a kernel version their matrix does not list, as 6.18, fails
+that check and system_server shows its "internal problem with your
+device" dialog. libvintf skips the kernel requirements of a mainline
+kernel, one whose release ends in -mainline or holds -mainline-.
+
+The early parameter uts_release_suffix=<suffix> appends <suffix> to the
+release of init_uts_ns, which uname() and /proc/sys/kernel/osrelease
+report; the banner and the modules' version magic keep UTS_RELEASE. A
+boot of those images passes -mainline: the kernel is upstream Linux with
+this series, not an Android common kernel branch.
+---
+ init/version.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/init/version.c b/init/version.c
+index 0bd5c45aabc4637ec8339b2e06bc42485acc192a..926fc16c4c78a6ac549cb3c54ee6deb8285f1481 100644
+--- a/init/version.c
++++ b/init/version.c
+@@ -35,6 +35,29 @@ static int __init early_hostname(char *arg)
+ }
+ early_param("hostname", early_hostname);
+ 
++/*
++ * uts_release_suffix=<suffix>: appended to the release that uname() and
++ * /proc/sys/kernel/osrelease report (init_uts_ns), for userspace that
++ * classifies the kernel by its release string; the banner and the modules'
++ * version magic keep UTS_RELEASE. A suffix that does not fit is ignored.
++ */
++static int __init early_release_suffix(char *arg)
++{
++	size_t len = strlen(init_uts_ns.name.release);
++	size_t bufsize = sizeof(init_uts_ns.name.release) - len;
++
++	if (!arg)
++		return -EINVAL;
++	if (strlen(arg) >= bufsize) {
++		pr_warn("uts_release_suffix exceeds %zu characters and is ignored\n",
++			bufsize - 1);
++		return 0;
++	}
++	strscpy(init_uts_ns.name.release + len, arg, bufsize);
++	return 0;
++}
++early_param("uts_release_suffix", early_release_suffix);
++
+ const char linux_proc_banner[] =
+ 	"%s version %s"
+ 	" (" LINUX_COMPILE_BY "@" LINUX_COMPILE_HOST ")"

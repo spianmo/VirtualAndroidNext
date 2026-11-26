@@ -38,7 +38,13 @@ on a stand-in probe and guest with a simulated clock:
   - lanes_verdict(): listings beside a push pass with a few slow ones of a
     loaded host (2 of 62 at 1.6 s), fail behind the push (none ended
     before it), with more than one in ten over a second, or with one of
-    3 s or more.
+    3 s or more;
+  - the older levels: select_all() from the probe's keyboard, as the
+    app's Select All sends it (on API 33 the runtime routes it); the
+    ranchu camera provider's instance from its manifest fragment (API
+    37's <fqname>, 34's <instance>) or, on 33, the vendor's manifest.xml,
+    and its devices in dumpsys media.camera of an AIDL and of 33's HIDL
+    provider.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -422,7 +428,98 @@ def lanes_verdicts() -> None:
     check(got == "3 listings: median 200 ms, 90% within 300 ms, at most 300 ms", f"the summary ({got!r})")
 
 
+class ShellGuest(vt.Guest):
+    """A guest whose shell answers from a table (first matching key) and
+    records its commands"""
+
+    def __init__(self, answers: dict[str, str]) -> None:
+        super().__init__(None)
+        self.answers = answers
+        self.commands: list[str] = []
+
+    def sh(self, cmd: str, timeout: float = 60) -> str:
+        self.commands.append(cmd)
+        return next((v for k, v in self.answers.items() if k in cmd), "")
+
+
+class CallProbe:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def call(self, line: str, timeout: float = 60) -> str:
+        self.lines.append(line)
+        return "ok"
+
+
+FRAGMENT_37 = """<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.camera.provider</name>
+        <version>1</version>
+        <fqname>ICameraProvider/internal/1</fqname>
+    </hal>
+</manifest>
+"""
+FRAGMENT_34 = """<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.camera.provider</name>
+        <interface>
+            <name>ICameraProvider</name>
+            <instance>internal/1</instance>
+        </interface>
+    </hal>
+</manifest>
+"""
+MANIFEST_33 = """<manifest version="1.0" type="device" target-level="5">
+    <hal format="hidl">
+        <name>android.hardware.audio</name>
+        <transport>hwbinder</transport>
+        <fqname>@7.1::IDevicesFactory/default</fqname>
+    </hal>
+    <hal format="hidl">
+        <name>android.hardware.camera.provider</name>
+        <transport>hwbinder</transport>
+        <fqname>@2.4::ICameraProvider/legacy/0</fqname>
+    </hal>
+</manifest>
+"""
+CAMERA_DUMPSYS = """== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/0-0 (v2.0, remote) static info: 0 devices: ==
+== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/1-1 (v2.0, remote) static info: 1 devices: ==
+"""
+CAMERA_DUMPSYS_33 = """== Camera Provider HAL legacy/0-0 (v2.4, remote) static info: 1 devices: ==
+== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/0-1 (v2.0, remote) static info: 0 devices: ==
+"""
+
+
+def older_levels() -> None:
+    saved = vt.time
+    vt.time = FakeTime()
+    vt.time.sleep = lambda s: None
+    try:
+        # Ctrl+A from the probe's keyboard, as the app's Select All sends it,
+        # on every level (on API 33 the runtime routes it through the shell)
+        probe = CallProbe()
+        vt.select_all(probe)
+        check(probe.lines == ["keydown 29", "key 30", "keyup 29"],
+              f"select_all: Ctrl+A from the keyboard ({probe.lines})")
+    finally:
+        vt.time = saved
+    frag = "manifest/*camera.provider.ranchu*"
+    got = vt.ranchu_camera_instance(ShellGuest({frag: FRAGMENT_37}))
+    check(got == "internal/1", f"the ranchu provider of API 37's fragment ({got!r})")
+    got = vt.ranchu_camera_instance(ShellGuest({frag: FRAGMENT_34}))
+    check(got == "internal/1", f"the ranchu provider of API 34's fragment ({got!r})")
+    got = vt.ranchu_camera_instance(ShellGuest({frag: "", "vintf/manifest.xml": MANIFEST_33}))
+    check(got == "legacy/0", f"API 33's ranchu provider in the vendor's manifest.xml ({got!r})")
+    got = vt.ranchu_camera_instance(ShellGuest({frag: "", "vintf/manifest.xml": MANIFEST_33.replace("camera", "x")}))
+    check(got is None, f"no camera provider anywhere ({got!r})")
+    check(vt.provider_devices(CAMERA_DUMPSYS, "internal/1") == 1, "an AIDL provider's devices")
+    check(vt.provider_devices(CAMERA_DUMPSYS, "internal/0") == 0, "the other AIDL provider's devices")
+    check(vt.provider_devices(CAMERA_DUMPSYS_33, "legacy/0") == 1, "API 33's HIDL provider's devices")
+    check(vt.provider_devices(CAMERA_DUMPSYS_33, "internal/1") is None, "a provider the dump does not have")
+
+
 def main() -> int:
+    older_levels()
     probe_ends()
     replies_by_sequence()
     lanes_verdicts()

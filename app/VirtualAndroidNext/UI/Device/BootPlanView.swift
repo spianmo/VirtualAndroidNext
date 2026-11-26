@@ -51,7 +51,9 @@ struct BootPlanView: View {
                     """)
             }
             if case .ready(let plan, let json) = state {
-                BootPlanSections(plan: plan, bootJSON: json, imageTag: image.tag)
+                BootPlanSections(plan: plan, bootJSON: json, imageTag: image.tag,
+                                 bootAnimationNote: LaunchOptionNotes.bootAnimation(settings: model.settings,
+                                                                                    delivered: plan.bootAnimation))
             }
         }
         .navigationTitle("Boot plan")
@@ -64,6 +66,9 @@ struct BootPlanSections: View {
     let bootJSON: URL
     /// The installed image's primary tag.
     let imageTag: String
+    /// Why the plan keeps a boot animation Settings turned off
+    /// (LaunchOptionNotes.bootAnimation), nil when it does not.
+    var bootAnimationNote: String?
 
     var body: some View {
         let selinuxNote = LaunchOptionNotes.selinux(delivered: plan.selinux, imageTag: imageTag)
@@ -104,6 +109,12 @@ struct BootPlanSections: View {
             LabeledContent("Refresh") { Text("\(plan.display.vsync) Hz", comment: "Display refresh rate") }
             LabeledContent("Boot animation") { plan.bootAnimation ? Text("On") : Text("Off") }
                 .accessibilityIdentifier("device.bootAnimation")
+            if let bootAnimationNote {
+                Text(verbatim: bootAnimationNote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("device.bootAnimationNote")
+            }
         }
         Section("Board devices") {
             LabeledContent("Present") {

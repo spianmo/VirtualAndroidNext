@@ -30,7 +30,22 @@ check mount-tmp mount -t tmpfs tmpfs /tmp
 check dev-nodes test -c /dev/null -a -c /dev/console
 
 uname -a
-check uname [ "$(uname -m)" = aarch64 ]
+# aarch64; the release is the version (6.18.64) and the suffix of
+# uts_release_suffix= on the command line (none without it), as
+# /proc/sys/kernel/osrelease has it
+k1_uname_ok() {
+	[ "$(uname -m)" = aarch64 ] || { echo "uname: machine $(uname -m)"; return 1; }
+	suffix=
+	for w in $(cat /proc/cmdline); do
+		case $w in uts_release_suffix=*) suffix=${w#*=} ;; esac
+	done
+	release=$(uname -r)
+	[ "$(cat /proc/sys/kernel/osrelease)" = "$release" ] || { echo "uname: osrelease differs"; return 1; }
+	version=${release%"$suffix"}
+	[ "$version$suffix" = "$release" ] && echo "$version" | grep -qx '[0-9]*\.[0-9]*\.[0-9]*' ||
+		{ echo "uname: release '$release' is not the version and '$suffix'"; return 1; }
+}
+check uname k1_uname_ok
 
 cat /proc/cpuinfo
 check cpuinfo grep -q '^Features.*: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512$' /proc/cpuinfo

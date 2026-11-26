@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tooling test of runtime/tests/bridges/bridges-check.py (the bridges boot
 test's checks) on synthetic captures of the stock image's tools: a button's
-centre above the navigation bar; the camera providers; the colour bars of a
+centre above the navigation bar; the camera providers (also API 33's HIDL
+ranchu provider); the colour bars of a
 preview (and one bar off by more than the tolerance); the preview's frame
 rate and the host's frames that reached the guest (and a host that pushed
 one frame for a preview at 30 a second, a camera started again); the
@@ -34,10 +35,13 @@ vibration stopped at the run's end, or not); the
 keyboard's event device in getevent -pl; the vibrations of a stage (and one
 call too few, a wrong duration, an amplitude of 0, a vibration not
 forwarded to the input devices, a marker the guest never saw, a call that
-came more than 100 ms after the vibration, no rumble play); the soft
+came more than 100 ms after the vibration, no rumble play; API 33's
+records, of another reason; API 34's records, ignored in the background,
+of another duration); the soft
 keyboard's frame (and the hidden keyboard's bar, no keyboard); LatinIME's
 key presses as 12 ms steps at the host (and its prebaked clicks without
-the overlay, a call too few, one before the stage, an amplitude of 0); the
+the overlay, a call too few, one before the stage, an amplitude of 0; API
+33's records, 34's records and prebaked clicks); the
 audio stages: a guest playback whose tone reached the host's speaker
 with the speaker's output thread out of standby (and a playback that
 failed, a speaker that got silence or noise, a speaker thread in standby,
@@ -145,6 +149,11 @@ CAMERA = """== Camera Provider HAL android.hardware.camera.provider.ICameraProvi
       Frames produced: {n}, last timestamp: {t} ns
 """
 
+# API 33: the ranchu provider is HIDL (its instance without a descriptor)
+CAMERA_33 = """== Camera Provider HAL legacy/0-0 (v2.4, remote) static info: 1 devices: ==
+== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/0-1 (v2.0, remote) static info: 0 devices: ==
+"""
+
 
 def sensorservice(accel, gyro, mag, pressure) -> str:
     def block(name, rows):
@@ -239,6 +248,30 @@ VMS_LINE = ("    11-24 11:33:{s}  |   effect | forwarded_to_input_devices | dura
 # 2026-11-24 11:33:07.565 +0800
 VMS_T0 = 1795491187565
 
+# dumpsys vibrator_manager's record before API 35 (API 34; the shell's
+# command as root)
+VMS_LINE_34 = ("    createTime: 11-24 11:33:{s}, startTime: 11-24 11:33:{s}, endTime: 11-24 11:33:07.567, "
+               "durationMs: 2, status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=["
+               "Step{{amplitude=0.78431374, frequencyHz=0.0, duration=300}}], repeat=-1}}}}, originalEffect: null, "
+               "scale: 1.00, callerInfo: CallerInfo{{ attrs=VibrationAttributes: Usage=TOUCH Audio Usage= "
+               "USAGE_UNKNOWN Flags=1, uid=0, displayId=0, opPkg=com.android.shell, reason=van-bridges-test}}\n")
+
+# ... and on API 33 (its attributes and caller without CallerInfo)
+VMS_LINE_33 = ("    createTime: 11-24 11:33:{s}, startTime: 01-01 08:00:00.000, endTime: 11-24 11:33:07.567, "
+               "durationMs: 2, status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=["
+               "Step{{amplitude=0.78431374, frequencyHz=0.0, duration=300}}], repeat=-1}}}}, originalEffect: null, "
+               "scale: 0.00, attrs: VibrationAttributes: Usage=TOUCH Audio Usage= USAGE_UNKNOWN Flags=1, uid: 0, "
+               "displayId: 0, opPkg: com.android.shell, reason: van-bridges-test\n")
+
+
+def vms_33(*seconds: str) -> str:
+    return "  Previous vibrations for usage TOUCH:\n" + "".join(VMS_LINE_33.format(s=s) for s in seconds)
+
+
+def vms_34(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
+    return ("  Previous vibrations for usage TOUCH:\n" +
+            "".join(VMS_LINE_34.format(s=s).replace("forwarded_to_input_devices", status) for s in seconds))
+
 
 def vms(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
     return "Recent vibrations:\n" + "".join(VMS_LINE.format(s=s).replace("forwarded_to_input_devices", status)
@@ -256,6 +289,21 @@ LATIN_PREBAKED = ("    11-25 11:36:{s}  |   effect | forwarded_to_input_devices 
                   "com.android.inputmethod.latin (uid=10112, deviceId=0) | reason: performHapticFeedback(constant=3): "
                   "ViewRootImpl#performHapticFeedback | played: Prebaked=CLICK(MEDIUM, with fallback) | original: "
                   "null\n")
+
+# LatinIME's key presses before API 35 (API 34)
+LATIN_STEP_34 = ("    createTime: 11-25 11:39:{s}, startTime: 11-25 11:39:{s}, endTime: 11-25 11:39:{s}, durationMs: 12, "
+                 "status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=[Step{{amplitude=1.0, "
+                 "frequencyHz=0.0, duration=12}}], repeat=-1}}}}, originalEffect: Mono{{mEffect=Composed{{segments=["
+                 "Step{{amplitude=-1.0, frequencyHz=0.0, duration=12}}], repeat=-1}}}}, scale: 1.00, callerInfo: "
+                 "CallerInfo{{ attrs=VibrationAttributes: Usage=TOUCH Audio Usage= USAGE_UNKNOWN Flags=0, uid=10112, "
+                 "displayId=0, opPkg=com.android.inputmethod.latin, reason=null}}\n")
+LATIN_PREBAKED_34 = ("    createTime: 11-25 11:36:{s}, startTime: 11-25 11:36:{s}, endTime: 11-25 11:36:{s}, "
+                     "durationMs: 1, status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=["
+                     "Prebaked{{effect=CLICK, strength=MEDIUM, fallback=true, fallbackEffect=null}}], repeat=-1}}}}, "
+                     "originalEffect: null, scale: 1.00, callerInfo: CallerInfo{{ attrs=VibrationAttributes: "
+                     "Usage=IME Audio Usage= USAGE_UNKNOWN Flags=0, uid=10112, displayId=0, "
+                     "opPkg=com.android.inputmethod.latin, reason=performHapticFeedback(constant=3): "
+                     "ViewRootImpl#performHapticFeedback}}\n")
 
 
 def ime_window(visibility: str, region: str | None, frame: str = "[0,48][720,1280]") -> str:
@@ -298,6 +346,29 @@ Bluetooth crashed {crashed} times
 BluetoothManagerService:
   mEnable:{enable}
   mQuietEnable:false
+"""
+
+# dumpsys bluetooth_manager and the adapter's states of API 33-36
+BT_STATUS_OLD = """Bluetooth Status
+  enabled: true
+  state: {state}
+  address: XX:XX:XX:XX:71:13
+  name: Android SDK built for arm64
+
+Bluetooth crashed {crashed} times
+
+0 BLE apps registered
+
+BluetoothManagerService:
+  mEnable:{enable}
+  mQuietEnable:false
+"""
+
+BT_LOG_OLD = """11-26 22:33:57.826  1032  1032 I AdapterState: OFF : entered 
+11-26 22:33:58.274  1032  1032 I AdapterState: BLE_TURNING_ON : entered 
+11-26 22:33:58.700  1032  1032 I AdapterState: BLE_ON : entered 
+11-26 22:33:58.710  1032  1032 I AdapterState: TURNING_ON : entered 
+11-26 22:33:59.020  1032  1032 I AdapterState: ON : entered 
 """
 
 BT_LOG = """11-24 02:24:21.508  1181  1181 I BluetoothAdapterState: OFF : State entered
@@ -471,10 +542,11 @@ Historical operations
 IMMS_NAMES = ["default" + "_input_method", "selected" + "_input_method_subtype", "input_methods" + "_subtype_history"]
 
 
-def settings_history(secure: list[str]) -> str:
+def settings_history(secure: list[str], values: str = "") -> str:
     """dumpsys settings of API 37.0 r6 with the secure table's historical
     operations (newest first), an input method's name in the global table's
-    and a line of the generations after the tables"""
+    and a line of the generations after the tables; values: more lines of
+    the secure table"""
     lines = "\n".join(secure)
     return f"""CONFIG SETTINGS (user 0)
 _id:1 name:a/b pkg:android value:1
@@ -491,7 +563,7 @@ Historical operations
 
 SECURE SETTINGS (user 0)
 _id:120 name:{IMMS_NAMES[0]} pkg:android value:com.android.inputmethod.latin/.LatinIME
-Historical operations
+{values}Historical operations
 {lines}
 
 
@@ -637,6 +709,9 @@ def main() -> int:
         cam2 = write(d, "camera-2.txt", CAMERA.format(n=1820, t=358077848064))
         expect("providers", 0, ["providers", cam1, "internal/1", "internal/0"])
         expect("providers swapped", 1, ["providers", cam1, "internal/0", "internal/1"])
+        cam33 = write(d, "camera-33.txt", CAMERA_33)
+        expect("providers of API 33 (HIDL ranchu)", 0, ["providers", cam33, "legacy/0", "internal/0"])
+        expect("providers of API 33 swapped", 1, ["providers", cam33, "internal/0", "legacy/0"])
         expect("fps", 0, ["fps", cam1, cam2], "30.3 a second")
         expect("fps too low", 1, ["fps", cam1, cam2, "--min", "31"])
         expect("fps without a frame", 1, ["fps", cam1, cam1])
@@ -810,10 +885,25 @@ def main() -> int:
         expect("bluetooth off", 1, ["bluetooth-on", bt("bt-off.txt", "OFF", "false")], "not on")
         expect("bluetooth crashed", 1, ["bluetooth-on", bt("bt-crashed.txt", crashed=1)], "crashed 1 times")
         expect("bluetooth: no status", 1, ["bluetooth-on", write(d, "bt-none.txt", "")])
+        expect("bluetooth on (API 33-36)", 0, ["bluetooth-on", write(d, "bt-on-old.txt", BT_STATUS_OLD.format(
+            state="ON", enable="true", crashed=0))], "State ON, mEnable true, crashed 0 times")
+        expect("bluetooth off (API 33-36)", 1, ["bluetooth-on", write(d, "bt-off-old.txt", BT_STATUS_OLD.format(
+            state="OFF", enable="true", crashed=0))], "State OFF")
         bt_log = write(d, "bt-log.txt", BT_LOG.format(on="24.432 ", scan_end="41.197"))
         no_mult = write(d, "props-nomult.txt", "[ro.build.version.sdk]: [37]\n")
         expect("bluetooth enable", 0, ["bluetooth-enable", bt_log, no_mult],
                "BLE 0.455 s, profiles 0.488 s; the stack's limit 4 s each, the least margin 3.512 s")
+        bt_search = write(d, "bt-search.txt", (
+            "11-27 00:18:47.277  1058  1175 I bluetooth: packages/modules/Bluetooth/system/bta/dm/bta_dm_main.cc:96 "
+            "bta_dm_search_sm_execute: state:BTA_DM_SEARCH_IDLE, event:BTA_DM_API_SEARCH_EVT[0x200]\n"
+            "11-27 00:19:00.097  1058  1175 I bluetooth: packages/modules/Bluetooth/system/bta/dm/bta_dm_main.cc:96 "
+            "bta_dm_search_sm_execute: state:BTA_DM_SEARCH_ACTIVE, event:BTA_DM_DISCOVERY_RESULT_EVT[0x207]\n"
+            "11-27 00:19:00.098  1058  1175 I bluetooth: packages/modules/Bluetooth/system/bta/dm/bta_dm_main.cc:96 "
+            "bta_dm_search_sm_execute: state:BTA_DM_SEARCH_ACTIVE, event:BTA_DM_SEARCH_CMPL_EVT[0x206]\n"))
+        expect("bluetooth scan (API 34: the stack's search)", 0, ["bluetooth-scan", bt_search],
+               "discovery: started, ended 12.8 s later (2 changes)")
+        expect("bluetooth enable (API 33-36)", 0, ["bluetooth-enable", write(d, "bt-log-old.txt", BT_LOG_OLD), no_mult],
+               "BLE 0.426 s, profiles 0.310 s; the stack's limit 4 s each")
         slow = write(d, "bt-slow.txt", BT_LOG.format(on="32.610 ", scan_end="41.197"))
         expect("bluetooth enable over 4 s", 1, ["bluetooth-enable", slow, no_mult], "took 8.666 s, over the stack's 4 s")
         mult = write(d, "props-mult.txt", "[ro.hw_timeout_multiplier]: [20]\n")
@@ -1009,6 +1099,50 @@ def main() -> int:
                                             "--uptime", "75", "--zone", "CST"])
         empty = write(d, "settings-history-empty.txt", settings_history([]))
         expect("ime-writes no secure history", 1, ["ime-writes", empty, *since], "no historical operations")
+        # API 33 r2: a package change (the overlay's install and enable, any
+        # app's) makes InputMethodManagerService record the selection in the
+        # history, whose fresh data's entry is "<ime>;-1": that change, or
+        # the value before unchanged, and nothing else
+        latin = "com.android.inputmethod.latin/.LatinIME"
+
+        def selection(history: str, subtype: str = "-921088104") -> str:
+            return (f"_id:105 name:{IMMS_NAMES[1]} pkg:android value:{subtype} default:{subtype} defaultSystemSet:true\n"
+                    f"_id:112 name:{IMMS_NAMES[2]} pkg:android value:{history} default:{history} "
+                    "defaultSystemSet:true\n")
+
+        recorded = ["2026-11-25 15:12:47 persist", f"2026-11-25 15:12:47 update {IMMS_NAMES[2]}"] + boot
+        api33 = write(d, "settings-history-33.txt", settings_history(recorded, selection(f"{latin};-921088104")))
+        expect("ime-writes API 33's record of the selection", 0,
+               ["ime-writes", api33, *since, "--history-records-selection"],
+               f"{latin};-1 (the fresh data's) -> {latin};-921088104, the selection")
+        expect("ime-writes API 33's record, the value before read", 0,
+               ["ime-writes", api33, *since, "--history-records-selection", "--history-before", f"{latin};-1"],
+               f"{latin};-1 -> {latin};-921088104, the selection")
+        expect("ime-writes API 33's record, recorded before", 0,
+               ["ime-writes", api33, *since, "--history-records-selection", "--history-before",
+                f"{latin};-921088104"], f"{latin};-921088104, as before")
+        expect("ime-writes API 33's history changed from another value", 1,
+               ["ime-writes", api33, *since, "--history-records-selection", "--history-before", f"{latin};-5"],
+               "nor the selection alone")
+        longer = write(d, "settings-history-33-longer.txt",
+                       settings_history(recorded, selection(f"{latin};-921088104:com.example.ime/.Ime;7")))
+        expect("ime-writes a history with the selection first and another entry", 1,
+               ["ime-writes", longer, *since, "--history-records-selection"], "1 writes")
+        expect("ime-writes API 33's record without the option", 1, ["ime-writes", api33, *since],
+               f"(+1 s) update {IMMS_NAMES[2]}")
+        other = write(d, "settings-history-33-other.txt",
+                      settings_history(recorded, selection(f"com.example.ime/.Ime;7:{latin};-921088104")))
+        expect("ime-writes a history whose first entry is another", 1,
+               ["ime-writes", other, *since, "--history-records-selection"], "1 writes")
+        expect("ime-writes a selection rewritten, with the option", 1,
+               ["ime-writes", rewritten, *since, "--history-records-selection"], "6 writes")
+        unset = write(d, "settings-history-33-unset.txt", settings_history(recorded))
+        expect("ime-writes the option without the subtype's line", 1,
+               ["ime-writes", unset, *since, "--history-records-selection"], "1 writes")
+        old33 = write(d, "settings-history-33-late.txt",
+                      settings_history(recorded[:2], selection(f"{latin};-921088104")))
+        expect("ime-writes the option, a history after the install", 1,
+               ["ime-writes", old33, *since, "--history-records-selection"], "may have lost")
 
         gp = write(d, "getevent-p.txt", GETEVENT_P)
         expect("evdev", 0, ["evdev", gp, "qwerty2"], "/dev/input/event1")
@@ -1044,6 +1178,24 @@ def main() -> int:
                 ev, *common], "more than 100 ms")
         expect("vibrate, no rumble", 1, ["vibrate", dump, host, seen, write(d, "ev0.txt", ""), *common],
                "0 rumble plays")
+        # API 34's records
+        expect("vibrate, API 34's records", 0,
+               ["vibrate", write(d, "vms-34.txt", vms_34("07.565", "08.970", "10.329")), host, seen, ev, *common],
+               "at most 99 ms")
+        expect("vibrate, API 33's records", 0,
+               ["vibrate", write(d, "vms-33.txt", vms_33("07.565", "08.970", "10.329")), host, seen, ev, *common],
+               "at most 99 ms")
+        expect("vibrate, API 33's records of another reason", 1,
+               ["vibrate", write(d, "vms-33-other.txt", vms_33("07.565", "08.970", "10.329").replace(
+                   "reason: van-bridges-test", "reason: van-bridges-test-2")), host, seen, ev, *common],
+               "0 of the service's vibrations of 300 ms forwarded")
+        expect("vibrate, API 34's records ignored in the background", 1,
+               ["vibrate", write(d, "vms-34-bg.txt", vms_34("07.565", "08.970", "10.329", status="ignored_background")),
+                host, seen, ev, *common], "0 of the service's vibrations of 300 ms forwarded")
+        expect("vibrate, API 34's records of another duration", 1,
+               ["vibrate", write(d, "vms-34-400.txt", vms_34("07.565", "08.970", "10.329").replace(
+                   "duration=300}", "duration=400}")), host, seen, ev, *common],
+               "0 of the service's vibrations of 300 ms forwarded")
         # the calls before the stage are left out: with the first one before
         # it, the stage has a 300 ms call too few
         expect("vibrate, earlier calls left out", 1,
@@ -1080,6 +1232,21 @@ def main() -> int:
                ["keyboard-haptics", write(d, "vms-latin0.txt", "Recent vibrations:\n" + "".join(
                    LATIN_PREBAKED.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before, "--before",
                 before], "the overlay did not take")
+        latin34 = write(d, "vms-latin-34.txt", "  Previous vibrations for usage TOUCH:\n" + "".join(
+            LATIN_STEP_34.format(s=x) for x in ("05.096", "06.471", "07.860", "09.233")) +
+            "  Previous vibrations for usage IME:\n" + LATIN_PREBAKED_34.format(s="47.303"))
+        expect("keyboard-haptics, API 34's records", 0, ["keyboard-haptics", latin34, khost, "--before", before],
+               "4 Step=12ms forwarded to the input devices, 1 prebaked")
+        latin33 = write(d, "vms-latin-33.txt", "  Previous vibrations for usage TOUCH:\n" + "".join(
+            LATIN_STEP_34.format(s=x).replace("CallerInfo{ attrs=", "attrs: ").replace(", uid=10112, displayId=0, "
+            "opPkg=com.android.inputmethod.latin, reason=null}", ", uid: 10112, displayId: 0, "
+            "opPkg: com.android.inputmethod.latin, reason: null") for x in ("05.096", "06.471", "07.860", "09.233")))
+        expect("keyboard-haptics, API 33's records", 0, ["keyboard-haptics", latin33, khost, "--before", before],
+               "4 Step=12ms forwarded to the input devices, 0 prebaked")
+        expect("keyboard-haptics, API 34's prebaked clicks (no overlay)", 1,
+               ["keyboard-haptics", write(d, "vms-latin0-34.txt", "  Previous vibrations for usage IME:\n" + "".join(
+                   LATIN_PREBAKED_34.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before,
+                "--before", before], "the overlay did not take")
         expect("keyboard-haptics, a call too few", 1,
                ["keyboard-haptics", latin, write(d, "host-keys3.txt", host_vibrate(keys[:3])), "--before",
                 write(d, "host-none.txt", "")], "3 host vibrations of 12 ms")

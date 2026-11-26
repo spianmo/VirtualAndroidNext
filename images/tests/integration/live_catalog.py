@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The live SDK catalog, from Google's repository or a mirror (--mirror):
 every index parses, every arm64-v8a image is listed, the default is Android 17
-(API 37.0, default tag) and the support tiers follow the profiles. Exits 77
+(API 37.0, default tag) and the support tiers follow the profiles (28-32 unsupported with a reason). Exits 77
 (skipped) when the repository is not reachable; curl honours https_proxy."""
 from __future__ import annotations
 
@@ -61,11 +61,14 @@ def main() -> int:
         problems.append("catalog does not name API 37.0 default as the default")
     for api in ["28", "29", "30", "31", "32", "33", "34", "35", "36", "37.0"]:
         p = by_path.get(f"system-images;android-{api};default;arm64-v8a")
-        want = 1 if int(api.split(".")[0]) >= 33 else 2 if int(api.split(".")[0]) >= 30 else 3
+        # 33-37 tier 1; 28-32 unsupported with their profile's note as the reason
+        want = 1 if int(api.split(".")[0]) >= 33 else 0
         if not p:
             problems.append(f"no default arm64 image for API {api}")
         elif p["tier"] != want:
             problems.append(f"API {api}: tier {p['tier']}, expected {want}")
+        elif want == 0 and not p.get("reason"):
+            problems.append(f"API {api}: unsupported without a reason")
         elif not p["url"].startswith(mirror):
             problems.append(f"API {api}: URL {p['url']} is not on the mirror")
     for i in arm64:

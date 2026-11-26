@@ -59,8 +59,10 @@
 // userdata's record dropped), the command and its markers (also as a
 // scripted adbd answers them), the overlays recorded after an answer (a
 // change the overlay service refused tried again), when the guest boots
-// once more. After the boot: the check's command, its lines as a good and
-// a bad boot give them (also over a scripted adbd), what is a miss, and
+// once more. After the boot: the check's command (also run by the host's
+// /bin/sh on API 33's and 34's dumps, whose status bar sources differ),
+// its lines as a good and a bad boot give them (also over a scripted
+// adbd), what is a miss, and
 // the steps that follow (one repair at most, every path bounded, a repair
 // command that did not run never taken for a repair); those steps over a
 // run (run_verify: the commands it runs, its log lines; also over a
@@ -2033,7 +2035,9 @@ TEST(cutout_check_command)
                           "echo van-cutout:end"})
         CHECK(cmd.find(m) != std::string::npos);
     CHECK(cmd.find("mDisplayCutout=DisplayCutout{insets=Rect(") != std::string::npos);
-    CHECK(cmd.find("type=statusBars frame=\\[[^]]*\\]\\[[^]]*\\]") != std::string::npos);
+    // the status bar's insets source as API 34 on and API 33 dump it
+    CHECK(cmd.find("grep -m1 -o -E 'type=(statusBars|ITYPE_STATUS_BAR) frame=\\[[^]]*\\]\\[[^]]*\\]'") !=
+          std::string::npos);
     CHECK(cmd.find("'mRotation=[0-3] '") != std::string::npos);
     // nothing the check runs changes the guest
     CHECK(cmd.find("cmd ") == std::string::npos && cmd.find("settings") == std::string::npos &&
@@ -2701,4 +2705,52 @@ TEST(haptics_overlay_beside_the_cutout_overlays)
         CHECK(seen[static_cast<size_t>(8 + i)] == Outcome::Disabled);
         CHECK(seen[static_cast<size_t>(12 + i)] == Outcome::Installed);
     }
+}
+
+// The check's command run by the host's /bin/sh against the dumps of API 33
+// (the status bar's source "type=ITYPE_STATUS_BAR") and of API 34 on
+// ("type=statusBars"), each a good boot: the status bar's frame is read in
+// both (before, API 33's status bar was never seen: "did not show")
+TEST(cutout_check_command_on_the_dumps_of_api_33_and_34)
+{
+    namespace co = van::runtime::android::cutout;
+    char tmpl[] = "/tmp/van-guest-adb-XXXXXX";
+    REQUIRE(mkdtemp(tmpl) != nullptr);
+    const std::string dir = tmpl;
+    const std::string display =
+        "  DisplayDeviceInfo{\"Built-in Screen\": uniqueId=\"local:4619827259835644672\", 720 x 1280, "
+        "modeId 1, cutout DisplayCutout{insets=Rect(0, 171 - 0, 0) waterfall=Insets{left=0, top=0, right=0, "
+        "bottom=0} boundingRect={Bounds=[Rect(0, 0 - 0, 0), Rect(275, 0 - 445, 171)]}}, FLAG_DEFAULT_DISPLAY}\\n";
+    struct Dump {
+        const char* level;
+        const char* source;  // the status bar's insets source line
+    };
+    const Dump dumps[] = {
+        {"33", "      InsetsSource type=ITYPE_STATUS_BAR frame=[0,0][720,171] visible=true "
+               "insetsRoundedCornerFrame=false"},
+        {"34", "      InsetsSource id=6f960000 type=statusBars frame=[0,0][720,171] visible=true "
+               "flags=SUPPRESS_SCRIM|ANIMATE_RESIZING"},
+    };
+    for (const Dump& dump : dumps) {
+        const std::string window = std::string("WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\\n") +
+                                   "  Display: mDisplayId=0 rootTasks=2\\n"
+                                   "    init=720x1280 320dpi base=720x1280 320dpi cur=720x1280 app=720x1160\\n"
+                                   "    mDisplayCutout=DisplayCutout{insets=Rect(0, 171 - 0, 0) waterfall=Insets{left=0, "
+                                   "top=0, right=0, bottom=0}}\\n"
+                                   "    mRotation=0 mAltRotation=false\\n"
+                                   "    InsetsSourceProviders:\\n" +
+                                   dump.source + "\\n";
+        const std::string fakes = "dumpsys() { case \"$*\" in display) printf '" + display +
+                                  "' ;; \"window displays\") printf '" + window + "' ;; *) return 1 ;; esac; }; ";
+        const auto out = host_sh(fakes + co::check_command(), dir);
+        REQUIRE(out.has_value());
+        const co::Layout l = co::layout(*out);
+        if (l.status_bar != 171) std::fprintf(stderr, "API %s: %s\n", dump.level, out->c_str());
+        CHECK(l.complete && l.display && l.display_top == 171 && l.window_read && l.window);
+        CHECK(l.status_bar == 171 && l.rotation == 0);
+        CHECK(co::look(l) == co::Look::Fine);
+    }
+    unlink((dir + "/sh.out").c_str());
+    unlink((dir + "/sh.err").c_str());
+    rmdir(dir.c_str());
 }

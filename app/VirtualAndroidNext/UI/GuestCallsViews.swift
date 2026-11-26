@@ -188,6 +188,8 @@ struct GuestCallsSection: View {
 struct DeviceCallsRow: View {
     @EnvironmentObject private var guest: GuestSession
     let host: String
+    /// Why the device's Android has no calls (DeviceFeatures.unavailableReason)
+    var unavailable: LocalizedStringResource?
     @Binding var selection: GuestOutgoingCalls
 
     var body: some View {
@@ -198,6 +200,10 @@ struct DeviceCallsRow: View {
                 Text("Calls").font(.body)
                 GuestOutgoingCallsPicker(selection: $selection)
                     .accessibilityIdentifier("device.calls")
+                if let unavailable {
+                    StatusLine(Text(unavailable), systemImage: "info.circle", tint: .secondary)
+                        .accessibilityIdentifier("device.calls.unavailable")
+                }
                 if let status = guest.callStatus {
                     GuestCallStateLine(status: status)
                         .accessibilityIdentifier("device.calls.state")

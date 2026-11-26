@@ -6,7 +6,10 @@
 # functions. It checks the Android kernel features of android.fragment with
 # the programs of kernel/tests/k3/, then the image's bionic programs in
 # /android on them. With binder.misc_devices=1 on the kernel command line
-# the binder misc devices must exist, without it they must not.
+# the binder misc devices must exist, without it they must not; with
+# binder.pending_frozen=0 a oneway transaction to a frozen process
+# completes with BR_TRANSACTION_COMPLETE, without it with
+# BR_TRANSACTION_PENDING_FROZEN.
 
 check mount-cgroup2 mount -t cgroup2 none /sys/fs/cgroup
 mkdir -p /dev/binderfs
@@ -16,7 +19,8 @@ check mount-binderfs mount -t binder binder /dev/binderfs -o stats=global
 k3_config_ok() {
 	for o in ANDROID_BINDER_IPC ANDROID_BINDERFS ASHMEM BPF_JIT BPF_JIT_FACADE MODULES \
 		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER \
-		 BT BT_BREDR BT_LE BT_HCIVHCI MAC80211_HWSIM; do
+		 BT BT_BREDR BT_LE BT_HCIVHCI MAC80211_HWSIM \
+		 NETFILTER_XT_MATCH_QUOTA2 NETFILTER_XT_MATCH_QUOTA2_LOG FS_VERITY_BUILTIN_SIGNATURES; do
 		zcat /proc/config.gz | grep -qx "CONFIG_$o=y" ||
 			{ echo "config: CONFIG_$o is not y"; return 1; }
 	done
@@ -26,7 +30,10 @@ k3_config_ok() {
 check config k3_config_ok
 
 if grep -q 'binder.misc_devices=1' /proc/cmdline; then k3_misc=--misc; else k3_misc=--no-misc; fi
-check binder /bin/k3binder --binderfs /dev/binderfs $k3_misc
+# binder.pending_frozen=0 (Android 13's profile): a oneway call to a frozen
+# process completes as before Linux 6.7
+if grep -q 'binder.pending_frozen=0' /proc/cmdline; then k3_frozen=--no-pending-frozen; else k3_frozen=--pending-frozen; fi
+check binder /bin/k3binder --binderfs /dev/binderfs $k3_misc $k3_frozen
 check ashmem /bin/k3ashmem
 check bpf /bin/k3bpf --cgroup2 /sys/fs/cgroup
 # the objects netbpfload loads on this kernel, in its order, then the
@@ -37,6 +44,45 @@ check module /bin/k3module
 check tagged /bin/k3tagged
 check dm /bin/k3dm
 check misc /bin/k3misc --cgroup2 /sys/fs/cgroup
+
+# vm.mmap_rnd_compat_bits beside vm.mmap_rnd_bits: Android 9 to 13's init
+# reads it, writes 16 and reads it back (SetMmapRndBits), and reboots when
+# it is missing; 11..16 is its range
+k3_mmap_rnd_ok() {
+	r=0
+	f=/proc/sys/vm/mmap_rnd_compat_bits
+	[ -r /proc/sys/vm/mmap_rnd_bits ] || { echo "mmap_rnd: no /proc/sys/vm/mmap_rnd_bits"; r=1; }
+	old=$(cat $f) || { echo "mmap_rnd: no $f"; return 1; }
+	{ echo 16 > $f; } 2>/dev/null && [ "$(cat $f)" = 16 ] || { echo "mmap_rnd: 16 not taken"; r=1; }
+	! { echo 17 > $f; } 2>/dev/null || { echo "mmap_rnd: 17 taken"; r=1; }
+	! { echo 10 > $f; } 2>/dev/null || { echo "mmap_rnd: 10 taken"; r=1; }
+	echo "$old" > $f
+	return $r
+}
+check mmap-rnd k3_mmap_rnd_ok
+
+# xt_quota2 (netd's alert quotas on Android 13): the match of IPv4 and IPv6
+# tables and its counters' directory
+k3_quota2_ok() {
+	r=0
+	[ -d /proc/net/xt_quota ] || { echo "quota2: no /proc/net/xt_quota"; r=1; }
+	for t in ip_tables_matches ip6_tables_matches; do
+		grep -qx quota2 /proc/net/$t || { echo "quota2: not in /proc/net/$t"; r=1; }
+	done
+	return $r
+}
+check quota2 k3_quota2_ok
+
+# the .fs-verity keyring (FS_VERITY_BUILTIN_SIGNATURES), where Android 13's
+# odsign adds its key, and fs.verity.require_signatures off
+k3_fsverity_ok() {
+	r=0
+	grep -q ' keyring *\.fs-verity: ' /proc/keys || { echo "fsverity: no .fs-verity keyring"; cat /proc/keys; r=1; }
+	[ "$(cat /proc/sys/fs/verity/require_signatures 2>/dev/null)" = 0 ] ||
+		{ echo "fsverity: require_signatures is not 0"; r=1; }
+	return $r
+}
+check fsverity-keyring k3_fsverity_ok
 
 # The image's toybox and mksh (bionic, through its linker64) in a chroot to
 # /android, on binderfs, ashmem and the rest of the Android kernel

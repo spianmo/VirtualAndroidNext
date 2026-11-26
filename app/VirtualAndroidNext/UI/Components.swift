@@ -402,6 +402,15 @@ struct StatusLine: View {
         self.action = action
     }
 
+    /// A line of a text made elsewhere (a localized resource's), no link
+    init(_ text: Text, systemImage: String = "exclamationmark.circle.fill", tint: Color = Theme.warning) {
+        self.text = text
+        self.systemImage = systemImage
+        self.tint = tint
+        self.linkTitle = nil
+        self.action = nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Label {

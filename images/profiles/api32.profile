@@ -9,7 +9,9 @@ include = era-bootconfig.inc
 id = api32
 api = 32
 android = 12L
-tier = 2
+# Not supported (tier 0): the reason the library gives.
+tier = 0
+note = Android 12 and 12L run corrupted on more than one vCPU (ART and system_server crash); not supported until that is fixed
 
 [kernel]
 # cgroup.memory=nokmem: the stock kernel's built-in command line.

@@ -25,7 +25,20 @@ k4_board_ok() {
 		{ echo "board: vdd is not virtio5 at a003c00"; r=1; }
 	head -n 1 /proc/consoles | grep -q '^hvc0 ' ||
 		{ echo "board: the console is not hvc0:"; cat /proc/consoles; r=1; }
-	for d in goldfish_pipe_dprctd goldfish_sync goldfish_address_space rtc0 vsock; do
+	# the pipe's misc device: goldfish_pipe_dprctd, or the name of
+	# goldfish_pipe_dprctd.device_name= on the command line (older images'
+	# goldfish_pipe), a read-only parameter
+	want=goldfish_pipe_dprctd
+	for w in $(cat /proc/cmdline); do
+		case $w in goldfish_pipe_dprctd.device_name=*) want=${w#*=} ;; esac
+	done
+	param=/sys/module/goldfish_pipe_dprctd/parameters/device_name
+	pipe=$(cat $param 2>/dev/null)
+	[ "$pipe" = "$want" ] || { echo "board: the pipe's device_name is '$pipe', not '$want'"; r=1; }
+	[ "$(stat -c %a $param 2>/dev/null)" = 444 ] || { echo "board: $param is not read-only"; r=1; }
+	[ "$want" = goldfish_pipe_dprctd ] || [ ! -e /dev/goldfish_pipe_dprctd ] ||
+		{ echo "board: /dev/goldfish_pipe_dprctd beside /dev/$want"; r=1; }
+	for d in $want goldfish_sync goldfish_address_space rtc0 vsock; do
 		[ -c /dev/$d ] || { echo "board: no /dev/$d"; r=1; }
 	done
 	for p in a040000.goldfish_battery a060000.goldfish_pipe a070000.goldfish_sync \
