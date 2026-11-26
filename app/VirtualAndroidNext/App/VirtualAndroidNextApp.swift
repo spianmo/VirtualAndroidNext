@@ -108,6 +108,22 @@ struct RootView: View {
         if tab == .library, model.vmImage != nil {
             tab = .device
         }
+        // -VANSnapshotTake/-Restore/-Delete (Debug): snapshot actions on the
+        // Device tab's device first, then -VANAutoStart's start
+        let o = model.launchOptions
+        if o.hasSnapshotActions, let image = model.vmImage {
+            tab = .device
+            Task {
+                await model.snapshots.runLaunchActions(take: o.snapshotTake, restore: o.snapshotRestore,
+                                                       delete: o.snapshotDelete, image: image)
+                autoStart()
+            }
+            return
+        }
+        autoStart()
+    }
+
+    private func autoStart() {
         // -VANAutoStart YES (Debug): the Device tab's image boots at launch
         if model.launchOptions.autoStart, let image = model.vmImage {
             tab = .device

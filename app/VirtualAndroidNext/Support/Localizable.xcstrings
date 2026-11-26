@@ -151,6 +151,17 @@
         }
       }
     },
+    "%@ · %@ of its own" : {
+      "comment" : "A snapshot's size and the bytes only it holds",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · 独占 %2$@"
+          }
+        }
+      }
+    },
     "%@ · %u dpi" : {
       "comment" : "Resolution sheet: the fitted display's size and density",
       "localizations" : {
@@ -213,6 +224,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@ · 修订版 %2$lld · %3$@"
+          }
+        }
+      }
+    },
+    "%@ · shares its space with the device" : {
+      "comment" : "A snapshot's size; it holds no bytes of its own",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 与设备共享空间"
           }
         }
       }
@@ -511,6 +533,35 @@
         }
       }
     },
+    "%lld snapshots, latest %@" : {
+      "comment" : "Device tab: the device's snapshots; their count, the newest one's date",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld snapshot, latest %@"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld snapshots, latest %@"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld 个快照，最新：%2$@"
+          }
+        }
+      }
+    },
     "%lld vCPUs" : {
       "comment" : "A vCPU count",
       "localizations" : {
@@ -725,6 +776,47 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 中已安装此应用的更新版本。"
+          }
+        }
+      }
+    },
+    "A snapshot holds the device's storage, its apps and data, as Android left it when it stopped. Restored, Android starts from it as after a stop; what was running, open apps and memory, is not kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照保存 Android 停止时设备的存储空间，包括其中的应用和数据。恢复后，Android 会像停止后再启动一样从它启动；运行中的状态（打开的应用和内存）不会保留。"
+          }
+        }
+      }
+    },
+    "A snapshot needs about %@ of free space; %@ are free. Delete a snapshot or other data and try again." : {
+      "comment" : "Snapshots: the space needed, the space free",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照大约需要 %1$@ 的可用空间，目前可用 %2$@。请删除一个快照或其他数据后再试。"
+          }
+        }
+      }
+    },
+    "A snapshot of the device is being handled…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在处理设备的快照…"
+          }
+        }
+      }
+    },
+    "A snapshot shares its space with the device: it takes room only as the device changes afterwards. Its size is what it holds; its own part is what deleting it frees." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照与设备共享空间：只有设备之后发生变化时才会占用额外空间。显示的大小是快照包含的内容，独占部分是删除它后能释放的空间。"
           }
         }
       }
@@ -1158,6 +1250,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 正在运行并占用着内存，因此现在不标注各个大小。"
+          }
+        }
+      }
+    },
+    "Android is stopped first" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会先停止 Android"
+          }
+        }
+      }
+    },
+    "Android is stopped first: the snapshot holds the device's storage as Android leaves it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "会先停止 Android：快照保存的是 Android 停止时设备的存储空间。"
+          }
+        }
+      }
+    },
+    "Android is using the device's storage. Stop Android, wait until it has stopped and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在使用设备的存储空间。请停止 Android，等它停下后再试。"
           }
         }
       }
@@ -1704,6 +1826,16 @@
         }
       }
     },
+    "Cannot delete the snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除快照"
+          }
+        }
+      }
+    },
     "Cannot export the logs: %@" : {
       "comment" : "An error; the argument is the reason",
       "extractionState" : "manual",
@@ -1795,6 +1927,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法记录对许可协议的接受：%@"
+          }
+        }
+      }
+    },
+    "Cannot rename the snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法重命名快照"
+          }
+        }
+      }
+    },
+    "Cannot restore the snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法恢复快照"
+          }
+        }
+      }
+    },
+    "Cannot take the snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法拍摄快照"
           }
         }
       }
@@ -2157,12 +2319,32 @@
         }
       }
     },
+    "Delete snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除快照"
+          }
+        }
+      }
+    },
     "Delete this image?" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "要删除此镜像吗？"
+          }
+        }
+      }
+    },
+    "Delete this snapshot?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除此快照？"
           }
         }
       }
@@ -2174,6 +2356,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除“%@”？"
+          }
+        }
+      }
+    },
+    "Delete…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除…"
           }
         }
       }
@@ -3024,6 +3216,45 @@
         }
       }
     },
+    "It was cancelled. The device's storage is unchanged." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作已取消，设备的存储空间没有改变。"
+          }
+        }
+      }
+    },
+    "Its apps and data are deleted, and Android starts as a new device. The image stays installed, and so do the device's %lld snapshots: restore one to bring its apps and data back." : {
+      "comment" : "Erase device; the count of the device's snapshots, which stay",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Its apps and data are deleted, and Android starts as a new device. The image stays installed, and so does the device's %lld snapshot: restore it to bring its apps and data back."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Its apps and data are deleted, and Android starts as a new device. The image stays installed, and so do the device's %lld snapshots: restore one to bring its apps and data back."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备上的应用和数据将被删除，Android 会作为新设备启动。映像仍保持安装，设备的 %lld 个快照也会保留：恢复其中一个即可找回应用和数据。"
+          }
+        }
+      }
+    },
     "Its apps and data are deleted, and Android starts as a new device. The image stays installed." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3145,6 +3376,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "首次启动时创建"
+          }
+        }
+      }
+    },
+    "Manage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理"
           }
         }
       }
@@ -3358,6 +3599,27 @@
         }
       }
     },
+    "No snapshots" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有快照"
+          }
+        }
+      }
+    },
+    "None" : {
+      "comment" : "Device tab: a device without snapshots",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无"
+          }
+        }
+      }
+    },
     "None: the image's own properties apply." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3458,6 +3720,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "好"
+          }
+        }
+      }
+    },
+    "Of the device's storage as it is now" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存设备当前的存储空间"
           }
         }
       }
@@ -4014,6 +4286,26 @@
         }
       }
     },
+    "Rename snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重命名快照"
+          }
+        }
+      }
+    },
+    "Rename…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重命名…"
+          }
+        }
+      }
+    },
     "Repository" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4066,6 +4358,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新启动以应用"
+          }
+        }
+      }
+    },
+    "Restore" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复"
+          }
+        }
+      }
+    },
+    "Restore this snapshot?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复此快照？"
+          }
+        }
+      }
+    },
+    "Restore…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复…"
+          }
+        }
+      }
+    },
+    "Restoring the snapshot…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在恢复快照…"
           }
         }
       }
@@ -4490,6 +4822,36 @@
         }
       }
     },
+    "Snapshots" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照"
+          }
+        }
+      }
+    },
+    "Snapshots are kept with the device's data: Back up device data includes them, Erase device keeps them, and deleting the Android image deletes them." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照与设备数据保存在一起：“备份设备数据”会包含它们，“抹掉设备”会保留它们，删除 Android 映像会一并删除它们。"
+          }
+        }
+      }
+    },
+    "Snapshots of this device" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备的快照"
+          }
+        }
+      }
+    },
     "Some of it could not be deleted." : {
       "comment" : "File browser",
       "localizations" : {
@@ -4794,6 +5156,56 @@
         }
       }
     },
+    "Take" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄"
+          }
+        }
+      }
+    },
+    "Take a snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄快照"
+          }
+        }
+      }
+    },
+    "Take one before you try something you may want to undo." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在尝试可能想撤销的操作之前，先拍摄一个快照。"
+          }
+        }
+      }
+    },
+    "Take snapshot" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄快照"
+          }
+        }
+      }
+    },
+    "Taking the snapshot…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在拍摄快照…"
+          }
+        }
+      }
+    },
     "Tencent Cloud mirror" : {
       "comment" : "Repository choice",
       "localizations" : {
@@ -4974,6 +5386,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自定义镜像站 URL 无效。"
+          }
+        }
+      }
+    },
+    "The device's current storage is replaced by “%@”: its apps and data as they are now are lost. Android is stopped first. Take a snapshot first to keep them." : {
+      "comment" : "Snapshots: restore while Android runs; the snapshot's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备当前的存储空间将被“%@”替换，现有的应用和数据会丢失。会先停止 Android。如需保留，请先拍摄一个快照。"
+          }
+        }
+      }
+    },
+    "The device's current storage is replaced by “%@”: its apps and data as they are now are lost. Take a snapshot first to keep them." : {
+      "comment" : "Snapshots: restore; the snapshot's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备当前的存储空间将被“%@”替换，现有的应用和数据会丢失。如需保留，请先拍摄一个快照。"
           }
         }
       }
@@ -5244,6 +5678,27 @@
         }
       }
     },
+    "The snapshot holds the device's storage, its apps and data, as they are now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照保存设备当前的存储空间，包括其中的应用和数据。"
+          }
+        }
+      }
+    },
+    "The snapshots cannot be read: %@" : {
+      "comment" : "Snapshots; the library's message",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取快照：%@"
+          }
+        }
+      }
+    },
     "The text this device copied, typed into Android's focused field. What Android copies comes here by itself." : {
       "comment" : "The Clipboard section's footer",
       "extractionState" : "manual",
@@ -5269,6 +5724,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "超时倍数需要 API %lld 或更高版本：请在“设置”（调试选项）中关闭“超时倍数”后再准备此镜像。"
+          }
+        }
+      }
+    },
+    "There is not enough free space. Delete a snapshot or other data and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空间不足。请删除一个快照或其他数据后再试。"
           }
         }
       }
@@ -5444,6 +5909,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此名称含有本应用无法传递的字符。"
+          }
+        }
+      }
+    },
+    "This snapshot was taken with another revision of the Android image. It can be restored only on a device of that image." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此快照是用另一个修订版本的 Android 映像拍摄的，只能在该映像的设备上恢复。"
           }
         }
       }
@@ -6243,6 +6718,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法共享“%@”"
+          }
+        }
+      }
+    },
+    "“%@” is deleted. The device's current storage stays as it is." : {
+      "comment" : "Snapshots: delete; the snapshot's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”将被删除，设备当前的存储空间保持不变。"
           }
         }
       }

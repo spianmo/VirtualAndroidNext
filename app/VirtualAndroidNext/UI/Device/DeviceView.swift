@@ -10,7 +10,7 @@ import SwiftUI
 
 /// The sheets of the Device tab
 enum DeviceSheet: String, Identifiable {
-    case system, resolution, about
+    case system, resolution, about, snapshots
 
     var id: String { rawValue }
 }
@@ -87,6 +87,8 @@ struct DeviceView: View {
                     ResolutionSheet()
                 case .about:
                     AboutSheet(image: model.vmImage)
+                case .snapshots:
+                    if let image = model.vmImage { SnapshotsSheet(image: image) }
                 }
             }
         }

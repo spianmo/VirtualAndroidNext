@@ -2,7 +2,9 @@
 //
 // The Device tab's Erase card: the device's data made anew (prepare with
 // reset_data: userdata, cache and metadata; the serial number stays, the
-// image stays installed), after a confirmation; not while Android runs.
+// image stays installed, and so do the device's snapshots, which the
+// confirmation says when there are any), after a confirmation; not while
+// Android runs.
 import SwiftUI
 
 /// The Device tab's destructive card: the device's data made anew (its
@@ -34,7 +36,7 @@ struct EraseCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(guest.isActive || preparing || usage == nil)
+            .disabled(guest.isActive || preparing || usage == nil || model.snapshots.isBusy(image))
             .accessibilityIdentifier("device.erase")
         }
         .confirmationDialog("Erase this device?", isPresented: $confirm, titleVisibility: .visible) {
@@ -45,7 +47,12 @@ struct EraseCard: View {
             Button("Cancel", role: .cancel) {}
                 .accessibilityIdentifier("device.erase.cancel")
         } message: {
-            Text("Its apps and data are deleted, and Android starts as a new device. The image stays installed.")
+            if let count = model.snapshots.listing(for: image)?.snapshots.count, count > 0 {
+                Text("Its apps and data are deleted, and Android starts as a new device. The image stays installed, and so do the device's \(count) snapshots: restore one to bring its apps and data back.",
+                     comment: "Erase device; the count of the device's snapshots, which stay")
+            } else {
+                Text("Its apps and data are deleted, and Android starts as a new device. The image stays installed.")
+            }
         }
     }
 }

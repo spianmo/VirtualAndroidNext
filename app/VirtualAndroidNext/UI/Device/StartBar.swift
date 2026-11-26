@@ -23,6 +23,7 @@ struct StartBar: View {
         if model.bootPlanImage == image.id, case .preparing = model.bootPlan {
             return LocalizedStringKey("Preparing the boot inputs…")
         }
+        if model.snapshots.isBusy(image) { return LocalizedStringKey("A snapshot of the device is being handled…") }
         return nil
     }
 

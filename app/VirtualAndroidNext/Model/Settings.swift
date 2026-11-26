@@ -689,6 +689,14 @@ struct LaunchOptions: Equatable, Sendable {
     var adbThisHost = false
     var safeAreaValue = false
     var forgetKeyboards = false
+    /// -VANSnapshotTake, -VANSnapshotRestore, -VANSnapshotDelete <name>:
+    /// snapshot actions at launch, before -VANAutoStart's start
+    /// (DeviceSnapshots.runLaunchActions)
+    var snapshotTake: String?
+    var snapshotRestore: String?
+    var snapshotDelete: String?
+
+    var hasSnapshotActions: Bool { snapshotTake != nil || snapshotRestore != nil || snapshotDelete != nil }
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -717,6 +725,14 @@ struct LaunchOptions: Equatable, Sendable {
         o.adbThisHost = defaults.bool(forKey: "VANAdbThisHost")
         o.safeAreaValue = defaults.bool(forKey: "VANSafeAreaValue")
         o.forgetKeyboards = defaults.bool(forKey: "VANForgetKeyboards")
+        let named = { (key: String) -> String? in
+            guard let v = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !v.isEmpty else { return nil }
+            return v
+        }
+        o.snapshotTake = named("VANSnapshotTake")
+        o.snapshotRestore = named("VANSnapshotRestore")
+        o.snapshotDelete = named("VANSnapshotDelete")
         return o
 #else
         return LaunchOptions()

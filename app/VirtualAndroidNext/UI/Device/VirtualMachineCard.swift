@@ -3,7 +3,8 @@
 // The Device tab's Virtual machine card: the installed image the device
 // boots (another one chosen from a menu), Android's state, CPU and memory
 // (the System sheet), the resolution (the Resolution sheet), the storage of
-// the device's userdata, and the boot plan's details (BootPlanView).
+// the device's userdata, its snapshots (the Snapshots sheet) and the boot
+// plan's details (BootPlanView).
 import SwiftUI
 
 struct VirtualMachineCard: View {
@@ -38,6 +39,8 @@ struct VirtualMachineCard: View {
                 }
                 CardDivider()
                 storageRow(usage)
+                CardDivider()
+                SnapshotsRow(image: image) { open(.snapshots) }
                 CardDivider()
                 NavigationLink(value: BootPlanRoute(image: image.id)) {
                     DisclosureRowLabel(systemImage: "list.bullet.rectangle", title: "Boot plan", value: planState)

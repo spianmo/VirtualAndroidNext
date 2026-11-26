@@ -6,8 +6,12 @@ import Foundation
 
 /// One virtual device's data on disk (its instance directory)
 struct InstanceUsage: Equatable, Sendable {
-    /// Allocated bytes of the whole instance directory
+    /// Allocated bytes of the instance directory without its snapshots
     var allocated: UInt64 = 0
+    /// The bytes only its snapshots hold (a clone shares the rest with the
+    /// device's files; a copy's allocated bytes where the system cannot
+    /// tell)
+    var snapshots: UInt64 = 0
     /// userdata.img's size (its file length) and the bytes allocated to
     /// it (what the guest wrote: the file is sparse); nil before the first
     /// prepare made it
@@ -22,7 +26,14 @@ struct InstanceUsage: Equatable, Sendable {
 
     static func measure(_ dir: URL) -> InstanceUsage {
         var u = InstanceUsage()
-        u.allocated = StorageUsage.allocatedSize(dir)
+        let snapshots = dir.appendingPathComponent("snapshots", isDirectory: true)
+        u.allocated = StorageUsage.allocatedSize(dir, skipping: [snapshots])
+        if let list = try? Snapshots.list(instance: dir) {
+            for s in list {
+                let usage = try? Snapshots.usage(instance: dir, id: s.id)
+                u.snapshots += usage?.own ?? usage?.allocated ?? s.allocated
+            }
+        }
         let userdata = dir.appendingPathComponent("userdata.img")
         let keys: Set<URLResourceKey> = [.fileSizeKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey]
         if let v = try? userdata.resourceValues(forKeys: keys), let size = v.fileSize {
@@ -58,18 +69,30 @@ struct StorageUsage: Equatable, Sendable {
                 u.perInstance[instance.lastPathComponent] = InstanceUsage.measure(instance)
             }
         }
-        u.instances = allocatedSize(paths.instances)
+        // the instances' snapshots counted by what only they hold (their
+        // clones' shared blocks are the devices')
+        let measured = u.perInstance.keys.map { paths.instances.appendingPathComponent($0, isDirectory: true) }
+        u.instances = allocatedSize(paths.instances,
+                                    skipping: measured.map { $0.appendingPathComponent("snapshots", isDirectory: true) })
+            + u.perInstance.values.reduce(0) { $0 + $1.snapshots }
         u.downloads = allocatedSize(paths.downloads)
         u.cache = allocatedSize(paths.cache)
         u.available = availableCapacity(paths.root)
         return u
     }
 
-    static func allocatedSize(_ dir: URL) -> UInt64 {
+    /// Allocated bytes of the files below `dir`, without the directories
+    /// `skipping`
+    static func allocatedSize(_ dir: URL, skipping: [URL] = []) -> UInt64 {
         let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey]
         guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: keys) else { return 0 }
+        let skipped = Set(skipping.map { $0.standardizedFileURL.path })
         var total: UInt64 = 0
         for case let url as URL in e {
+            if !skipped.isEmpty, skipped.contains(url.standardizedFileURL.path) {
+                e.skipDescendants()
+                continue
+            }
             guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
             total += UInt64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? 0)
         }
