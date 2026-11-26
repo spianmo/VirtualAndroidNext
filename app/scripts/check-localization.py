@@ -81,9 +81,12 @@ SPEC = re.compile(r"%(?:(\d+)\$)?([-+ #0]*\d*(?:\.\d+)?)(hh|h|ll|l|q|z|t|j)?([@d
 # Files the literal check leaves out (the keys they localize are checked):
 # the host bridges, the guest's models and the guest session's helpers
 # (the session log's lines, the runtime's words they match; shared with the
-# macOS viewer) and the embedded runtime's check (its output for a script)
+# macOS viewer; GuestPause.swift's texts go only to the session log and a
+# background task's name) and the embedded runtime's check (its output for
+# a script)
 LITERALS_EXCLUDED = (
-    "Guest/", "GuestVM/GuestAdbNetwork.swift", "GuestVM/GuestStorage.swift", "Bridges/",
+    "Guest/", "GuestVM/GuestAdbNetwork.swift", "GuestVM/GuestStorage.swift", "GuestVM/GuestPause.swift",
+    "Bridges/",
     "App/EmbeddedRuntimeCheck.swift",
 )
 # Files whose texts the user sees: their verbatim literals have no English
