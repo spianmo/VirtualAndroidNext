@@ -5,9 +5,12 @@
 // (the sizes below it hatched) up to the largest this iPhone's free space
 // allows (StorageResize: at most 256 GiB), the disk's use, and the note
 // that storage only grows and the larger size applies at the next start.
-// Save grows the disk while Android is stopped (the sheet offers Stop);
-// the runtime grows Android's filesystem at the next start. A grow that
-// did not apply yet, or failed, is shown with the runtime's reason.
+// Save grows the disk while Android is stopped (the sheet offers Stop;
+// StorageResize.refusal decides); the runtime grows Android's filesystem
+// at the next start. A grow that did not apply yet, or failed, is shown
+// with the runtime's reason in the app's language, and can be cancelled
+// (the disk back to what Android can have used, the copy from before it
+// deleted) or, after the runtime gave up, tried again.
 import SwiftUI
 
 struct StorageSheet: View {
@@ -18,6 +21,9 @@ struct StorageSheet: View {
     @State private var index: Int?
     @State private var saving = false
     @State private var error: String?
+
+    /// The last run could not stop: it holds the disk until the app quits
+    private var stuck: Bool { guest.phase == .failed }
 
     private var usage: InstanceUsage? { model.storage?.perInstance[image.dir.lastPathComponent] }
     private var info: Images.UserdataInfo? { usage?.userdata }
@@ -31,9 +37,10 @@ struct StorageSheet: View {
         steps.sizes[min(steps.sizes.count - 1, max(steps.currentIndex, index ?? steps.currentIndex))]
     }
 
-    private var changed: Bool {
+    /// Save grows the disk to the chosen size (the model's refusal)
+    private var savable: Bool {
         guard let steps else { return false }
-        return chosen(steps) > steps.sizes[steps.currentIndex]
+        return StorageResize.refusal(info, size: chosen(steps), guestActive: guest.isActive) == nil
     }
 
     var body: some View {
@@ -71,7 +78,7 @@ struct StorageSheet: View {
                         ProgressView()
                     } else {
                         Button("Save") { save() }
-                            .disabled(!changed || guest.isActive)
+                            .disabled(!savable)
                             .accessibilityIdentifier("storage.save")
                     }
                 }
@@ -126,29 +133,36 @@ struct StorageSheet: View {
     private func notes(_ info: Images.UserdataInfo, _ steps: StorageResize.Steps) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             switch StorageResize.state(info) {
+            case .pending(let to) where guest.isActive, .retrying(let to, _) where guest.isActive:
+                Footnote("Android's storage grows to \(ByteFormat.binaryBytes(to)) once Android has started.")
+                    .accessibilityIdentifier("storage.growing")
             case .pending(let to):
                 Footnote("The storage grows to \(ByteFormat.binaryBytes(to)) at the next start.")
                     .accessibilityIdentifier("storage.pending")
+                pendingActions(info, retry: false)
             case .retrying(let to, let why):
                 VStack(alignment: .leading, spacing: 2) {
                     Footnote("Growing to \(ByteFormat.binaryBytes(to)) did not work at the last start; the next start tries again.",
                              color: Theme.warning)
-                    Footnote(verbatim: why)
+                    Footnote(verbatim: why.text)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("storage.retrying")
+                pendingActions(info, retry: false)
             case .failed(let to, let why):
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     Footnote("Android's storage did not grow to \(ByteFormat.binaryBytes(to)).", color: Theme.destructive)
-                    Footnote(verbatim: why)
-                    CapsuleButton("Try again at the next start") { model.retryStorageGrow(image) }
-                        .accessibilityIdentifier("storage.retry")
+                    Footnote(verbatim: why.text)
                 }
-                .accessibilityElement(children: .contain)
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("storage.failed")
+                pendingActions(info, retry: true)
             case .fixed:
                 Footnote("This Android version encrypts its whole storage, whose size cannot change.",
                          color: Theme.warning)
+            case .noRoot:
+                Footnote(verbatim: StorageResize.Why.noSu.text, color: Theme.warning)
+                    .accessibilityIdentifier("storage.noRoot")
             case .none, .ready:
                 EmptyView()
             }
@@ -160,23 +174,47 @@ struct StorageSheet: View {
                         .accessibilityIdentifier("storage.stop")
                 }
                 .accessibilityElement(children: .contain)
-            } else if steps.sizes.count - 1 == steps.currentIndex && !info.fixed {
+            } else if info.fixed || info.noRoot {
+                EmptyView()
+            } else if steps.sizes.count - 1 == steps.currentIndex {
                 Footnote("""
                     This \(UIDevice.current.localizedModel) has too little free space to grow the storage: \
                     \(ByteFormat.binaryBytes(info.margin)) of it stays free.
                     """, color: Theme.warning)
                     .accessibilityIdentifier("storage.noSpace")
-            } else if !info.fixed {
+            } else {
                 Footnote("""
                     Up to \(ByteFormat.binaryBytes(StorageResize.maximum(info))): this \
                     \(UIDevice.current.localizedModel) has \(ByteFormat.binaryBytes(info.available)) free, of which \
-                    \(ByteFormat.binaryBytes(info.margin)) stays free.
+                    \(ByteFormat.binaryBytes(info.margin)) stays free even once Android has filled its storage.
                     """)
             }
             if let error {
                 Footnote(verbatim: error, color: Theme.destructive)
                     .accessibilityIdentifier("storage.error")
             }
+        }
+    }
+
+    /// A pending grow: the copy from before it, Cancel and (after the
+    /// runtime gave up) Try again, while Android is stopped
+    @ViewBuilder
+    private func pendingActions(_ info: Images.UserdataInfo, retry: Bool) -> some View {
+        if info.grow?.backup == true {
+            Footnote("""
+                A copy of the storage from before the resize is kept until the resize applies or is cancelled; \
+                it takes more space on this \(UIDevice.current.localizedModel) as Android changes its data.
+                """)
+        }
+        HStack(spacing: 8) {
+            if retry {
+                CapsuleButton("Try again at the next start") { act(.retry) }
+                    .disabled(guest.isActive || saving)
+                    .accessibilityIdentifier("storage.retry")
+            }
+            CapsuleButton("Cancel the resize", role: .destructive) { act(.cancel) }
+                .disabled(guest.isActive || saving)
+                .accessibilityIdentifier("storage.cancelGrow")
         }
     }
 
@@ -190,15 +228,27 @@ struct StorageSheet: View {
             do {
                 try await model.growStorage(image, to: size)
                 dismiss()
-            } catch let e as ImagesError where e.isBusy {
-                error = String(localized: "Android is running on this device: stop it first.",
-                               comment: "Storage sheet: the disk is in use")
-            } catch let e as ImagesError where e.isNoSpace {
-                error = String(localized: "Not enough free space: \(e.message)",
-                               comment: "Storage sheet; the images library's reason")
             } catch {
-                self.error = String(localized: "Cannot resize the storage: \(error.localizedDescription)",
-                                    comment: "Storage sheet; the images library's reason")
+                self.error = StorageResize.message(for: error, action: .grow, stuck: stuck)
+            }
+        }
+    }
+
+    /// Try again or cancel; a failure in the sheet's error line
+    private func act(_ action: StorageResize.Action) {
+        saving = true
+        error = nil
+        index = nil
+        Task {
+            defer { saving = false }
+            do {
+                switch action {
+                case .retry: try await model.retryStorageGrow(image)
+                case .cancel: try await model.cancelStorageGrow(image)
+                case .grow: break
+                }
+            } catch {
+                self.error = StorageResize.message(for: error, action: action, stuck: stuck)
             }
         }
     }

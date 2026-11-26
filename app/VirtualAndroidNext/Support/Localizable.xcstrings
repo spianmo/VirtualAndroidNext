@@ -711,6 +711,16 @@
         }
       }
     },
+    "A copy of the storage from before the resize is kept until the resize applies or is cancelled; it takes more space on this %@ as Android changes its data." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整前的存储空间副本会一直保留，直到调整生效或被取消；随着 Android 修改其数据，它在此 %@ 上占用的空间会增加。"
+          }
+        }
+      }
+    },
     "A folder is deleted with everything in it. This cannot be undone." : {
       "comment" : "File browser",
       "localizations" : {
@@ -1037,6 +1047,28 @@
         }
       }
     },
+    "Android could not stop on this device. Quit and reopen the app to change its storage." : {
+      "comment" : "Storage sheet: a run that could not stop holds the disk",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 无法在此设备上停止。请退出并重新打开 App，然后再更改其存储空间。"
+          }
+        }
+      }
+    },
+    "Android did not answer in time." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未能及时响应。"
+          }
+        }
+      }
+    },
     "Android did not answer. Try again." : {
       "comment" : "File browser",
       "localizations" : {
@@ -1044,6 +1076,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 没有响应。请再试一次。"
+          }
+        }
+      }
+    },
+    "Android did not give the root access that growing its storage needs." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未授予增大存储空间所需的 root 权限。"
           }
         }
       }
@@ -1227,6 +1270,17 @@
         }
       }
     },
+    "Android stopped while its storage was growing." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 在存储空间增大过程中停止了。"
+          }
+        }
+      }
+    },
     "Android's GPS follows this %@'s location. Off: Android gets no fix." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -1314,6 +1368,17 @@
         }
       }
     },
+    "Android's resize tool reported an error." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的调整大小工具报告了错误。"
+          }
+        }
+      }
+    },
     "Android's sound plays on this %@, as its other apps' does. Off: Android's sound does not play." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -1342,6 +1407,27 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 的存储空间不接受名称中含有以下字符：\" * : < > ? \\ | 或换行。"
+          }
+        }
+      }
+    },
+    "Android's storage grows to %@ once Android has started." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 启动后，其存储空间将增大到 %@。"
+          }
+        }
+      }
+    },
+    "Android's storage is set up in a way that cannot grow." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 存储空间的设置方式使其无法增大。"
           }
         }
       }
@@ -1702,6 +1788,16 @@
         }
       }
     },
+    "Cancel the resize" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消调整大小"
+          }
+        }
+      }
+    },
     "Cancelled." : {
       "comment" : "File browser",
       "localizations" : {
@@ -1709,6 +1805,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已取消。"
+          }
+        }
+      }
+    },
+    "Cannot cancel the resize: %@" : {
+      "comment" : "Storage sheet; the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法取消调整大小：%@"
           }
         }
       }
@@ -1853,7 +1960,7 @@
       }
     },
     "Cannot resize the storage: %@" : {
-      "comment" : "Storage sheet; the images library's reason",
+      "comment" : "Storage sheet; the system's reason",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1864,7 +1971,7 @@
       }
     },
     "Cannot try the resize again: %@" : {
-      "comment" : "Alert; the images library's reason",
+      "comment" : "Storage sheet; the system's reason",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3463,23 +3570,23 @@
         }
       }
     },
+    "No resize of the storage is pending." : {
+      "comment" : "Storage sheet: no grow record",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有待完成的存储空间调整。"
+          }
+        }
+      }
+    },
     "None: the image's own properties apply." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "无：使用镜像自身的属性。"
-          }
-        }
-      }
-    },
-    "Not enough free space: %@" : {
-      "comment" : "Storage sheet; the images library's reason",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "可用空间不足：%@"
           }
         }
       }
@@ -5379,6 +5486,17 @@
         }
       }
     },
+    "The reason is in the device's log." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原因记录在设备日志中。"
+          }
+        }
+      }
+    },
     "The server answered HTTP %lld." : {
       "comment" : "Download error; the HTTP status code",
       "localizations" : {
@@ -5396,6 +5514,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "创建设备数据时（首次启动或在“设备”标签页抹掉之后）userdata 磁盘的大小。此后可用“设备”标签页“存储空间”一行的“调整大小”将其增大。"
+          }
+        }
+      }
+    },
+    "The storage cannot grow to this size." : {
+      "comment" : "Storage sheet: the images library refused the size",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储空间无法增大到这个大小。"
           }
         }
       }
@@ -5439,6 +5568,17 @@
         }
       }
     },
+    "There is not enough free space for this size." : {
+      "comment" : "Storage sheet: the volume would keep less than the margin free",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空间不足，无法调整到这个大小。"
+          }
+        }
+      }
+    },
     "This %@ has too little free space to grow the storage: %@ of it stays free." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5475,6 +5615,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 %@ 目前留给 App 的内存太少，无法启动 Android。"
+          }
+        }
+      }
+    },
+    "This Android image has no root access, which growing its storage needs." : {
+      "comment" : "Storage sheet: why the grow failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Android 映像没有 root 权限，而增大存储空间需要该权限。"
           }
         }
       }
@@ -5830,12 +5981,12 @@
         }
       }
     },
-    "Up to %@: this %@ has %@ free, of which %@ stays free." : {
+    "Up to %@: this %@ has %@ free, of which %@ stays free even once Android has filled its storage." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最多 %1$@：此 %2$@ 有 %3$@ 可用空间，其中 %4$@ 保持空闲。"
+            "value" : "最多 %1$@：此 %2$@ 有 %3$@ 可用空间，即使 Android 占满其存储空间，其中 %4$@ 仍保持空闲。"
           }
         }
       }

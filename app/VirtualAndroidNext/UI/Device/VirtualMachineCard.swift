@@ -103,7 +103,7 @@ struct VirtualMachineCard: View {
             ValueRow(systemImage: "internaldrive.fill", title: "Storage",
                      value: storageValue(used: used, size: size, state: state),
                      progress: usage.userdataFraction ?? 0, valueIdentifier: "device.storage") {
-                if state != .fixed && state != .none {
+                if StorageResize.offersResize(state) {
                     CapsuleButton("Resize") { open(.storage) }
                         .accessibilityIdentifier("device.resizeStorage")
                 }
@@ -129,7 +129,7 @@ struct VirtualMachineCard: View {
         case .failed:
             return Text("\(use) of \(total) used · did not grow",
                         comment: "Device tab: the userdata disk's use; the runtime gave up growing it")
-        case .none, .fixed, .ready:
+        case .none, .fixed, .noRoot, .ready:
             return Text("\(use) of \(total) used",
                         comment: "Device tab: the part of the userdata disk written, of its size")
         }

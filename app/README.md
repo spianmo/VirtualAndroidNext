@@ -117,10 +117,13 @@ old settings.json, the backup exclusion, a device's storage usage, binary
 sizes, the Device features rows' switches and their state lines, the
 switches of a device saved before Speaker, Motion and Vibration),
 `StorageResizeTests` (the Storage sheet's maximum and steps, the row's
-state of a pending, retried and failed grow, the refusals, and the grow
+state of a pending, retried and failed grow with the runtime's reason,
+where the row offers Resize, the watch while Android runs, the refusals
+Save uses, the sheet's sentences for the library's errors, and the grow
 through the model on a prepared synthetic instance: refused while a run's
 lock holds the disk, rounded up to a whole MiB and measured with its
-pending grow, kept by a prepare, retried and cancelled through the C API),
+pending grow, kept by a prepare, retry and cancel busy under the lock,
+then retried and cancelled, a Play Store image refused),
 `CatalogModelTests`' support reasons (each kind of the fixture's said in
 the app's words), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
@@ -1294,7 +1297,8 @@ is cards (`UI/Device/`, one file each):
   sheet; "· grows at the next start" while a grow waits for Android, "·
   did not grow" after the runtime gave up; before the first start the
   size it will have, without Resize, as for an image whose encryption
-  fixes the size), and Boot plan (below). Notes under it: an
+  fixes the size or that has no root access for the grow, a Play Store
+  image, unless a grow is pending), and Boot plan (below). Notes under it: an
   unsupported image's reason, a launch option prepare refuses, a failed
   start (the session's message under the app's line), and that changes
   apply at the next start while Android runs.
@@ -1392,8 +1396,9 @@ device's storage, the userdata disk (images/README.md, Growing the
 userdata disk; runtime/README.md, Growing the userdata filesystem): the
 chosen size big over "Current size" or "New size", a tick slider from 1
 GiB up to the largest size this iPhone's free space allows
-(`StorageResize.maximum`: the images library's maximum, its free space
-less the 2 GiB it keeps free, at most 256 GiB, whole GiB; the sizes up
+(`StorageResize.maximum`: the images library's maximum, the disk's
+allocated bytes plus the free space less the 2 GiB it keeps free once
+Android has filled its storage, at most 256 GiB, whole GiB; the sizes up
 to the current one hatched, not choosable; steps of 1, 2, 4 or 8 GiB so
 that there are at most 64, the current size and the maximum among
 them), the disk's use ("X of Y used", a bar) with the note "Storage can
@@ -1402,14 +1407,27 @@ Save. Save grows the disk at once (`AppModel.growStorage`, the images
 library's `van_img_userdata_grow`; on a volume that cannot clone files
 without the copy from before the grow), which needs Android stopped: while
 it runs the slider and Save are off and the sheet offers Stop Android (a
-run holds the disk; the library says so if one still does). Android's
-filesystem grows at the next start; the Device tab measures the storage
-every 5 s while it runs until the grow applied (at most 3 minutes). A
-grow that waits says so ("The storage grows to X at the next start."), a
-failed try gives the runtime's reason and that the next start tries
-again, and after the runtime's 3 tries the sheet offers "Try again at
-the next start" (`van_img_userdata_grow_retry`). Not on the Device tab:
-snapshots.
+run holds the disk; the library says so if one still does, and after a
+run that could not stop the sheet asks to quit and reopen the app).
+Save's state is `StorageResize.refusal`. Android's filesystem grows at
+the next start; the Device tab measures the storage every 5 s while it
+runs and the grow is pending or retried (at most 3 minutes). A grow that
+waits says so ("The storage grows to X at the next start."; while
+Android runs, that it grows once Android has started), a failed try
+gives the runtime's reason in the app's language (`StorageResize.Why`
+from the record's `reason`: no root access in the image, none given,
+no answer, a storage that cannot grow, Android stopped during the grow,
+the resize tool's error) and that the next start tries again, and after
+the runtime's 3 tries the sheet offers "Try again at the next start"
+(`van_img_userdata_grow_retry`). A pending grow can be cancelled ("Cancel
+the resize", `van_img_userdata_grow_cancel` without restore: the disk
+shrinks back to what Android's filesystem can have used, its size before
+the grow while no resize ran, and the copy from before the grow is
+deleted); the sheet says that the copy is kept until the resize applies
+or is cancelled and takes more space as Android changes its data. Retry
+and cancel are off while Android runs; the library's errors show in the
+sheet in the app's language (`StorageResize.message`). Not on the Device
+tab: snapshots.
 
 Identifiers the UI tests use: `device.start`, `device.show`,
 `device.stop`, `device.guestState`, `device.image`, `device.imagePicker`,
@@ -1417,8 +1435,9 @@ Identifiers the UI tests use: `device.start`, `device.show`,
 `device.changeResolution`, `device.storage`, `device.resizeStorage` (the
 Storage sheet: `storage.size`, `storage.slider`, `storage.usage`,
 `storage.save`, `storage.cancel`, `storage.stop`, `storage.pending`,
-`storage.retrying`, `storage.failed`, `storage.retry`, `storage.noSpace`,
-`storage.error`), `device.details`,
+`storage.retrying`, `storage.failed`, `storage.retry`, `storage.cancelGrow`,
+`storage.growing`, `storage.noRoot`, `storage.noSpace`, `storage.error`),
+`device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
 network, vibration, autoFingerprint>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.keyboard` (its
@@ -1827,7 +1846,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
 | `-VANReadbackPeriod S` | while the guest runs, its screen read back into `<logs>/screen.png` every S seconds |
 | `-VANResetData YES` | the auto start resets the device's data first (a first boot) |
-| `-VANStorageSize MiB` | the auto start grows the device's storage to MiB first, as the Storage sheet's Save does (`session.log`: `storage: userdata grown to <bytes> bytes ...`, or why not; Android's filesystem grows after the boot) |
+| `-VANStorageSize MiB` | the auto start grows the device's storage to MiB first, as the Storage sheet's Save does (`session.log`: `storage: userdata grown to <bytes> bytes ...`, or why not; Android's filesystem grows after the boot); a grow cannot be undone, so checks use it with `-VANDataRoot` on a scratch instance (docs/testing.md) |
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |

@@ -378,28 +378,42 @@ final class AppModel: ObservableObject {
     }
 
     /// The device's pending grow is tried again at the next start (after
-    /// the runtime gave up)
-    func retryStorageGrow(_ image: InstalledImage) {
-        do {
-            try Images.retryUserdataGrow(instance: paths.instance(for: image))
-        } catch {
-            alert = String(localized: "Cannot try the resize again: \(error.localizedDescription)",
-                           comment: "Alert; the images library's reason")
-        }
-        refreshStorage()
+    /// the runtime gave up); throws the images library's error (busy
+    /// while a run holds the disk, nothing pending)
+    func retryStorageGrow(_ image: InstalledImage) async throws {
+        let instance = paths.instance(for: image)
+        defer { refreshStorage() }
+        try await Task.detached(priority: .userInitiated) {
+            try Images.retryUserdataGrow(instance: instance)
+        }.value
+    }
+
+    /// The device's pending grow dropped: the disk shrinks back to what
+    /// Android's filesystem can have used (its size before the grow while
+    /// no resize ran) and the copy from before the grow is deleted; throws
+    /// the images library's error (busy while a run holds the disk)
+    func cancelStorageGrow(_ image: InstalledImage) async throws {
+        let instance = paths.instance(for: image)
+        defer { refreshStorage() }
+        try await Task.detached(priority: .userInitiated) {
+            try Images.cancelUserdataGrow(instance: instance, restore: false)
+        }.value
     }
 
     /// While a started guest grows its filesystem (runtime/README.md,
     /// Growing the userdata filesystem): the storage measured every 5 s
-    /// until the device's grow is no longer pending, the try failed or
-    /// 3 minutes passed
+    /// while the device's grow is pending or retried
+    /// (StorageResize.keepsWatching), until it applied, the runtime gave
+    /// up or 3 minutes passed
     func watchStorageGrow(_ image: InstalledImage) async {
         let name = image.dir.lastPathComponent
         let deadline = Date().addingTimeInterval(180)
         while Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             refreshStorage()
-            guard case .pending = StorageResize.state(storage?.perInstance[name]?.userdata) else { return }
+            guard StorageResize.keepsWatching(StorageResize.state(storage?.perInstance[name]?.userdata)) else {
+                return
+            }
         }
     }
 

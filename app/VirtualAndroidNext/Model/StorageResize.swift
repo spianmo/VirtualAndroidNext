@@ -4,10 +4,12 @@
 // a device grows, never shrinks (images/README.md, Growing the userdata
 // disk). The sheet's slider runs from the current size to the largest the
 // iPhone's free space allows (the images library keeps 2 GiB of the
-// volume free), at most 256 GiB, in steps of whole GiB; the disk grows at
-// Save while Android is stopped, and the runtime grows Android's
-// filesystem at the next start (runtime/README.md, Growing the userdata
-// filesystem).
+// volume free once Android wrote its whole storage), at most 256 GiB, in
+// steps of whole GiB; the disk grows at Save while Android is stopped, and
+// the runtime grows Android's filesystem at the next start
+// (runtime/README.md, Growing the userdata filesystem). Images without
+// root access for the runtime's resize2fs (the Play Store images) are not
+// offered the resize; a pending grow can be cancelled.
 import Foundation
 
 enum StorageResize {
@@ -16,10 +18,11 @@ enum StorageResize {
     static let cap: UInt64 = 256 << 30
 
     /// The largest size the slider offers: the images library's maximum
-    /// (the free space less its margin, whole MiB), at most `cap`, down to
-    /// a whole GiB; never below the current size
+    /// (the allocated bytes plus the free space less its margin, whole
+    /// MiB), at most `cap`, down to a whole GiB; never below the current
+    /// size
     static func maximum(_ info: Images.UserdataInfo) -> UInt64 {
-        guard info.exists, !info.fixed else { return info.size }
+        guard info.exists, !info.fixed, !info.noRoot else { return info.size }
         let most = min(info.maxSize, cap) / gib * gib
         return max(most, info.size)
     }
@@ -73,42 +76,153 @@ enum StorageResize {
         return Steps(sizes: sizes, currentIndex: currentIndex, step: step)
     }
 
+    /// Why a try of the runtime failed (the record's reason), as the app
+    /// says it
+    enum Why: Equatable, Sendable {
+        case noSu, noRoot, noAnswer, unsupported, interrupted, resizeFailed, other
+
+        init(reason: String) {
+            switch reason {
+            case "no_su": self = .noSu
+            case "no_root": self = .noRoot
+            case "no_answer": self = .noAnswer
+            case "unsupported": self = .unsupported
+            case "interrupted": self = .interrupted
+            case "resize_failed": self = .resizeFailed
+            default: self = .other
+            }
+        }
+
+        var text: String {
+            switch self {
+            case .noSu:
+                String(localized: "This Android image has no root access, which growing its storage needs.",
+                       comment: "Storage sheet: why the grow failed")
+            case .noRoot:
+                String(localized: "Android did not give the root access that growing its storage needs.",
+                       comment: "Storage sheet: why the grow failed")
+            case .noAnswer:
+                String(localized: "Android did not answer in time.", comment: "Storage sheet: why the grow failed")
+            case .unsupported:
+                String(localized: "Android's storage is set up in a way that cannot grow.",
+                       comment: "Storage sheet: why the grow failed")
+            case .interrupted:
+                String(localized: "Android stopped while its storage was growing.",
+                       comment: "Storage sheet: why the grow failed")
+            case .resizeFailed:
+                String(localized: "Android's resize tool reported an error.",
+                       comment: "Storage sheet: why the grow failed")
+            case .other:
+                String(localized: "The reason is in the device's log.", comment: "Storage sheet: why the grow failed")
+            }
+        }
+    }
+
     /// What the Storage row says of the disk beside its use
     enum State: Equatable, Sendable {
         /// No disk yet (made at the first start)
         case none
         /// The image's encryption fixes its size
         case fixed
+        /// The image has no root access for the runtime's resize2fs
+        case noRoot
         case ready
         /// The disk grew; Android's filesystem grows at the next start
         case pending(to: UInt64)
         /// A try at a start failed; the next start tries again
-        case retrying(to: UInt64, error: String)
+        case retrying(to: UInt64, why: Why)
         /// The runtime gave up after its tries
-        case failed(to: UInt64, error: String)
+        case failed(to: UInt64, why: Why)
     }
 
     static func state(_ info: Images.UserdataInfo?) -> State {
         guard let info, info.exists else { return .none }
         if let g = info.grow {
-            if g.failed { return .failed(to: g.to, error: g.error) }
-            if g.attempts > 0 { return .retrying(to: g.to, error: g.error) }
+            let why = Why(reason: g.reason)
+            if g.failed { return .failed(to: g.to, why: why) }
+            if g.attempts > 0 { return .retrying(to: g.to, why: why) }
             return .pending(to: g.to)
         }
-        return info.fixed ? .fixed : .ready
+        if info.fixed { return .fixed }
+        return info.noRoot ? .noRoot : .ready
+    }
+
+    /// The Storage row offers Resize (the Storage sheet): a disk that can
+    /// grow, or a pending grow (the sheet can cancel it)
+    static func offersResize(_ state: State) -> Bool {
+        switch state {
+        case .ready, .pending, .retrying, .failed: true
+        case .none, .fixed, .noRoot: false
+        }
+    }
+
+    /// While a started guest may still grow its filesystem: a pending or
+    /// retried grow (a try in progress reads as retrying, its record
+    /// counted before resize2fs runs)
+    static func keepsWatching(_ state: State) -> Bool {
+        switch state {
+        case .pending, .retrying: true
+        case .none, .fixed, .noRoot, .ready, .failed: false
+        }
     }
 
     /// Why a grow to `size` cannot be saved now, nil when it can
     enum Refusal: Equatable, Sendable {
-        case running, notLarger, noDisk, fixed, tooLarge
+        case running, notLarger, noDisk, fixed, noRoot, tooLarge
     }
 
     static func refusal(_ info: Images.UserdataInfo?, size: UInt64, guestActive: Bool) -> Refusal? {
         guard let info, info.exists else { return .noDisk }
         if info.fixed { return .fixed }
+        if info.noRoot { return .noRoot }
         if size <= info.size { return .notLarger }
         if size > maximum(info) { return .tooLarge }
         if guestActive { return .running }
         return nil
+    }
+
+    /// What the sheet changes
+    enum Action: Sendable {
+        case grow, retry, cancel
+    }
+
+    /// The sheet's sentence for a failed action: the images library's
+    /// error by its code (ImagesError), in the app's language; `stuck`: the
+    /// last run could not stop and still holds the disk until the app quits
+    static func message(for error: Error, action: Action, stuck: Bool) -> String {
+        if let e = error as? ImagesError {
+            if e.isBusy {
+                return stuck
+                    ? String(localized: "Android could not stop on this device. Quit and reopen the app to change its storage.",
+                             comment: "Storage sheet: a run that could not stop holds the disk")
+                    : String(localized: "Android is running on this device: stop it first.",
+                             comment: "Storage sheet: the disk is in use")
+            }
+            if e.isNoSpace {
+                return String(localized: "There is not enough free space for this size.",
+                              comment: "Storage sheet: the volume would keep less than the margin free")
+            }
+            if e.isRefused {
+                switch action {
+                case .grow:
+                    return String(localized: "The storage cannot grow to this size.",
+                                  comment: "Storage sheet: the images library refused the size")
+                case .retry, .cancel:
+                    return String(localized: "No resize of the storage is pending.",
+                                  comment: "Storage sheet: no grow record")
+                }
+            }
+        }
+        switch action {
+        case .grow:
+            return String(localized: "Cannot resize the storage: \(error.localizedDescription)",
+                          comment: "Storage sheet; the system's reason")
+        case .retry:
+            return String(localized: "Cannot try the resize again: \(error.localizedDescription)",
+                          comment: "Storage sheet; the system's reason")
+        case .cancel:
+            return String(localized: "Cannot cancel the resize: \(error.localizedDescription)",
+                          comment: "Storage sheet; the system's reason")
+        }
     }
 }
