@@ -1506,7 +1506,9 @@ clears, after which the next boot makes it again); the runtime undoes
 only the display cutout's overlays, at a later boot that no longer names
 them, and the keyboard's `show_ime_with_hard_keyboard`, which the host's
 keyboard sets back to 0 where the 1 is the shell's (its row); only the
-cutout's overlays have a record on the host (`<instance>/guest-cutout`).
+cutout's overlays (`<instance>/guest-cutout`) and a pending grow of /data
+(`<instance>/userdata-grow.json`, the images library's, which the runtime
+deletes once /data grew) have a record on the host.
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|
