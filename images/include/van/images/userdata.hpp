@@ -5,7 +5,8 @@
 // runtime grows the guest's filesystem at the next boot. The pending grow is
 // recorded in <instance>/userdata-grow.json, which the runtime updates and
 // removes; a copy-on-write clone of the disk from before the grow is kept
-// until the filesystem grew.
+// until the filesystem grew. Grow, retry and cancel hold the instance's lock
+// (snapshot.hpp) while they work; snapshots refuse while a grow is pending.
 #pragma once
 
 #include <cstdint>
@@ -31,7 +32,9 @@ inline constexpr std::uint64_t kUserdataGrowUnit = 1ull << 20;
 // The largest userdata disk
 inline constexpr std::uint64_t kUserdataMaxBytes = 1ull << 40;
 
-// The disk is in use: a run holds its lock (Android is running on it)
+// The disk is in use: a run holds its lock (Android is running on it), or
+// another holder has the instance's lock (a start, prepare, a snapshot
+// operation)
 class Busy : public Error {
 public:
     using Error::Error;
@@ -108,7 +111,8 @@ struct GrowOptions {
 // records the filesystem's grow for the runtime; returns the new size.
 // Refused (Refused) when the disk does not exist, the size is not larger
 // or over kUserdataMaxBytes, or the image encrypts the whole disk or has
-// no root access (no_root); Busy while a run holds the disk; NoSpace when
+// no root access (no_root); Busy while a run holds the disk or another
+// holder has the instance's lock (snapshot.hpp); NoSpace when
 // the volume would keep less than the margin free once the guest wrote the
 // whole disk (the growth and the disk's unallocated part, the file being
 // sparse). The first grow of a record clones the disk
@@ -120,7 +124,8 @@ std::uint64_t grow_userdata(const std::filesystem::path &instance, std::uint64_t
                             const GrowOptions &options = {});
 
 // The record's tries start anew (attempts 0, no error); Busy while a run
-// holds the disk, Refused without a record.
+// holds the disk or another holder has the instance's lock, Refused without
+// a record.
 void retry_userdata_grow(const std::filesystem::path &instance);
 
 // Drops the pending grow. restore: the clone replaces the disk (the data
@@ -128,10 +133,12 @@ void retry_userdata_grow(const std::filesystem::path &instance);
 // runtime's record of the guest's overlays for the disk (guest-cutout)
 // names the restored file. Otherwise the disk shrinks back to the size the
 // filesystem can have used (UserdataGrow::cancel_size()) and the clone is
-// deleted. No record: nothing. Busy while a run holds the disk.
+// deleted. No record: nothing. Busy while a run holds the disk or another
+// holder has the instance's lock.
 void cancel_userdata_grow(const std::filesystem::path &instance, bool restore);
 
-// Deletes the record and the clone (a data reset; prepare calls it).
+// Deletes the record and the clone (a data reset; prepare calls it under
+// its lock: this takes none).
 void forget_userdata_grow(const std::filesystem::path &instance);
 
 } // namespace van::images

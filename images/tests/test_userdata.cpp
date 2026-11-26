@@ -5,8 +5,10 @@
 // counts (the growth and the disk's unallocated part), the pending record,
 // the clone, retry, cancel (the size it leaves after tries, retries and new
 // grows) and restore (the runtime's overlay record kept), the disk's lock
-// (grow, retry and cancel Busy while a run holds it), an image without root
-// access, a data reset, and the C API's codes.
+// (grow, retry and cancel Busy while a run holds it), the instance's lock
+// (Busy while a snapshot operation, a prepare or a start holds it, also in
+// another process), an image without root access, a data reset, and the C
+// API's codes.
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -15,6 +17,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -33,6 +36,7 @@
 #include "van/images/install.hpp"
 #include "van/images/prepare.hpp"
 #include "van/images/profile.hpp"
+#include "van/images/snapshot.hpp"
 #include "van/images/userdata.hpp"
 
 using namespace van::images;
@@ -497,6 +501,112 @@ TEST(userdata, retry_and_restore)
     io::write_file_atomic(vm / "guest-cutout", "a.overlay userdata=1:2\n");
     cancel_userdata_grow(vm, true);
     CHECK_EQ(io::read_file(vm / "guest-cutout"), std::string("a.overlay userdata=1:2\n"));
+}
+
+// The instance's lock (snapshot.hpp: a snapshot operation, prepare and a
+// start hold it): grow, retry and cancel take it too, without waiting, and
+// are Busy while another holder has it, in this process or in another,
+// and change nothing
+TEST(userdata, instance_lock)
+{
+    fs::path vm = instance("userdata-instance-lock");
+    const fs::path disk = vm / kUserdataImageName;
+    const GrowOptions o = options_for(vm);
+    const std::uint32_t flags = o.no_backup ? VAN_IMG_GROW_NO_BACKUP : 0u;
+    const std::string dir = vm.string();
+    van_img_error err;
+    {
+        std::optional<InstanceLock> lock = InstanceLock::try_lock(vm);
+        CHECK(lock.has_value());
+        try {
+            grow_userdata(vm, 80 * kMiB, o);
+            CHECK(false);
+        } catch (const Busy &e) {
+            CHECK(std::string(e.what()).find("in use") != std::string::npos);
+        }
+        CHECK_EQ(van_img_userdata_grow(dir.c_str(), 80 * kMiB, flags, nullptr, &err), VAN_IMG_ERR_BUSY);
+        // a run holds both (the runtime's start): Android is running
+        RunLock run(disk);
+        CHECK_THROWS_WITH(grow_userdata(vm, 80 * kMiB, o), "running");
+    }
+    CHECK_EQ(fs::file_size(disk), 64 * kMiB);
+    CHECK(!read_userdata_grow(vm).has_value());
+    CHECK(!fs::exists(vm / kUserdataBackupName));
+
+    // a pending grow the runtime gave up on; the grow let go of the lock
+    CHECK_EQ(grow_userdata(vm, 80 * kMiB, o), 80 * kMiB);
+    CHECK(InstanceLock::try_lock(vm).has_value());
+    runtime_try(vm, 3, 64 * kMiB, "resize2fs failed");
+    const std::string record = io::read_file(vm / kUserdataGrowName);
+    const auto refused = [&] {
+        int busy = 0;
+        for (int i = 0; i < 4; i++) {
+            try {
+                if (i == 0)
+                    grow_userdata(vm, 96 * kMiB, o);
+                else if (i == 1)
+                    retry_userdata_grow(vm);
+                else
+                    cancel_userdata_grow(vm, i == 3);
+            } catch (const Busy &) {
+                busy++;
+            }
+        }
+        CHECK_EQ(busy, 4);
+        CHECK_EQ(van_img_userdata_grow(dir.c_str(), 96 * kMiB, flags, nullptr, &err), VAN_IMG_ERR_BUSY);
+        CHECK_EQ(van_img_userdata_grow_retry(dir.c_str(), &err), VAN_IMG_ERR_BUSY);
+        CHECK_EQ(van_img_userdata_grow_cancel(dir.c_str(), false, &err), VAN_IMG_ERR_BUSY);
+        CHECK_EQ(van_img_userdata_grow_cancel(dir.c_str(), true, &err), VAN_IMG_ERR_BUSY);
+        CHECK(std::string(err.message).find("in use") != std::string::npos);
+        // nothing changed
+        CHECK_EQ(fs::file_size(disk), 80 * kMiB);
+        CHECK_EQ(io::read_file(vm / kUserdataGrowName), record);
+        CHECK_EQ(fs::exists(vm / kUserdataBackupName), !o.no_backup);
+    };
+    {
+        std::optional<InstanceLock> lock = InstanceLock::try_lock(vm);
+        CHECK(lock.has_value());
+        refused();
+    }
+    // the lock held by another process (flock, not the process): a child
+    // takes it, says so and keeps it until told to end (at most 60 s)
+    int ready[2], go[2];
+    CHECK(::pipe(ready) == 0);
+    CHECK(::pipe(go) == 0);
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::alarm(60);
+        ::close(ready[0]);
+        ::close(go[1]);
+        char c = '0';
+        try {
+            std::optional<InstanceLock> lock = InstanceLock::try_lock(vm);
+            c = lock.has_value() ? '1' : '0';
+            (void)!::write(ready[1], &c, 1);
+            (void)!::read(go[0], &c, 1);
+        } catch (...) {
+        }
+        ::_exit(0);
+    }
+    ::close(ready[1]);
+    ::close(go[0]);
+    char c = 0;
+    CHECK_EQ(::read(ready[0], &c, 1), ssize_t(1));
+    CHECK_EQ(c, '1');
+    refused();
+    CHECK_EQ(::write(go[1], "x", 1), ssize_t(1));
+    ::close(go[1]);
+    ::close(ready[0]);
+    int status = 0;
+    CHECK_EQ(::waitpid(child, &status, 0), child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    // free again: retry, then the cancel
+    retry_userdata_grow(vm);
+    CHECK_EQ(read_userdata_grow(vm)->attempts, 0);
+    cancel_userdata_grow(vm, false);
+    CHECK_EQ(fs::file_size(disk), 64 * kMiB);
+    CHECK(!read_userdata_grow(vm).has_value());
 }
 
 TEST(userdata, clone_needed_unless_no_backup)

@@ -34,6 +34,7 @@
 #include "snapshot_swap.hpp"
 #include "van/images.h"
 #include "van/images/prepare.hpp"
+#include "van/images/userdata.hpp"
 
 namespace van::images {
 
@@ -551,8 +552,18 @@ InstanceLock lock_or_refuse(const fs::path &instance, const char *what)
     auto lock = InstanceLock::try_lock(instance);
     if (!lock)
         throw InUse(std::string("cannot ") + what + ": the instance " + instance.filename().string() +
-                    " is in use (its guest runs, or another snapshot operation)");
+                    " is in use (its guest runs, or another snapshot operation, a prepare or a storage resize)");
     return std::move(*lock);
+}
+
+// A grow of the userdata disk waits for the next boot (userdata.hpp): its
+// record and clone are of the disk as it is now, which a snapshot would
+// take without them and a restore would replace under them
+void refuse_pending_grow(const fs::path &instance, const char *what)
+{
+    if (present(instance / kUserdataGrowName))
+        throw Refused(std::string("cannot ") + what +
+                      ": a storage resize is pending: start Android to finish it, or cancel it first");
 }
 
 Snapshot create_impl(const fs::path &instance_in, const SnapshotOptions &options, const Progress &progress)
@@ -560,6 +571,7 @@ Snapshot create_impl(const fs::path &instance_in, const SnapshotOptions &options
     const fs::path instance = fs::absolute(instance_in);
     std::string name = options.name.empty() ? std::string() : checked_name(options.name);
     InstanceLock lock = lock_or_refuse(instance, "take a snapshot");
+    refuse_pending_grow(instance, "take a snapshot");
     recover_locked(instance);
     Identity identity = instance_identity(instance);
     if (!is_file(instance / "userdata.img"))
@@ -622,6 +634,7 @@ void restore_impl(const fs::path &instance_in, std::string_view id, const Progre
 {
     const fs::path instance = fs::absolute(instance_in);
     InstanceLock lock = lock_or_refuse(instance, "restore a snapshot");
+    refuse_pending_grow(instance, "restore a snapshot");
     recover_locked(instance);
     Snapshot s = restorable(instance, id);
     const std::uint64_t total = s.size();
@@ -782,7 +795,11 @@ void snapshot_detail::restore_snapshot_with(const fs::path &instance, std::strin
 
 void check_snapshot(const fs::path &instance, std::string_view id)
 {
-    as_error([&] { (void)restorable(fs::absolute(instance), id); });
+    as_error([&] {
+        const fs::path dir = fs::absolute(instance);
+        refuse_pending_grow(dir, "restore a snapshot");
+        (void)restorable(dir, id);
+    });
 }
 
 void rename_snapshot(const fs::path &instance, std::string_view id, std::string_view name)

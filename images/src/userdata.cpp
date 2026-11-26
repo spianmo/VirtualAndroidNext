@@ -2,7 +2,9 @@
 //
 // The userdata disk's growth (userdata.hpp). The disk's lock is the one the
 // runtime holds while a run has the disk open: an exclusive flock() on
-// userdata.img (runtime/README.md, Disks).
+// userdata.img (runtime/README.md, Disks); the instance's lock
+// (snapshot.hpp) is the one a start, prepare and the snapshot operations
+// hold. Grow, retry and cancel take both, the disk's first, never waiting.
 #include "van/images/userdata.hpp"
 
 #include <algorithm>
@@ -27,6 +29,7 @@
 #include "fileio.hpp"
 #include "json.hpp"
 #include "van/images/prepare.hpp"
+#include "van/images/snapshot.hpp"
 
 namespace van::images {
 
@@ -122,6 +125,17 @@ private:
     fs::path path_;
     int fd_ = -1;
 };
+
+// The instance's lock, taken after the disk's: Busy while a start (before
+// and between its runs), prepare or a snapshot operation holds it
+InstanceLock lock_instance(const fs::path &instance)
+{
+    std::optional<InstanceLock> lock = InstanceLock::try_lock(instance);
+    if (!lock)
+        throw Busy("the device is in use: Android is starting on it, it is being prepared, or a snapshot of it "
+                   "is taken or restored");
+    return std::move(*lock);
+}
 
 // The volume's bytes free for this user
 std::uint64_t available_bytes(const fs::path &dir)
@@ -301,6 +315,7 @@ std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const 
 {
     const fs::path disk_path = instance / kUserdataImageName;
     LockedDisk disk(disk_path);
+    const InstanceLock lock = lock_instance(instance);
     const std::optional<BootInputs> boot = boot_inputs(instance);
     if (whole_disk_encryption(boot))
         throw Refused("this image encrypts its whole data disk, whose size cannot change");
@@ -368,6 +383,7 @@ std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const 
 void retry_impl(const fs::path &instance)
 {
     LockedDisk disk(instance / kUserdataImageName);
+    const InstanceLock lock = lock_instance(instance);
     std::optional<UserdataGrow> g = read_userdata_grow(instance);
     if (!g)
         throw Refused("no grow of the storage is pending");
@@ -382,6 +398,7 @@ void cancel_impl(const fs::path &instance, bool restore)
 {
     const fs::path disk_path = instance / kUserdataImageName;
     LockedDisk disk(disk_path);
+    const InstanceLock lock = lock_instance(instance);
     std::optional<UserdataGrow> g = read_userdata_grow(instance);
     if (!g)
         return;
