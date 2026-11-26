@@ -377,6 +377,13 @@ final class AppModel: ObservableObject {
         return profiles?.defaultValue(profile: image.profileID, key: key)
     }
 
+    /// The Device tab offers host video decoding for the image: this device
+    /// decodes in hardware and the image's profile has the launch option
+    func offersHostVideoDecoding(_ image: InstalledImage) -> Bool {
+        guard HostVideoDecoding.hardware, !image.profileID.isEmpty else { return false }
+        return profiles?.hasOption(profile: image.profileID, option: HostVideoDecoding.option) ?? false
+    }
+
     /// The device made anew: its userdata, cache and metadata (prepare with
     /// reset_data; the serial number and the device's snapshots stay)
     func erase(_ image: InstalledImage) async {

@@ -500,9 +500,12 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     /// The options of the next `prepare` (images/README.md, "Launch options"),
     /// with the device's time zone as the guest's and the display's cutout
-    /// on this screen (GuestCutout). The RAM is `device`'s (else `ramMiB`).
+    /// on this screen (GuestCutout). The RAM is `device`'s (else `ramMiB`);
+    /// host video decoding is `device`'s switch where `hostDecodes` (this
+    /// device decodes in hardware; off without a device).
     func prepareSettings(resetData: Bool = false, device: DeviceSettings? = nil,
-                         timeZone: TimeZone = .current) -> Images.PrepareSettings {
+                         timeZone: TimeZone = .current,
+                         hostDecodes: Bool = HostVideoDecoding.hardware) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
         p.timezone = timeZone.identifier
         p.ramMiB = device?.ramMiB ?? ramMiB
@@ -512,6 +515,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         p.noBootAnimation = !bootAnimation
         p.selinux = selinuxPermissive ? "permissive" : nil
         p.hwTimeoutMultiplier = hwTimeoutMultiplier
+        p.hostCodecs = (device?.hostVideoDecoding ?? false) && hostDecodes
         p.resetData = resetData
         p.props = GuestCutout.props(display, screen: screen)
         return p
@@ -572,6 +576,9 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// Device features card's Calls row and the guest screen's settings);
     /// nil: never chosen, simulated. Written only once chosen.
     var outgoingCalls: GuestOutgoingCalls?
+    /// The guest's video decoders on this device's hardware where it has
+    /// it (HostVideoDecoding; the Device tab's Video card); on by default
+    var hostVideoDecoding = true
     /// The keys of the device's entry this build does not know, written
     /// back as they were read (SettingsPassthrough.swift)
     var unknown = UnknownKeys()
@@ -579,7 +586,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// The entry's keys, each a field above (`unknown` holds the others);
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard, outgoingCalls
+        case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard, outgoingCalls, hostVideoDecoding
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -606,6 +613,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         keyboard = try? c.decodeIfPresent(GuestKeyboardChoice.self, forKey: .keyboard)
         // an unknown choice (an edited file, a later build's): never chosen
         outgoingCalls = try? c.decodeIfPresent(GuestOutgoingCalls.self, forKey: .outgoingCalls)
+        hostVideoDecoding = (try? c.decodeIfPresent(Bool.self, forKey: .hostVideoDecoding)) ?? true
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -618,6 +626,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         try c.encode(adbNetwork, forKey: .adbNetwork)
         try c.encodeIfPresent(keyboard, forKey: .keyboard)
         try c.encodeIfPresent(outgoingCalls, forKey: .outgoingCalls)
+        try c.encode(hostVideoDecoding, forKey: .hostVideoDecoding)
         try unknown.encode(to: encoder)
     }
 }

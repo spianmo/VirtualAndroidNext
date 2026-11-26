@@ -2,7 +2,8 @@
 //
 // The Device tab, the app's home: the virtual device of the installed
 // image it boots, as cards (VirtualMachineCard; DeviceFeaturesCard, what
-// of this iPhone Android uses; BackupCard; EraseCard), the About sheet
+// of this iPhone Android uses; VideoCard where the guest's video decoders
+// may use this iPhone's hardware; BackupCard; EraseCard), the About sheet
 // behind the info button, and the floating Start button (StartBar). A
 // build without the guest's frameworks says so and cannot start; without
 // an installed image the page points to the Images tab.
@@ -46,6 +47,9 @@ struct DeviceView: View {
                     if let image = model.vmImage {
                         VirtualMachineCard(image: image, open: { sheet = $0 })
                         DeviceFeaturesCard(image: image)
+                        if model.offersHostVideoDecoding(image) {
+                            VideoCard(image: image)
+                        }
                         BackupCard(image: image)
                         EraseCard(image: image)
                     } else {

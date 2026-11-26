@@ -198,6 +198,8 @@ enum Images {
         /// "enforcing" or "permissive"
         var selinux: String?
         var noBootAnimation = false
+        /// The profile's host_codecs launch option (host video decoding)
+        var hostCodecs = false
         /// > 0: the debug ramdisk with ro.hw_timeout_multiplier
         var hwTimeoutMultiplier: UInt32 = 0
         /// More adb_debug.prop lines (debug ramdisk).
@@ -226,6 +228,7 @@ enum Images {
         args.lcd_density = settings.lcdDensity
         args.selinux = pool.make(optional: settings.selinux)
         args.no_boot_animation = settings.noBootAnimation
+        args.host_codecs = settings.hostCodecs
         args.hw_timeout_multiplier = settings.hwTimeoutMultiplier
         args.reset_data = settings.resetData
         args.timezone = pool.make(optional: settings.timezone)
@@ -372,6 +375,12 @@ final class ProfileSet: @unchecked Sendable {
     func defaultValue(profile: String, key: String) -> Int64? {
         var v: Int64 = 0
         return van_img_profile_default(handle, profile, key, &v) ? v : nil
+    }
+
+    /// Whether the launch option changes the boot inputs of a profile's
+    /// images (its `[options]` entry has an effect)
+    func hasOption(profile: String, option: String) -> Bool {
+        van_img_profile_has_option(handle, profile, option)
     }
 }
 
