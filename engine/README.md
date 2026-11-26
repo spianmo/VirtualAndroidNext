@@ -84,8 +84,9 @@ the generators, never their output.
   accesses, blocks invalidated, cache evictions, blocks copied from another
   address space (`blocks_cloned`), links patched at publication, unresolved
   links taken, address space switches, indirect misses whose target was
-  translated already, address space selections without a TLB bank and
-  precompiled translations; profiling
+  translated already, address space selections without a TLB bank,
+  dispatcher lookups that found a published block without the engine mutex
+  (`blocks_found_unlocked`) and precompiled translations; profiling
   engines also count the time spent translating (`translate_ns`). A vCPU
   counts the blocks invalidated in the address space it has selected, so
   a block of a space several vCPUs have selected counts on each;
@@ -205,12 +206,19 @@ the generators, never their output.
 - The fault PC comes from a per-block map from instruction to stream word,
   so fused and multi-word entries need no special cases.
 - Threading: a vCPU runs on one thread at a time; several vCPUs may run the
-  same address space at once. Block lookup, publication and link patching
-  hold the engine mutex (a run's first block found in the target table
-  excepted); translation, provider calls and freeing retired blocks run
-  without it; a link that several vCPUs resolve is patched once. A
-  contended engine mutex spins a bounded while (128 tries) before its
-  thread sleeps.
+  same address space at once. Publication, kills and link patching hold the
+  engine mutex; the dispatcher looks a block up without it (the block maps
+  are open-addressing tables of atomic pointers that changes under the
+  mutex keep readable: a lookup may miss a block a concurrent deletion
+  moves, never returns one unpublished before its last quiescent point, and
+  a replaced table is retired like a block). A published live block found
+  that way is entered at once; the link that led there is patched and the
+  target table entered only if the mutex is free (a later pass does it
+  otherwise). A new block takes the mutex once, to be published or copied
+  (the copy source is looked up without it first). Translation, provider
+  calls and freeing retired blocks run without it; a link that several
+  vCPUs resolve is patched once. A contended engine mutex spins a bounded
+  while (128 tries) before its thread sleeps.
   - IC IVAU on any vCPU and `van_engine_invalidate_code()` from any thread
     may run while vCPUs run; those stop using the dropped translations at
     their next block transition (an ISB always ends a block).
@@ -234,15 +242,17 @@ the generators, never their output.
     a bank of (device memory unmapped without a page table change), while
     it is not inside `van_run` (its own thread between runs). The count of
     full flushes, which other threads make too, is atomic.
-- Reclamation: a killed block is retired and freed once every vCPU inside
-  `van_run` has passed a quiescent point since; a vCPU passes one (under
-  the mutex) whenever it selects a block to enter, and then clears its own
-  return ring if anything was retired. A run that starts at a block of the
-  target table passes one without the mutex: it marks itself running, then
-  reads the retire generation (both sequentially consistent, so a
-  concurrent free either saw it running or freed only what it can no
-  longer reach) and clears its ring if the generation moved. Only the
-  owner writes a vCPU's ring.
+- Reclamation: a killed block is retired (after it is unpublished from
+  every structure a vCPU reads without the mutex) and freed once every vCPU
+  inside `van_run` has passed a quiescent point since; a vCPU passes one
+  whenever it selects a block to enter, and then clears its own return ring
+  if anything was retired. Without the mutex (a run's first block, a block
+  found without it) it marks itself running, then reads the retire
+  generation (both sequentially consistent, so a concurrent free either saw
+  it running or freed only what it can no longer reach), checks again that
+  the block it enters is live, and clears its ring if the generation
+  moved. Only the owner writes a vCPU's ring. The blocks of a destroyed
+  address space are freed the same way.
   A vCPU that runs chained blocks without returning to the dispatcher
   delays freeing, not correctness. At the end of a run a vCPU frees what it
   held back only if the mutex is free (else the next quiescent point of

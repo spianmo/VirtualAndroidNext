@@ -197,6 +197,62 @@ TEST(run_entry_through_the_table) {
     van_cpu_clear(g.c, VAN_PENDING_KICK);
 }
 
+// The dispatcher finds a published block without the engine mutex: with
+// the mutex held by another thread, a run whose first block is cached (not
+// in the table) and that takes an unresolved link to a cached block
+// completes; the link is patched and the first block entered in the table
+// once the mutex is free.
+TEST(cached_blocks_found_without_the_mutex) {
+    Guest g;
+    // A: cbz x2 -> C, else x0 += 1; C (16 instructions on): x0 += 100
+    std::vector<uint32_t> code = {cbz(2, 16), addi(0, 0, 1), svc(0)};
+    code.resize(16, 0);
+    code.push_back(addi(0, 0, 100));
+    code.push_back(svc(0));
+    g.load(kCode, code);
+    const uint64_t kC = kCode + 4 * 16;
+    auto run_while_locked = [&g](uint64_t pc) {
+        g.e->mu.lock();
+        auto done = std::async(std::launch::async, [&g, pc] { return g.run(pc); });
+        const bool in_time = done.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+        g.e->mu.unlock();
+        const uint32_t kind = done.get();
+        return in_time && kind == VAN_EXIT_SYSCALL;
+    };
+    g.st.x[2] = 1;
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);  // A translated; its link to C unresolved
+    CHECK_EQ(g.run(kC), VAN_EXIT_SYSCALL);     // C translated
+    CHECK_EQ(g.st.x[0], 101);
+    const van_stats s0 = g.stats();
+    CHECK_EQ(s0.blocks_translated, 2);
+    g.st.x[2] = 0;
+    CHECK(run_while_locked(kCode));  // A found, its link to C resolved to the cached C
+    CHECK_EQ(g.st.x[0], 201);
+    const van_stats s1 = g.stats();
+    CHECK_EQ(s1.blocks_translated, 2);
+    CHECK_EQ(s1.blocks_found_unlocked, s0.blocks_found_unlocked + 2);
+    CHECK_EQ(s1.resolve_exits, s0.resolve_exits + 1);
+    CHECK_EQ(s1.links_patched, s0.links_patched);  // the mutex was held: not patched
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);      // the mutex is free: patched, A in the table
+    CHECK_EQ(g.st.x[0], 301);
+    const van_stats s2 = g.stats();
+    CHECK_EQ(s2.links_patched, s1.links_patched + 1);
+    CHECK_EQ(s2.resolve_exits, s1.resolve_exits + 1);
+    CHECK(run_while_locked(kCode));  // from the table through the patched link
+    CHECK_EQ(g.st.x[0], 401);
+    const van_stats s3 = g.stats();
+    CHECK_EQ(s3.resolve_exits, s2.resolve_exits);
+    CHECK_EQ(s3.blocks_found_unlocked, s2.blocks_found_unlocked);
+    CHECK_EQ(s3.blocks_translated, 2);
+    // A new version of the code: the killed blocks are not found again
+    const uint32_t add50 = addi(0, 0, 50);
+    std::memcpy(g.host(kC), &add50, 4);
+    van_aspace_invalidate(g.as, kCode, VAN_GUEST_PAGE_SIZE);
+    CHECK_EQ(g.run(kCode), VAN_EXIT_SYSCALL);
+    CHECK_EQ(g.st.x[0], 451);
+    CHECK_EQ(g.stats().blocks_translated, 4);
+}
+
 TEST(two_aspaces_one_engine) {
     Guest g;
     std::map<uint64_t, Guest::Page> other;
@@ -910,17 +966,25 @@ TEST(guest_register_18) {
 // shift) against a std::map, with keys crowded into few home slots and
 // runs that wrap around the end of the table.
 TEST(block_map_against_a_reference) {
-    van::BlockMap m;
+    van::BlockMap<van::key_of_block> m;
     std::map<uint64_t, van::Block*> ref;
     std::mt19937_64 rng(7);
-    auto fake = [](uint64_t k) { return reinterpret_cast<van::Block*>(uintptr_t(0x1000 + 16 * (k & 0xffff))); };
+    std::map<uint64_t, std::unique_ptr<van::Block>> blocks;  // one block per key, the key in it
+    auto fake = [&blocks](uint64_t k) {
+        auto& b = blocks[k];
+        if (!b) {
+            b = std::make_unique<van::Block>();
+            b->key = k;
+        }
+        return b.get();
+    };
     for (int round = 0; round < 6; ++round) {
         const uint64_t span = round < 3 ? 300 : 40000;  // dense keys: long probe runs
         for (int i = 0; i < 20000; ++i) {
             const uint64_t k = (rng() % span) * (round & 1 ? 4 : 1) | (round == 5 ? (uint64_t(1) << 63) : 0);
             const int op = int(rng() % 3);
             if (op == 0) {
-                const bool added = m.insert(k, fake(k));
+                const bool added = m.insert(fake(k));
                 CHECK_EQ(added, ref.emplace(k, fake(k)).second);
             } else if (op == 1) {
                 CHECK_EQ(m.erase(k), ref.erase(k) == 1);
@@ -939,13 +1003,22 @@ TEST(block_map_against_a_reference) {
         });
         CHECK(all);
         CHECK_EQ(seen, ref.size());
-        for (const auto& [k, b] : ref) CHECK(m.find(k) == b);
+        for (const auto& [k, b] : ref) {
+            CHECK(m.find(k) == b);
+            CHECK(m.find_unlocked(k) == b);
+        }
         if (round == 2) {
             m.clear();
             ref.clear();
             CHECK(m.empty());
             CHECK(m.find(1) == nullptr);
+            CHECK(m.find_unlocked(1) == nullptr);
             CHECK(!m.erase(1));
+            std::vector<van::BlockTable*> old;
+            m.take_retired(&old);  // the tables grown out of and the cleared one
+            CHECK(!old.empty());
+            CHECK(!m.has_retired());
+            for (van::BlockTable* t : old) van::BlockTable::destroy(t);
         }
     }
     // every key erased, in a shuffled order
@@ -957,6 +1030,53 @@ TEST(block_map_against_a_reference) {
         CHECK(m.find(k) == nullptr);
     }
     CHECK(m.empty());
+}
+
+// Lookups without the mutex beside a writer that inserts, erases (moving
+// entries back) and grows the table: a lookup returns only the block of the
+// key it asked for, and finds keys that stay in the map (a deletion's move
+// may hide one from a single probe, so not every probe must).
+TEST(block_map_read_beside_changes) {
+    van::BlockMap<van::key_of_block> m;
+    constexpr uint64_t kKeys = 4096, kPinned = 64;
+    std::vector<std::unique_ptr<van::Block>> blocks(kKeys);
+    for (uint64_t k = 0; k < kKeys; ++k) {
+        blocks[k] = std::make_unique<van::Block>();
+        blocks[k]->key = k * 4;  // crowded keys: long probe runs
+    }
+    for (uint64_t k = 0; k < kPinned; ++k) m.insert(blocks[k].get());
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> wrong{0};
+    std::vector<std::thread> readers;
+    std::vector<uint64_t> found(3, 0);
+    for (int r = 0; r < 3; ++r)
+        readers.emplace_back([&, r] {
+            std::mt19937_64 rng(uint64_t(r) + 11);
+            while (!stop.load(std::memory_order_relaxed)) {
+                const uint64_t k = rng() % kKeys;
+                van::Block* b = m.find_unlocked(k * 4);
+                if (b && b != blocks[k].get()) wrong.fetch_add(1);
+                if (k < kPinned && b) found[size_t(r)]++;
+            }
+        });
+    std::mt19937_64 rng(5);
+    std::vector<van::BlockTable*> old;
+    std::vector<bool> in(kKeys, false);
+    for (uint64_t k = 0; k < kPinned; ++k) in[k] = true;
+    for (int i = 0; i < 300000; ++i) {
+        const uint64_t k = kPinned + rng() % (kKeys - kPinned);
+        if (in[k]) m.erase(k * 4);
+        else m.insert(blocks[k].get());
+        in[k] = !in[k];
+        m.take_retired(&old);  // freed once the readers are done
+    }
+    stop.store(true);
+    for (std::thread& t : readers) t.join();
+    CHECK_EQ(wrong.load(), 0);
+    for (uint64_t n : found) CHECK(n > 0);
+    for (uint64_t k = 0; k < kKeys; ++k) CHECK(m.find(k * 4) == (in[k] ? blocks[k].get() : nullptr));
+    CHECK(!old.empty());
+    for (van::BlockTable* t : old) van::BlockTable::destroy(t);
 }
 
 // Pair gadgets: two adjacent entries the bank lists as a pair run as one

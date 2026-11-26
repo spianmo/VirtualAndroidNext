@@ -197,6 +197,8 @@ typedef struct van_stats {
     uint64_t aspace_switches;   /* van_cpu_set_aspace() calls that changed the address space */
     uint64_t indirect_cached;   /* indirect misses whose target was translated already */
     uint64_t tlb_bank_misses;   /* address spaces selected without a TLB bank of their own */
+    uint64_t blocks_found_unlocked; /* dispatcher lookups that found a published block without the engine
+                                       mutex */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */
