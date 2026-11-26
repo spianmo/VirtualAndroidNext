@@ -364,6 +364,7 @@ uint16_t Runtime::adb_port() const { return adb_ ? adb_->port() : 0; }
 void Runtime::pause()
 {
     if (!started_ || stopped_ || paused_.exchange(true, std::memory_order_acq_rel)) return;
+    // (stop() resumes them first: its work runs as from a running guest)
     for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
         if (loop) loop->pause();
     log("runtime: paused: the device loops hold");
@@ -708,6 +709,11 @@ void Runtime::stop()
 {
     if (stopped_) return;
     stopped_ = true;
+    // held loops run again: the stop's work (the extensions' offs among
+    // it) runs as for a guest that runs
+    if (paused_.exchange(false, std::memory_order_acq_rel))
+        for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
+            if (loop) loop->resume();
     for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) {
         if ((*it)->stop) (*it)->stop(*this);
     }

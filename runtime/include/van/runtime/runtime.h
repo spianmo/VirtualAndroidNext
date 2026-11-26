@@ -141,8 +141,9 @@ public:
     // posted and armed for the resume, and their threads wait without
     // waking up. The host's ends that are not loops (the adb forward, the
     // network backends, the console sinks) go on: what reaches the guest
-    // meanwhile waits in its queues. No-op before start() and after
-    // stop(); idempotent. Any thread (under current_lock(), shared).
+    // meanwhile waits in its queues. stop() lets held loops run again
+    // first. No-op before start() and after stop(); idempotent. Any
+    // thread (under current_lock(), shared).
     void pause();
     void resume();
     bool paused() const { return paused_.load(std::memory_order_acquire); }

@@ -2511,16 +2511,22 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         set_error(error, error_size, "cannot start the vCPU thread");
     }
     pthread_attr_destroy(&attr);
+    // a run that ended while paused (a stop): the pause's time is the
+    // guest clock's suspended time as at a resume; after this no pause
+    // holds (no vCPU is in the kernel) and a resume has nothing to do
+    {
+        std::lock_guard<std::mutex> calls(g_pause_calls);
+        if (g_clock.paused()) {
+            const uint64_t ns = g_clock.unpause();
+            log_line("van-kernel: the run ended while paused, %llu ms after the pause\n",
+                     static_cast<unsigned long long>(ns / 1000000ull));
+        }
+        g_host.paused.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(g_host.timer_lock);
+        g_host.timer_held = false;
+    }
     platform::timer_stop();
     heartbeat_stop();
-    // a run that ended while paused (a stop): the pause's time is the
-    // guest clock's suspended time as at a resume
-    if (g_clock.paused()) {
-        const uint64_t ns = g_clock.unpause();
-        log_line("van-kernel: the run ended while paused, %llu ms after the pause\n",
-                 static_cast<unsigned long long>(ns / 1000000ull));
-    }
-    g_host.paused.store(false, std::memory_order_release);
     if (!ended) {
         // a carrier may still run kernel code: the window, the engine and
         // the device runtime stay, and no later run starts in the process

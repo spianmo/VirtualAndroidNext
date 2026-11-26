@@ -364,10 +364,10 @@ TEST(pause_holds_the_device_loops)
     CHECK(!rt->paused());
     for (int i = 0; i < 500 && ran.load() == 1; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     CHECK_EQ(ran.load(), 2);
+    // a held runtime stops (its loops run again first)
     rt->pause();
-    rt->loop().post([&] { ran++; });
     rt->stop();
-    CHECK_EQ(ran.load(), 2);
+    CHECK(!rt->paused());
     rt->resume();
 }
 

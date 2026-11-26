@@ -63,9 +63,10 @@
 // (screenshots), and hides them again. With the device turned to
 // landscape the display stays as it is (the screen stays in portrait) and
 // the panel's icons turn (a screenshot). Then the app goes to the
-// background for 60 s (the home button) and comes back: the same guest
-// runs on, answers adb and draws again (a screenshot; XCUITest's app is
-// not suspended in the background, so this is not iOS's suspension).
+// background for 60 s (the home button), where Android pauses, and comes
+// back: the same guest runs on, answers adb and draws again (a
+// screenshot; XCUITest's app is not suspended in the background, so this
+// is not iOS's suspension).
 // Last, Restart boots the guest again (a new boot id) and Stop, confirmed,
 // stops it. The guest's state is read through its adb forward on
 // 127.0.0.1:VAN_UI_ADB_PORT (default 15555; GuestAdb), its window
@@ -612,9 +613,9 @@ final class GuestUITests: XCTestCase {
     }
 
     /// The app in the background for `backgroundSeconds` (the home button;
-    /// an app XCUITest launched was not suspended there on an iPhone: the
-    /// guest ran on and posted frames, which the display did not present)
-    /// and back: the same process and guest (running, the guest's boot id
+    /// Android pauses there 2 s on and resumes on the return: the session
+    /// log's pause and resume lines) and back: the same process and guest
+    /// (running, the guest's boot id
     /// as before), the guest answers adb with its boot completed, and its
     /// display draws again (the guest's Home key: the launcher has the
     /// focus, newer frames shown, the display lit; a screenshot)

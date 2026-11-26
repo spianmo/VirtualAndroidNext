@@ -675,7 +675,8 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   landscape: the display's frame as before and the power button's icon
   turned a quarter (its image against the portrait one; a screenshot),
   then portrait again; the app in the background for 60 s (the home
-  button) and back: the guest still running, its boot completed and its
+  button; Android pauses there: Background) and back: the guest still
+  running, its boot completed and its
   boot id as before, the launcher with the focus after the Home key, the
   display lit and more frames than before the background (the settings
   sheet's Frames; a screenshot; an app XCUITest launched is not

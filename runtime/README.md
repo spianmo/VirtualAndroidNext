@@ -151,8 +151,9 @@ frames).
   wait without waking up (`runtime: paused: the device loops hold`); the
   host's ends that are no loops (the adb forward, the network backends,
   the console sinks, the stdin pump) go on, and what they pass to the
-  guest meanwhile waits in its queues. A held runtime stops as one that
-  runs.
+  guest meanwhile waits in its queues. `stop()` of a held runtime lets
+  the loops run again first, so the stop's work runs as for a guest
+  that runs.
 - `destroy_current()` (the freestanding kernel's host, when a run ended):
   stops the runtime if the kernel did not and deletes it, so the next run
   of the process makes a new one. `current_lock()` guards `current()`
