@@ -1209,12 +1209,18 @@ logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
 `wifi.backend = slirp`, which the boot test passes as libvan_vm does),
 a `vibrate` that logs each call with the host's realtime, the guest's
-fingerprint requests answered as the app answers them after Face ID
-(`fingerprint_request`: an authenticate one touch of half a second
-(`fingerprint_touch()`) half a second after it began, with the finger
-`VAN_BRIDGES_FINGER_FILE` names then (1 without it), and no other for that
-request; an enroll touched with finger 1, half a second down and a second
-lifted, until it ends), and the guest's keyboard (`VAN_BRIDGES_KEYBOARD`:
+fingerprint requests answered as the app answers them after Face ID,
+with the app's prompts (`fingerprint_request`: a line `fingerprint:
+prompt for <kind>` when a request begins, but for an enroll within 5 s
+of the end of an enroll it touched and for an authenticate within 2 s of
+the end of a request finger 1 answered or of such a re-request, which
+get no prompt and an authenticate no touch; a prompted authenticate one
+touch of half a second (`fingerprint_touch()`) half a second after it
+began, with the finger `VAN_BRIDGES_FINGER_FILE` names then (1 without
+it), and no other for that request; an enroll touched with finger 1,
+half a second down and a second lifted, until it ends; each new content
+of `VAN_BRIDGES_TOUCH_FILE`, a finger id, one touch of half a second, as
+the guest screen's fingerprint key gives it), and the guest's keyboard (`VAN_BRIDGES_KEYBOARD`:
 default, host or guest at the start, as `van_vm_start()` gives it; each
 new content of `VAN_BRIDGES_KEYBOARD_FILE` a live change, as
 `van_vm_set_keyboard()` makes it); its callbacks keep vm.h's rules (no
@@ -1361,23 +1367,33 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   first decision; Camera2, which the stage takes out of the front, is
   started again by a later stage;
 - fingerprint: the guest's fingerprint requests at the host and its
-  answers, no touch of the test's own: with a PIN set (`locksettings
-  set-pin`), Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`:
-  its PIN check, its introduction) ends within 240 s with one print in
+  answers with the app's prompts, no touch of the test's own but the
+  panel key's: with a PIN set (`locksettings set-pin`), Settings'
+  fingerprint list (`android.settings.FINGERPRINT_SETTINGS`: its PIN
+  check, then without a print its enrolment, its introduction) ends the
+  enrolment within 240 s with one print in
   `dumpsys fingerprint`, the host having heard `enroll` and its end and
   touched by itself, no `authenticate` (a screen that is not Settings'
   twice in a row, such as the keyguard that a PIN set while the first
   boot's keyguard settles keeps over it, and its sleep after 10 s: the
-  guest woken, the keyguard dismissed with the PIN, the enrolment started
+  guest woken, the keyguard dismissed with the PIN, the list started
   again when it is no longer in front, 3 times at most; each screen kept
   as `out/fingerprint-enrol-<n>.xml`, a failed dump as uiautomator's
-  message); the display off: no request while
+  message); back on the list for 20 s, two touches of the panel's key
+  (`VAN_BRIDGES_TOUCH_FILE`) identified by the HAL, the runtime's lines
+  of the list's identify and of its two after the touches (the guest's
+  HAL and framework client lines kept as
+  `out/fingerprint-list-logcat.txt`), no request
+  heard and no touch of the host's on it, and one prompt since the
+  enrolment began, its own (its second enroll session without one); the
+  display off: no request while
   the guest sleeps; on: `authenticate` within 15 s, answered once with
   finger 2 (the HAL's `onAuthenticationFailed`, the keyguard stays, no
   second touch); off (`none`) and on (`authenticate`) again, answered with
-  finger 1: unlocked within 15 s (`onAuthenticationSucceeded`) and the
-  request ended (`none`); the runtime's logcat runs once in the guest
-  (its CPU time printed); the PIN is cleared after it;
+  finger 1 after one prompt: unlocked within 15 s
+  (`onAuthenticationSucceeded`) and the request ended (`none`); the
+  runtime's logcat runs once in the guest (its CPU time printed); the PIN
+  is cleared after it;
 - modem: from 240 s of guest uptime on, and 60 s after its first
   capture, the radio HAL runs on the extension's modem:
   `vendor.qemu.vport.modem` is `/dev/vport9p1`, `vendor.radio-ranchu`

@@ -59,16 +59,28 @@
 //   fingerprint
 //              the guest's requests (fingerprint_request: "fingerprint:
 //              request authenticate|enroll|none") answered as the app
-//              answers them after Face ID, without a touch of the test's:
-//              half a second after an authenticate began, one touch of half
-//              a second (android_host.h, fingerprint_touch(); "fingerprint:
-//              finger N down", then "... up") with the finger that the file
+//              answers them after Face ID, without a touch of the test's,
+//              with the app's prompts (GuestFingerprintRequests): a prompt
+//              when a request begins ("fingerprint: prompt for
+//              authenticate|enroll"), but for an enroll within 5 s of the
+//              end of an enroll it touched ("fingerprint: enroll without a
+//              prompt ...") and for an authenticate within 2 s of the end
+//              of a request finger 1 answered or of such a re-request
+//              ("fingerprint: authenticate without a prompt ...": no
+//              touch); half a second after a prompted authenticate began,
+//              one touch of half a second (android_host.h,
+//              fingerprint_touch(); "fingerprint: finger N down", then
+//              "... up") with the finger that the file
 //              VAN_BRIDGES_FINGER_FILE names when the request began (1
 //              without the file: the enrolled finger; another: a stranger's;
 //              0: none, a cancelled Face ID), and none more for that request
 //              ("fingerprint: answer finger N for authenticate"); an enroll
 //              touched with finger 1 (half a second down, a second up) until
-//              it ends ("fingerprint: answer enroll")
+//              it ends ("fingerprint: answer enroll"). With
+//              VAN_BRIDGES_TOUCH_FILE set, each new content of that file (a
+//              finger id; looked at 4 times a second) is one touch of half a
+//              second, as the guest screen's fingerprint key gives it
+//              ("fingerprint: the panel's key: finger N down")
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -94,6 +106,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -119,6 +132,9 @@ constexpr van_vm_location kFix = {51.477928, -0.001545, 46.0, 0.0, 0.0, 5.0};
 constexpr auto kFramePeriod = std::chrono::microseconds(33333);
 constexpr auto kBatteryStep = std::chrono::seconds(15);
 constexpr auto kCountsPeriod = std::chrono::seconds(1);
+// the app's prompts (GuestFingerprintRequests.enrollmentGap, .rerequestGap)
+constexpr auto kEnrollmentGap = std::chrono::seconds(5);
+constexpr auto kRerequestGap = std::chrono::seconds(2);
 constexpr uint32_t kSensors[] = {VAN_VM_SENSOR_ACCELERATION, VAN_VM_SENSOR_GYROSCOPE, VAN_VM_SENSOR_MAGNETIC_FIELD,
                                  VAN_VM_SENSOR_PRESSURE, VAN_VM_SENSOR_LIGHT};
 
@@ -237,6 +253,8 @@ void feed()
     if (hold && !*hold) hold = nullptr;
     const char* finger_file = std::getenv("VAN_BRIDGES_FINGER_FILE");
     if (finger_file && !*finger_file) finger_file = nullptr;
+    const char* touch_file = std::getenv("VAN_BRIDGES_TOUCH_FILE");
+    if (touch_file && !*touch_file) touch_file = nullptr;
     // the request being answered, the finger down and when it goes up, the
     // next touch
     int32_t request = VAN_VM_FINGERPRINT_NONE;
@@ -244,6 +262,16 @@ void feed()
     Clock::time_point finger_up{}, next_touch{};
     int32_t finger = 0, answer = 1;
     bool answered = false;
+    // the app's prompts: finger 1 answered this request (or it is a
+    // re-request); the end of the last such request, of the last enrolment
+    // that touched
+    bool answered1 = false;
+    std::optional<Clock::time_point> answered_end, enrolled_end;
+    // the panel's key: the touch file's last content, when it is looked at
+    // next, a touch to give
+    std::string touch_last;
+    Clock::time_point touch_look{};
+    int32_t touch_pending = 0;
     std::vector<uint8_t> frame;
     uint64_t frames = 0, generation = 0, frames_logged = 0;
     std::vector<int16_t> pcm(4800 * 2);
@@ -368,8 +396,10 @@ void feed()
             battery_step++;
             battery_at = now + kBatteryStep;
         }
-        // the fingerprint: the guest's requests answered (once for an
-        // authenticate, touch after touch for an enroll)
+        // the fingerprint: the guest's requests answered as the app does
+        // (a prompt per request but a re-request's and Settings' second
+        // enroll session's; once for an authenticate, touch after touch for
+        // an enroll)
         if (finger && now >= finger_up) {
             const bool ok = android::fingerprint_touch(0);
             say("fingerprint: finger %d up%s", finger, ok ? "" : " (not passed on)");
@@ -378,8 +408,17 @@ void feed()
         }
         if (fp_generation != request_generation) {
             request_generation = fp_generation;
+            // the request that ended (one of the same kind may follow at
+            // once): its end opens the windows of the next one's
+            if (request != VAN_VM_FINGERPRINT_NONE) {
+                if (answered1) answered_end = now;
+                else answered_end.reset();
+                if (request == VAN_VM_FINGERPRINT_ENROLL && answered1) enrolled_end = now;
+            }
+            if (fp_request == VAN_VM_FINGERPRINT_AUTHENTICATE) enrolled_end.reset();
             request = fp_request;
             answered = false;
+            answered1 = false;
             answer = 1;
             if (finger_file) {
                 if (FILE* f = std::fopen(finger_file, "r")) {
@@ -388,9 +427,32 @@ void feed()
                 }
             }
             next_touch = now + std::chrono::milliseconds(500);
+            if (request == VAN_VM_FINGERPRINT_ENROLL) {
+                // its touches are the passed prompt's (or the grant's)
+                answered1 = true;
+                if (enrolled_end && now - *enrolled_end <= kEnrollmentGap) {
+                    enrolled_end.reset();
+                    say("fingerprint: enroll without a prompt (within %lld s of the last enrolment's end)",
+                        static_cast<long long>(kEnrollmentGap.count()));
+                } else {
+                    say("fingerprint: prompt for enroll");
+                }
+            } else if (request == VAN_VM_FINGERPRINT_AUTHENTICATE) {
+                if (answered_end && now - *answered_end <= kRerequestGap) {
+                    answered = true;  // no prompt, no touch
+                    answered1 = true;
+                    say("fingerprint: authenticate without a prompt (a re-request %lld ms after an answered "
+                        "request's end)",
+                        static_cast<long long>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(now - *answered_end).count()));
+                } else {
+                    say("fingerprint: prompt for authenticate");
+                }
+            }
         }
         if (!finger && request == VAN_VM_FINGERPRINT_AUTHENTICATE && !answered && now >= next_touch) {
             answered = true;
+            answered1 = answer == 1;
             say("fingerprint: answer finger %d for authenticate", answer);
             if (answer > 0) {
                 const bool ok = android::fingerprint_touch(answer);
@@ -398,6 +460,23 @@ void feed()
                 finger = answer;
                 finger_up = now + std::chrono::milliseconds(500);
             }
+        }
+        // the panel's key: a touch of the finger the touch file names now
+        if (touch_file && now >= touch_look) {
+            touch_look = now + std::chrono::milliseconds(250);
+            std::string content;
+            if (std::ifstream f(touch_file); f) std::getline(f, content);
+            if (!content.empty() && content != touch_last) {
+                touch_last = content;
+                touch_pending = std::max(0, std::atoi(content.c_str()));
+            }
+        }
+        if (!finger && touch_pending > 0) {
+            const bool ok = android::fingerprint_touch(touch_pending);
+            say("fingerprint: the panel's key: finger %d down%s", touch_pending, ok ? "" : " (not passed on)");
+            finger = touch_pending;
+            finger_up = now + std::chrono::milliseconds(500);
+            touch_pending = 0;
         }
         if (!finger && request == VAN_VM_FINGERPRINT_ENROLL && now >= next_touch) {
             if (!answered) say("fingerprint: answer enroll");
