@@ -92,14 +92,18 @@ final class DeviceSnapshots: ObservableObject {
         }
     }
 
-    /// Lists the device's snapshots and waits for the listing
-    func reload(_ image: InstalledImage) async {
+    /// Lists the device's snapshots and waits for the listing, which it
+    /// returns (and publishes unless a newer listing was asked for
+    /// meanwhile: the caller acts on what it read)
+    @discardableResult
+    func reload(_ image: InstalledImage) async -> Listing {
         let name = image.dir.lastPathComponent
         let instance = paths.instance(for: image)
         generations[name, default: 0] += 1
         let generation = generations[name, default: 0]
         let listing = await Task.detached(priority: .userInitiated) { Self.read(instance) }.value
         listed(listing, name: name, generation: generation)
+        return listing
     }
 
     /// Drops what is known of a device (its image was deleted)
@@ -354,8 +358,7 @@ final class DeviceSnapshots: ObservableObject {
             await self.take(image, name: take, session: nil)
         }
         if let restore {
-            await reload(image)
-            if let s = listing(for: image)?.snapshots.first(where: { $0.name == restore }) {
+            if let s = await reload(image).snapshots.first(where: { $0.name == restore }) {
                 Self.log("launch argument: restore \"\(restore)\" (\(s.id))", logs: logs)
                 await self.restore(image, id: s.id, session: nil)
             } else {
@@ -363,8 +366,7 @@ final class DeviceSnapshots: ObservableObject {
             }
         }
         if let delete {
-            await reload(image)
-            for s in listing(for: image)?.snapshots ?? [] where s.name == delete {
+            for s in await reload(image).snapshots where s.name == delete {
                 Self.log("launch argument: delete \"\(delete)\" (\(s.id))", logs: logs)
                 await self.delete(image, id: s.id)
             }

@@ -267,8 +267,18 @@ final class DeviceSnapshotsTests: XCTestCase {
         try write("launch one", to: userdata, at: 16 << 20)
         await snapshots.runLaunchActions(take: "check", restore: nil, delete: nil, image: s.image)
         try write("launch two", to: userdata, at: 16 << 20)
-        await snapshots.runLaunchActions(take: nil, restore: "check", delete: "check", image: s.image)
+        // as at a launch: nothing listed yet, and the Device tab's row lists
+        // the snapshots meanwhile (a listing newer than the one the actions
+        // read, which is then not published): they act on what they read
+        snapshots.forget(s.image)
+        let actions = Task {
+            await snapshots.runLaunchActions(take: nil, restore: "check", delete: "check", image: s.image)
+        }
+        await Task.yield()
+        snapshots.refresh(s.image)
+        await actions.value
         XCTAssertEqual(try read(userdata, at: 16 << 20, count: 10), "launch one")
+        await snapshots.reload(s.image)
         XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots, [])
         let log = try String(contentsOf: s.model.paths.logs(for: s.image).appendingPathComponent("snapshots.log"),
                              encoding: .utf8)

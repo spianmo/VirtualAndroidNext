@@ -139,6 +139,14 @@ a new key's prompt over a share sheet with its fingerprint, Deny shown as
 unauthorized, the Mac's trusted key in without a question, a second key
 allowed always, `getprop` through it, revoked and asked again, then in
 Chinese over the guest screen allowed once and disconnected in the app).
+A device's snapshots are checked on the iPhone by hand, without the UI
+(app/README.md, Launch arguments): with Android stopped, a launch with
+`-VANSnapshotTake <name>` takes one (`snapshots.log`: its own bytes 0, the
+free space unchanged; its `manifest.json` in the instance's
+`snapshots/<id>/`), and a launch with `-VANSnapshotRestore <name>
+-VANSnapshotDelete <name> -VANAutoStart YES` restores it, deletes it and
+boots: the guest's packages (`pm list packages`, `-3`) and serial number
+as before.
 
 The application's own entry point is `app/scripts/test.sh` (`--no-simulator`,
 `--simulator-only`, `VAN_APP_BUILD_DIR`); opt-in live download tests use
