@@ -5,10 +5,14 @@
 // extra bytes not read; a version 1 caller's struct, which ends before
 // vibrate, gives vibrate as 0, a version 2 caller's fingerprint_request,
 // a caller's of the version before the keyboard's (kHostKeyboardVersion),
-// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT), refused for a
+// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT; versions 5 to 7 at
+// version 4's size and the version before the notifications', which ends
+// before notifications, VAN_VM_NOTIFICATIONS_DEFAULT and no callback),
+// refused for a
 // version outside 1 to this runtime's, a size below its version's, a
 // sensor the guest's HAL lacks and each bad value (a keyboard past the
-// guest's among them); the host sensor of each guest sensor (the
+// guest's among them, notifications past ON, ON without the callback); the
+// host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
@@ -154,6 +158,40 @@ TEST(host_copied_by_size)
     CHECK(refused(with, "keyboard is"));
     with.keyboard = UINT32_MAX;
     CHECK(refused(with, "keyboard is"));
+    // versions 5 to 7 (other host bridges', version 4's struct in this
+    // tree), then the notifications' (kHostNotificationsVersion): the
+    // struct of the version before it ends before notifications, read as
+    // the default without a callback
+    constexpr uint32_t nv = kHostNotificationsVersion;
+    for (uint32_t v = kb; v < nv; v++) CHECK_EQ(kHostSizes[v], kHostSizes[kb]);
+    van_vm_host pre = with;
+    pre.keyboard = VAN_VM_KEYBOARD_HOST;
+    pre.version = nv - 1;
+    pre.size = kHostSizes[nv - 1];
+    pre.notifications = VAN_VM_NOTIFICATIONS_ON;
+    pre.notification = [](void*, const van_vm_notification*) {};
+    REQUIRE(copy_host(pre, &out, &why));
+    CHECK_EQ(out.notifications, uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT});
+    CHECK(out.notification == nullptr);
+    CHECK_EQ(out.keyboard, uint32_t{VAN_VM_KEYBOARD_HOST});
+    van_vm_host n8 = pre;
+    n8.version = nv;
+    CHECK(refused(n8, ("smaller than version " + std::to_string(nv) + "'s").c_str()));
+    n8.size = kHostSizes[nv];
+    for (const uint32_t m : {VAN_VM_NOTIFICATIONS_DEFAULT, VAN_VM_NOTIFICATIONS_OFF, VAN_VM_NOTIFICATIONS_ON}) {
+        n8.notifications = m;
+        REQUIRE(copy_host(n8, &out, &why));
+        CHECK_EQ(out.notifications, m);
+        CHECK(out.notification == n8.notification);
+    }
+    n8.notifications = 3;
+    CHECK(refused(n8, "notifications is"));
+    // on needs the callback; off and the default do not
+    n8.notifications = VAN_VM_NOTIFICATIONS_ON;
+    n8.notification = nullptr;
+    CHECK(refused(n8, "without notification"));
+    n8.notifications = VAN_VM_NOTIFICATIONS_OFF;
+    CHECK(copy_host(n8, &out, &why));
 }
 
 TEST(vibrator_calls)

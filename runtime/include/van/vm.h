@@ -23,15 +23,16 @@
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,
- * audio, network, vibration, keyboard); van_vm_set_host() copies it while no run is in
+ * audio, network, vibration, keyboard, notifications); van_vm_set_host() copies it while no run is in
  * progress, and each run takes it at its start (the guest lists its
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
  *  - The van_vm_host callbacks run on the guest's threads: the pipe
  *    services' thread, which holds the services' pipe lock, the sound
- *    device's, (vibrate) the device models' event loop thread, or
+ *    device's, (vibrate) the device models' event loop thread,
  *    (fingerprint_request) the runtime's thread that reads the guest's
- *    fingerprint requests. They must return at once: no I/O, no wait for
+ *    fingerprint requests, or (notification) the runtime's thread that
+ *    reads the notification helper's channel. They must return at once: no I/O, no wait for
  *    another thread, no AVFoundation, Core Motion, Core Location or
  *    LocalAuthentication call inline (hop to a queue of the
  *    application's). They may call the pushes; they must not call
@@ -47,7 +48,8 @@
  *    pipe lock held for 2 s, as by a vCPU that stayed in the kernel): the
  *    run's end is then reported without the offs (the runtime log says
  *    so), and the host takes every one as off. No callback starts after
- *    that report either way.
+ *    that report either way (notification has no off: after the report
+ *    no notification comes, and the guest's own are gone with its run).
  *  - The pushes: any thread; they never wait for the guest; without a run
  *    they are dropped (-1; van_vm_battery_set() is kept for every later
  *    run as well). van_vm_camera_frame() copies the frame into
@@ -84,8 +86,10 @@ extern "C" {
 /* 3: the host peripherals (van_vm_host and its pushes)
  * 4: the guest's files (van_vm_files_*, van_vm_install_apk)
  * 5: adb on the network (van_vm_adb_network_*)
- * 6: the keyboard (van_vm_set_keyboard) */
-#define VAN_VM_ABI_VERSION 6u
+ * 6: the keyboard (van_vm_set_keyboard)
+ * 7..10: other host bridges' (none in this tree)
+ * 11: notifications (van_vm_set_notifications, van_vm_notification_open) */
+#define VAN_VM_ABI_VERSION 11u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -224,9 +228,10 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-/* 4: keyboard (each version's struct is the next one's up to the fields
- * that version adds; 3: fingerprint_request; 2: vibrate) */
-#define VAN_VM_HOST_VERSION 4u
+/* 8: notifications (5..7: other host bridges', whose structs are version
+ * 4's in this tree); 4: keyboard (each version's struct is the next one's
+ * up to the fields that version adds; 3: fingerprint_request; 2: vibrate) */
+#define VAN_VM_HOST_VERSION 8u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -298,6 +303,78 @@ enum van_vm_fingerprint_request {
 	VAN_VM_FINGERPRINT_AUTHENTICATE = 1,	/* a finger to check (the lock screen, an app's prompt, Settings) */
 	VAN_VM_FINGERPRINT_ENROLL = 2,		/* a finger to enrol: one touch per step until it ends */
 };
+
+/* The guest's notifications to the host (van_vm_host.notifications,
+ * van_vm_set_notifications(); runtime/README.md, Host bridges and Guest
+ * settings): the notification helper, an app of the runtime's that it
+ * installs into the guest's data and allows as a notification listener
+ * (no launcher icon; Android's Settings list it under Apps and on their
+ * Notification access page) */
+enum van_vm_notifications {
+	/* never chosen (also an earlier version's caller): the runtime
+	 * neither installs nor removes the helper */
+	VAN_VM_NOTIFICATIONS_DEFAULT = 0,
+	/* off: a helper the guest has is disallowed and uninstalled */
+	VAN_VM_NOTIFICATIONS_OFF = 1,
+	/* on: installed where the guest has none (or an older one), allowed
+	 * where the guest's user never set its access (a turn-off in
+	 * Android's Settings is kept), and the notifications Android shows go
+	 * to van_vm_host.notification */
+	VAN_VM_NOTIFICATIONS_ON = 2,
+};
+
+/* van_vm_notification.kind */
+enum van_vm_notification_kind {
+	/* a notification Android shows, new or updated (the same key): key,
+	 * package, app, title, text, post_time_ms, flags */
+	VAN_VM_NOTIFICATION_POSTED = 1,
+	/* Android removed it: key, reason */
+	VAN_VM_NOTIFICATION_REMOVED = 2,
+	/* the helper's channel (re)connected and sent every notification
+	 * Android showed then (each POSTED with VAN_VM_NOTIFICATION_HISTORY):
+	 * count of them; a copy the host keeps of another key is gone */
+	VAN_VM_NOTIFICATION_SYNCED = 3,
+	/* van_vm_notification_open()'s outcome: key, detail ("sent": its
+	 * content intent fired; "no-intent", "gone", "locked": the guest
+	 * stayed locked, "canceled", "refused", "no answer", "the channel
+	 * closed", "not started: ...", "failed: ...") */
+	VAN_VM_NOTIFICATION_OPENED = 4,
+	/* the helper's state changed: state, detail */
+	VAN_VM_NOTIFICATION_STATE = 5,
+};
+
+/* van_vm_notification.flags of a POSTED one */
+#define VAN_VM_NOTIFICATION_SILENT 1u		/* Android shows it without alerting */
+#define VAN_VM_NOTIFICATION_HISTORY 2u		/* shown already when the channel connected */
+#define VAN_VM_NOTIFICATION_ALERT_ONCE 4u	/* an update of it alerts once only */
+
+/* van_vm_notification.state of a STATE one */
+enum van_vm_notifications_state {
+	VAN_VM_NOTIFICATIONS_STATE_NONE = 0,		/* no helper (off, or removed) */
+	VAN_VM_NOTIFICATIONS_STATE_CONNECTED = 1,	/* notifications come */
+	VAN_VM_NOTIFICATIONS_STATE_CONNECTING = 2,	/* installed and allowed, its channel not up yet or again */
+	VAN_VM_NOTIFICATIONS_STATE_REVOKED = 3,		/* its access turned off in Android's Settings */
+	VAN_VM_NOTIFICATIONS_STATE_UNAVAILABLE = 4,	/* not installed or allowed: detail says why */
+};
+
+/* One of the guest's notifications, or the helper's state (strings UTF-8,
+ * NUL-terminated, valid during the callback; "" where a kind has none) */
+typedef struct van_vm_notification {
+	uint64_t size;			/* sizeof(struct van_vm_notification) */
+	int32_t kind;			/* enum van_vm_notification_kind */
+	int32_t state;			/* STATE: enum van_vm_notifications_state */
+	uint32_t flags;			/* POSTED: VAN_VM_NOTIFICATION_* */
+	int32_t reason;			/* REMOVED: Android's (NotificationListenerService.REASON_*) */
+	int64_t post_time_ms;		/* POSTED: when the app posted it, the guest's clock (ms since 1970) */
+	uint32_t count;			/* SYNCED */
+	uint32_t reserved;
+	const char *key;		/* Android's key of it (StatusBarNotification.getKey()) */
+	const char *package;		/* POSTED: the app's package */
+	const char *app;		/* POSTED: the app's name in the guest's language */
+	const char *title;		/* POSTED: may be empty */
+	const char *text;		/* POSTED: may be empty (not both) */
+	const char *detail;		/* OPENED, STATE */
+} van_vm_notification;
 
 #define VAN_VM_MAX_CAMERAS 2u
 #define VAN_VM_CAMERA_MAX_DIM 1280u
@@ -403,6 +480,19 @@ typedef struct van_vm_host {
 	 * start, until van_vm_set_keyboard(). */
 	uint32_t keyboard;
 	uint32_t reserved4;
+
+	/* Version 8 (versions 5 to 7 are other host bridges'; their structs
+	 * are version 4's in this tree). The guest's notifications at the
+	 * start (enum van_vm_notifications; VAN_VM_NOTIFICATIONS_DEFAULT for
+	 * an earlier version) for every run of the start, until
+	 * van_vm_set_notifications(). With VAN_VM_NOTIFICATIONS_ON,
+	 * notification (not NULL) gets the notifications Android shows and
+	 * the helper's state, on the runtime's thread that reads the helper's
+	 * channel, from the guest's boot completion on; the host answers a
+	 * tap with van_vm_notification_open(). */
+	uint32_t notifications;
+	uint32_t reserved8;
+	void (*notification)(void *opaque, const struct van_vm_notification *notification);
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
@@ -462,6 +552,21 @@ int van_vm_fingerprint_touch(van_vm *vm, int32_t finger_id);
  * the end of a run that could not stop, FAILED with a vCPU left in the
  * kernel, which takes no change after it). 0, or -1 for another value */
 int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
+/* The guest's notifications (enum van_vm_notifications) from now on: for
+ * the run in progress, at once (or once its boot completed), and for its
+ * start's later runs; a later van_vm_start() takes
+ * van_vm_host.notifications again. ON needs the start's
+ * van_vm_host.notification. It returns at once (any thread, a callback
+ * too): a runtime thread installs, allows or removes the helper. 0, or -1
+ * for another value or ON without the callback */
+int van_vm_set_notifications(van_vm *vm, uint32_t notifications);
+/* The user opened the host's copy of the guest's notification key (as
+ * POSTED gave it): the guest is woken and the notification's content
+ * intent fired as a tap in its shade fires it (a locked guest asks for the
+ * unlock first); the outcome comes as VAN_VM_NOTIFICATION_OPENED. 0 when
+ * it was passed to the helper's channel, -1 without a run, a channel or a
+ * key */
+int van_vm_notification_open(van_vm *vm, const char *key);
 
 /* ---- The guest's files (runtime/README.md, The guest's files) ----
  *

@@ -102,6 +102,17 @@
 // Once a stream's history is over the thread wakes for the guest's lines
 // and 4 times a second for the stop.
 //
+// Notifications (guest_notifications.h): the guest's notifications (the
+// process's until the next set_notifications(), android_host.h) are
+// applied by each run's worker from the guest's boot completion on: the
+// notification helper installed, allowed or removed through the guest's
+// adbd (one of the guest changes the user approved: runtime/README.md,
+// Guest settings), and while on its channel (adbd's localabstract: stream
+// to the helper's socket) read and its notifications passed to the host's
+// notification(), from init (with one) to the balanced off; a tap
+// (notification_open()) goes back through the channel. The worker stops
+// at the run's stop, as the keyboard's.
+//
 // Guest files (guest_files.h): from the run's start to its stop, the
 // embedder's file operations through the guest's adbd. Each of these users
 // of the guest's adbd opens its own vsock connections; none waits on
@@ -142,6 +153,7 @@
 #include "guest_cutout.h"
 #include "guest_files.h"
 #include "guest_keyboard.h"
+#include "guest_notifications.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "host_audio.h"
@@ -343,6 +355,19 @@ struct Process {
     void (*fp_fn)(void*, int32_t) = nullptr;
     void* fp_opaque = nullptr;
     int32_t fp_reported = VAN_VM_FINGERPRINT_NONE;
+    // the guest's notifications for every run (set_notifications()), and
+    // the worker of the run in progress that applies them, as the
+    // keyboard's: under notif_mu, which set_notifications() and
+    // notification_open() hold only to pass them on (no I/O)
+    std::mutex notif_mu;
+    uint32_t notifications = VAN_VM_NOTIFICATIONS_DEFAULT;
+    van::runtime::android::GuestNotifications* notif_worker = nullptr;
+    // the worker's deliveries to the host's notification(): from init
+    // (with one) to the balanced off; under notif_fwd_mu
+    std::timed_mutex notif_fwd_mu;
+    bool notif_forwarding = false;
+    void (*notif_fn)(void*, const van_vm_notification*) = nullptr;
+    void* notif_opaque = nullptr;
 };
 
 Process& proc()
@@ -370,6 +395,8 @@ struct State {
     std::thread screenshot_thread;
     // the guest's keyboard's worker (guest_keyboard.h), made at init
     std::unique_ptr<van::runtime::android::GuestKeyboard> keyboard;
+    // the guest's notifications' worker (guest_notifications.h), made at init
+    std::unique_ptr<van::runtime::android::GuestNotifications> notifications;
     // the guest changes this run makes once the boot completed (set at
     // init): the settings it keeps, whether it sees to the Wi-Fi's saved
     // network and to the keyboard haptics overlay
@@ -1047,6 +1074,101 @@ void start_guest_keyboard(Runtime& rt)
     });
 }
 
+// ---- the guest's notifications (guest_notifications.h) ----
+
+// One of the worker's messages to the host while the run forwards them
+void deliver_notification(const van::runtime::android::HostNotification& n)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.notif_fwd_mu);
+    if (!p.notif_forwarding) return;
+    van_vm_notification v{};
+    v.size = sizeof(v);
+    v.kind = static_cast<int32_t>(n.kind);
+    v.state = n.state;
+    v.flags = n.flags;
+    v.reason = n.reason;
+    v.post_time_ms = n.post_time_ms;
+    v.count = n.count;
+    v.key = n.key.c_str();
+    v.package = n.package.c_str();
+    v.app = n.app.c_str();
+    v.title = n.title.c_str();
+    v.text = n.text.c_str();
+    v.detail = n.detail.c_str();
+    p.notif_fn(p.notif_opaque, &v);
+}
+
+// At init: the run's worker, with the process's notifications; it gets
+// no change before publish_notifications()
+void make_notifications(Runtime& rt)
+{
+    namespace ga = van::runtime::android;
+    Process& p = proc();
+    Runtime* r = &rt;
+    const uint32_t port = rt.config().adb_port;
+    ga::GuestNotifications::Options o;
+    o.shell = [r, port](const std::string& command, std::chrono::milliseconds timeout,
+                        const std::atomic<bool>& cancel, std::string* output, std::string* why) {
+        auto* vsock = r->board().vsock();
+        if (!vsock) {
+            *why = "no vsock";
+            return false;
+        }
+        return ga::guest_shell(*vsock, port, command, timeout, cancel, output, why);
+    };
+    o.stream = [r, port](const std::string& service, const ga::ServiceStream& stream,
+                         const std::atomic<bool>& cancel, std::string* why) {
+        auto* vsock = r->board().vsock();
+        if (!vsock) {
+            *why = "no vsock";
+            return false;
+        }
+        return ga::guest_service_stream(*vsock, port, service, stream, cancel, why);
+    };
+    o.deliver = deliver_notification;
+    o.log = [r](const std::string& line) { r->log("%s", line.c_str()); };
+    o.start_thread = [](std::function<void()> body) { return van::runtime::start_host_thread(std::move(body)); };
+    uint32_t n;
+    {
+        std::lock_guard lock(p.notif_mu);
+        n = p.notifications;
+    }
+    {
+        std::lock_guard lock(p.notif_fwd_mu);
+        p.notif_fn = p.bridges.have ? p.bridges.host.notification : nullptr;
+        p.notif_opaque = p.bridges.host.opaque;
+        p.notif_forwarding = p.notif_fn != nullptr;
+    }
+    const ga::NotificationMode mode = ga::notification_mode_from(n).value_or(ga::NotificationMode::untouched);
+    g->notifications = std::make_unique<ga::GuestNotifications>(std::move(o), mode);
+    static const char* names[] = {"untouched", "off", "on"};
+    rt.log("android: guest notifications: %s", names[static_cast<int>(mode)]);
+}
+
+// At the end of an init that succeeded: changes and taps reach the run's
+// worker, the one made at init with the latest change
+void publish_notifications()
+{
+    namespace ga = van::runtime::android;
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    g->notifications->set(ga::notification_mode_from(p.notifications).value_or(ga::NotificationMode::untouched));
+    p.notif_worker = g->notifications.get();
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// worker's thread, started from the device models' event loop
+void start_guest_notifications(Runtime& rt)
+{
+    if (!g || !g->notifications) return;
+    State* s = g;
+    rt.loop().post([s] {
+        std::lock_guard lock(s->mu);
+        if (!s->stopping) s->notifications->ready();
+    });
+}
+
 const std::string* option(const Runtime& rt, const char* key)
 {
     const auto& opts = rt.config().extension_options;
@@ -1088,6 +1210,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         start_fingerprint_requests(*rt);
         guest_cutout_booted(*rt);
         start_guest_keyboard(*rt);
+        start_guest_notifications(*rt);
         break;
     case VAN_GUEST_EVENT_CLIPBOARD_CONNECTED:
         rt->debug("android: guest clipboard monitor connected");
@@ -1374,6 +1497,14 @@ bool balanced_off(Runtime& rt)
         p.fp_mu.unlock();
     } else {
         rt.log("android: the host's fingerprint_request() did not return for %lld s: its request is not ended",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // the guest's notifications: nothing more delivered
+    if (p.notif_fwd_mu.try_lock_for(kOffWait)) {
+        p.notif_forwarding = false;
+        p.notif_fwd_mu.unlock();
+    } else {
+        rt.log("android: the host's notification() did not return for %lld s",
                static_cast<long long>(kOffWait.count()));
     }
     // a guest call that comes after this forwards nothing; one in progress
@@ -1734,6 +1865,10 @@ bool android_init(Runtime& rt, std::string* error)
         std::lock_guard lock(p.kbd_mu);
         p.kbd_worker = nullptr;
     }
+    {
+        std::lock_guard lock(p.notif_mu);
+        p.notif_worker = nullptr;
+    }
     // the last run's: stopped, its board gone
     delete g;
     g = new State;
@@ -1836,6 +1971,7 @@ bool android_init(Runtime& rt, std::string* error)
     }
     plan_guest_cutout(rt);
     make_keyboard(rt);
+    make_notifications(rt);
     g->services_host = services_host(rt);
     {
         std::unique_lock lock(p.services_mu);
@@ -1868,6 +2004,7 @@ bool android_init(Runtime& rt, std::string* error)
         setenv("EGL_PLATFORM", "surfaceless", 0);
     }
     publish_keyboard();
+    publish_notifications();
     return true;
 }
 
@@ -1972,6 +2109,12 @@ void android_stop(Runtime& rt)
         if (p.kbd_worker == g->keyboard.get()) p.kbd_worker = nullptr;
     }
     if (g->keyboard) g->keyboard->stop();
+    {
+        // the notifications' worker the same way
+        std::lock_guard lock(p.notif_mu);
+        if (p.notif_worker == g->notifications.get()) p.notif_worker = nullptr;
+    }
+    if (g->notifications) g->notifications->stop();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);
@@ -2095,6 +2238,11 @@ bool stop_host_peripherals()
         if (p.kbd_worker) p.kbd_worker->cancel();
         p.kbd_worker = nullptr;
     }
+    {
+        std::lock_guard lock(p.notif_mu);
+        if (p.notif_worker) p.notif_worker->cancel();
+        p.notif_worker = nullptr;
+    }
     Runtime* rt = nullptr;
     {
         std::shared_lock lock(p.rt_mu);
@@ -2134,6 +2282,31 @@ uint32_t keyboard()
     Process& p = proc();
     std::lock_guard lock(p.kbd_mu);
     return p.keyboard;
+}
+
+bool set_notifications(uint32_t notifications)
+{
+    const auto mode = notification_mode_from(notifications);
+    if (!mode) return false;
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    p.notifications = notifications;
+    if (p.notif_worker) p.notif_worker->set(*mode);
+    return true;
+}
+
+uint32_t notifications()
+{
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    return p.notifications;
+}
+
+bool notification_open(std::string_view key)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    return p.notif_worker && p.notif_worker->open(std::string(key));
 }
 
 }  // namespace van::runtime::android

@@ -72,6 +72,12 @@ bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
     if (h.keyboard > VAN_VM_KEYBOARD_GUEST) {
         return fail(why, "keyboard is VAN_VM_KEYBOARD_DEFAULT (0), _HOST (1) or _GUEST (2)");
     }
+    if (h.notifications > VAN_VM_NOTIFICATIONS_ON) {
+        return fail(why, "notifications is VAN_VM_NOTIFICATIONS_DEFAULT (0), _OFF (1) or _ON (2)");
+    }
+    if (h.notifications == VAN_VM_NOTIFICATIONS_ON && !h.notification) {
+        return fail(why, "notifications VAN_VM_NOTIFICATIONS_ON without notification");
+    }
     h.size = sizeof(h);
     *out = h;
     return true;

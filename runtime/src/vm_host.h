@@ -31,13 +31,21 @@ namespace van::runtime::vm {
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
 inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
 inline constexpr uint64_t kHostSizeV3 = offsetof(van_vm_host, keyboard);
-inline constexpr uint64_t kHostSizeV4 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4};
+inline constexpr uint64_t kHostSizeV4 = offsetof(van_vm_host, notifications);
+// versions 5 to 7 are other host bridges' (their structs are version 4's
+// in this tree)
+inline constexpr uint64_t kHostSizeV8 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0,           kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4,
+                                          kHostSizeV4, kHostSizeV4, kHostSizeV4, kHostSizeV8};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 // The version whose struct adds keyboard (van/vm.h), which is its first
 // field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
 inline constexpr uint32_t kHostKeyboardVersion = 4;
 static_assert(kHostSizes[kHostKeyboardVersion - 1] == offsetof(van_vm_host, keyboard));
+// The version that adds notifications and notification: a caller of an
+// earlier one reads as VAN_VM_NOTIFICATIONS_DEFAULT without a callback
+inline constexpr uint32_t kHostNotificationsVersion = 8;
+static_assert(kHostSizes[kHostNotificationsVersion - 1] == offsetof(van_vm_host, notifications));
 inline constexpr uint64_t kBatterySizeV1 = sizeof(van_vm_battery);
 // Values of one sensor event at most (rgbc light's four)
 inline constexpr uint32_t kMaxSensorValues = 4;
@@ -59,7 +67,9 @@ inline constexpr uint64_t kHostSensors =
 // with a facing other than 0 or 1, an orientation other than 0, 90, 180
 // or 270, no size, or a size that is odd, 0 or above VAN_VM_CAMERA_MAX_DIM
 // on a side, audio bits past the microphone's, a network other than 0
-// or 1 or a keyboard other than VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST.
+// or 1, a keyboard other than VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST,
+// notifications other than VAN_VM_NOTIFICATIONS_DEFAULT, _OFF or _ON, or
+// _ON without notification.
 bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why);
 
 // The host sensor that serves the guest's sensor id: the id itself when

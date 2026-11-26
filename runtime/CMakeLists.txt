@@ -105,11 +105,14 @@ endif()
 if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/bluetooth.cpp
         android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
-        android/guest_files.cpp android/guest_keyboard.cpp)
+        android/guest_files.cpp android/guest_keyboard.cpp android/guest_notifications.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
-    # by android/overlays/build-overlay.py (checked in)
+    # by android/overlays/build-overlay.py, and guest_notifications.cpp the
+    # notification helper's, by android/helpers/build-helper.py (checked in)
     set_source_files_properties(android/guest_adb.cpp PROPERTIES OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/android/overlays/latinime_haptics_apk.inc")
+    set_source_files_properties(android/guest_notifications.cpp PROPERTIES OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/android/helpers/notification_helper_apk.inc")
     target_include_directories(van_runtime_android PRIVATE "${PROJECT_SOURCE_DIR}/gfx/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(van_runtime_android PUBLIC van_runtime van::services ${CMAKE_DL_LIBS})
@@ -708,6 +711,18 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-guest-keyboard)
     van_add_test(NAME runtime-guest-keyboard SUITE unit COMMAND van-runtime-test-guest-keyboard)
 
+    # The guest's notifications (android/guest_notifications.h): the
+    # channel's frames, the helper's messages, its install, allow and
+    # removal against a model of the guest's packages and listeners, the
+    # worker with a scripted shell and channel; and the adb service stream
+    # (guest_service_stream()) over a guest's vsock driver
+    add_executable(van-runtime-test-guest-notifications tests/test_guest_notifications.cpp)
+    target_link_libraries(van-runtime-test-guest-notifications PRIVATE van_runtime_android Threads::Threads)
+    target_include_directories(van-runtime-test-guest-notifications PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
+    van_target_defaults(van-runtime-test-guest-notifications)
+    van_add_test(NAME runtime-guest-notifications SUITE unit COMMAND van-runtime-test-guest-notifications)
+
     # Its inits that fail after and before they made the run's keyboard
     # worker: no keyboard change reaches a failed init's worker (a process
     # of its own: the test fills the pipe registry)
@@ -749,6 +764,13 @@ van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
 # test key shared, the names guest_adb.h uses
 van_add_python_test(NAME runtime-haptics-overlay SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_haptics_overlay.py")
+
+# The notification helper's embedded APK (android/helpers/): the
+# generator's output of the current sources, its v2 signature with AOSP's
+# test key testkey, no permission requested and no launcher activity, its
+# two labels, the names guest_notifications.h uses
+van_add_python_test(NAME runtime-notification-helper SUITE tooling TIMEOUT 60
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notification_helper.py")
 
 # The bridges boot test's checks (tests/bridges/bridges-check.py) on
 # synthetic captures of the guest's tools, each also failing

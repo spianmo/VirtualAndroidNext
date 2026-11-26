@@ -463,6 +463,8 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     g_host = vm->host;
     g_embedder.host = vm->has_host ? &g_host : nullptr;
     android::set_keyboard(vm->has_host ? vm->host.keyboard : uint32_t{VAN_VM_KEYBOARD_DEFAULT});
+    // and its notifications (van_vm_set_notifications() changes them)
+    android::set_notifications(vm->has_host ? vm->host.notifications : uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT});
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;
@@ -698,6 +700,18 @@ VAN_VM_EXPORT int van_vm_fingerprint_touch(van_vm* vm, int32_t finger_id)
 VAN_VM_EXPORT int van_vm_set_keyboard(van_vm* vm, uint32_t keyboard)
 {
     return vm && android::set_keyboard(keyboard) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_set_notifications(van_vm* vm, uint32_t notifications)
+{
+    // on only where the start's host (or the next one's) takes them
+    if (!vm || (notifications == VAN_VM_NOTIFICATIONS_ON && !(vm->has_host && vm->host.notification))) return -1;
+    return android::set_notifications(notifications) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_notification_open(van_vm* vm, const char* key)
+{
+    return vm && key && *key && android::notification_open(key) ? 0 : -1;
 }
 
 // ---- adb on the network ----

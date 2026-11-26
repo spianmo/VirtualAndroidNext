@@ -336,4 +336,74 @@ struct ShellStream {
 bool guest_shell_stream(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::string& command,
                         const ShellStream& stream, const std::atomic<bool>& cancel, std::string* why);
 
+// ---- a stream to any of adbd's services, both ways ----
+
+namespace adb {
+
+// One stream to a service of the device ("localabstract:<name>": a
+// connection to a guest app's abstract socket, as adb forward makes it):
+// start() gives the CNXN, each device message the replies to send (the
+// OPEN of the service once connected, an OKAY for each WRTE); write()
+// queues bytes for the device, sent as WRTEs of at most its maximum
+// payload, one at a time: the next once the device's OKAY took the last.
+// opened() once the device opened the stream; done() once it closed it
+// after that (output() and take_output() as ShellSession's); failed() for
+// a device that wants authentication, refuses the stream (nothing
+// listens) or takes a smaller payload than the OPEN
+class ServiceSession {
+public:
+    explicit ServiceSession(std::string service) : service_(std::move(service)) {}
+    std::vector<Message> start();
+    std::vector<Message> on_message(const Message& m);
+    // The WRTE to send now (none while the last is not taken or the stream
+    // is not open; the rest stays queued)
+    std::vector<Message> write(std::string_view bytes);
+    bool opened() const { return remote_ != 0; }
+    bool done() const { return done_; }
+    bool failed() const { return !error_.empty(); }
+    const std::string& error() const { return error_; }
+    const std::string& output() const { return output_; }
+    std::string take_output() { return std::exchange(output_, {}); }
+    // Queued bytes the device has not taken yet (one WRTE of them may be
+    // on its way)
+    size_t unsent() const { return pending_.size() + in_flight_; }
+
+private:
+    static constexpr uint32_t kLocalId = 1;
+    std::vector<Message> flush();
+    std::string service_;
+    bool connected_ = false;
+    uint32_t remote_ = 0;
+    uint32_t max_payload_ = 0;
+    bool done_ = false;
+    size_t in_flight_ = 0;  // the bytes of the WRTE the device has not acknowledged
+    std::string error_;
+    std::string output_;
+    std::string pending_;
+};
+
+}  // namespace adb
+
+// A stream to a service of the guest's adbd (vsock port), as
+// guest_shell_stream() runs a command, and both ways: input, called on the
+// calling thread after each piece of output and at least every idle_slice
+// while the stream is open, gives the bytes to send to the service now
+// (empty: none). True once the guest closed the stream; false with the
+// reason when it did not open in time (nothing listens: "the guest's adbd
+// refused the stream"), ran past run_timeout, lost the connection or was
+// cancelled. Any thread but a vCPU's or the device models' event loop.
+struct ServiceStream {
+    std::chrono::milliseconds open_timeout{60000};
+    std::chrono::milliseconds run_timeout{0};
+    std::function<void(std::string_view)> on_output;
+    std::function<std::string()> input;
+    // true: called again
+    std::function<bool()> on_tick;
+    std::chrono::milliseconds idle_slice{50};
+    // called once when the stream opened
+    std::function<void()> on_open;
+};
+bool guest_service_stream(devices::virtio::VirtioVsock& vsock, uint32_t port, const std::string& service,
+                          const ServiceStream& stream, const std::atomic<bool>& cancel, std::string* why);
+
 }  // namespace van::runtime::android

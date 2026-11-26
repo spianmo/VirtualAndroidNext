@@ -727,6 +727,11 @@ go on the kernel's command line quoted, as van-run's.
   clipboard keeps the text.
 - The guest's keyboard: `van_vm_host.keyboard` at each start,
   `van_vm_set_keyboard()` at any time, returning at once (Guest settings).
+- The guest's notifications: `van_vm_host.notifications` at each start,
+  `van_vm_set_notifications()` at any time, returning at once, each
+  message to `van_vm_host.notification`, a tap back with
+  `van_vm_notification_open()` (Host bridges; Guest settings: the
+  notification helper).
 - The clipboard both ways: `van_vm_clipboard_set()` to the guest (kept for
   later runs; in its turn after a paste's clip), the guest's copies to the clipboard callback; each side's
   text is compared with what that side holds (services/README.md), so a
@@ -916,8 +921,10 @@ docstring).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3 and later): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 4: version 1's fields, then `vibrate` (2), then
-`fingerprint_request` (3), then `keyboard` (4)), says what the host
+(`VAN_VM_HOST_VERSION` 8: version 1's fields, then `vibrate` (2), then
+`fingerprint_request` (3), then `keyboard` (4), then `notifications` and
+`notification` (8; versions 5 to 7 are other host bridges', whose structs
+are version 4's in this tree)), says what the host
 offers, and pushes feed the run in progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
 without a `van_vm_host` the guest sees the stock emulator's defaults (the
@@ -937,8 +944,11 @@ battery).
   it and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
   which is then NULL, a version 2 caller's before `fingerprint_request`,
   which is then NULL, a version 3 caller's before `keyboard`, which is
-  then `VAN_VM_KEYBOARD_DEFAULT`), not the bytes past its own struct, and
-  a later version only appends fields.
+  then `VAN_VM_KEYBOARD_DEFAULT`, a version 4 to 7 caller's before
+  `notifications`, which is then `VAN_VM_NOTIFICATIONS_DEFAULT` without a
+  `notification`), not the bytes past its own struct, and a later version
+  only appends fields; `notifications` past `VAN_VM_NOTIFICATIONS_ON`, or
+  `ON` without `notification`, is refused.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
   (`services/`, `VanServicesHost`):
@@ -1138,10 +1148,74 @@ battery).
   - the keyboard: `keyboard` is the guest's keyboard at the start
     (Guest settings, below), `van_vm_set_keyboard()` (`VAN_VM_ABI_VERSION`
     6) changes it at any time.
+  - notifications (`android/guest_notifications.h`): `notifications` is
+    the start's (enum `van_vm_notifications`: `DEFAULT`, never chosen,
+    leaves the guest's helper alone; `OFF`; `ON`), and
+    `van_vm_set_notifications()` (`VAN_VM_ABI_VERSION` 11) changes it for
+    the run in progress and the start's later runs (`ON` only where the
+    start's host has `notification`). One worker per run, as the
+    keyboard's, from the guest's boot completion on: with `ON` it makes
+    sure of the notification helper (Guest settings: installed, allowed)
+    and then keeps the helper's channel open: adbd's `localabstract:`
+    stream (`guest_service_stream()`, `guest_adb.h`: the adb protocol's
+    OPEN of the service, both ways, one WRTE at a time) to the helper's
+    abstract socket `virtualandroidnext.notifications`, which the helper
+    listens on while Android has its listener bound (SELinux: adbd may
+    connect to an app's socket, `allow adbd appdomain:unix_stream_socket
+    connectto`, and is `mlstrustedsubject`; the helper takes only peers of
+    uid 2000 or 0, adbd's). The protocol (frames of a 4-byte big-endian
+    length, up to 256 KiB, of fields of a 2-byte big-endian length and
+    UTF-8): the helper's `hello <protocol> <version>` (protocol 1; another
+    is not read: the state unavailable), every notification Android shows
+    at the connection (`posted` with the history flag), `synced <count>`,
+    then each `posted <key> <package> <app> <title> <text> <post time>
+    <flags>` (flags: silent, Android shows it without alerting; history;
+    alert once) and `removed <key> <reason>` (Android's
+    `REASON_*`); the host's `open <key> <ticket>` (a tap), answered with
+    `ready <key>`, after which the runtime runs `input keyevent
+    KEYCODE_WAKEUP; am start -n <helper>/.OpenActivity --es ticket
+    <ticket>` through the guest's shell (the shell may start an activity
+    at any time; the activity requires `android.permission.DUMP`, which
+    the shell holds and apps do not get), and the helper's `opened <key>
+    <result>` (`sent`: its content intent fired; `gone`, `no-intent`,
+    `locked`, `canceled`, `refused`), 30 s at most (`no answer`). The
+    helper's transparent `OpenActivity` puts the helper in front for the
+    moment it sends the notification's PendingIntent with its sender's
+    background-start privilege (`MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE`):
+    from a background app Android 17 blocks it ("Background activity
+    launch blocked"); on a locked guest it shows over the lock screen and,
+    once it has the window focus (asked during the lock screen's occlude
+    transition the bouncer is cancelled), asks for the unlock
+    (`requestDismissKeyguard`), as the shade does: `locked` when the user
+    does not unlock; an auto-cancel notification is cancelled after its
+    intent (Android's `removed` with reason 10). The helper passes what
+    Android gives a listener (an app or channel the user blocked in Android
+    sends nothing; Android redacts sensitive content from untrusted
+    listeners) and skips ongoing, foreground-service, local-only and
+    group-summary notifications, media sessions, those without a title or
+    text and its own. The channel is made again after it ends (1 s,
+    doubling to 30 s) with the helper's state read again each time: a
+    helper whose access the user turned off in Android's Settings gives
+    the state revoked and is never allowed again, an uninstalled one
+    unavailable. Each message reaches `notification(opaque,
+    van_vm_notification)` on the worker's thread (strings valid during the
+    call): kind `POSTED`, `REMOVED`, `SYNCED` (a host's copy of another
+    key is gone), `OPENED` (`van_vm_notification_open()`'s outcome) or
+    `STATE` (`van_vm_notifications_state`: none, connected, connecting,
+    revoked, unavailable, with a detail). `van_vm_notification_open(key)`
+    passes a tap to the channel (-1 while it is not up). `notification`
+    has no off: after the balanced off no call comes (the worker stops
+    with the run, also at a reboot; `stop_host_peripherals()` cancels it
+    as the keyboard's). The runtime log has `android: guest
+    notifications: on|off|untouched` at each init and `android:
+    notifications: ...` lines (the helper's outcome, `state <state>`,
+    `channel up (<n> shown)`, `channel ended (...)`, `open <key>:
+    <result>`); no notification's content.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop, or (`fingerprint_request`) on the extension's thread that
-  reads the guest's requests; they must return at once and may call the
+  reads the guest's requests, or (`notification`) on the notifications
+  worker's thread; they must return at once and may call the
   pushes. The pushes take any thread and never wait for the
   guest; without a run they are dropped (-1), but the battery, which
   later runs take too.
@@ -1347,6 +1421,27 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   `enabled_input_methods`) is at the stage's end what it was after the
   first decision; Camera2, which the stage takes out of the front, is
   started again by a later stage;
+- notifications (with `van_vm_host.notifications` `ON` in the synthetic
+  host, `VAN_BRIDGES_NOTIFICATIONS`, for a run that has the stage): the
+  runtime installed the helper (its log line, `pm list packages
+  --show-versioncode`) and allowed its listener (the notification
+  service's allowed and user-set lines, `enabled_notification_listeners`),
+  the host's state connected and Android's keyboard notification
+  ("qwerty2 configured") at the host; no launcher activity of the helper
+  (`cmd package query-activities` of MAIN/LAUNCHER) and its label on none
+  of the launcher's app list's screens (`uiautomator dump`, scrolled
+  through: no icon, no "app details" one); a shell post (`cmd
+  notification post`, with Chinese in its title and text) at the host
+  with its package, app, title, text and flags 0, its removal (`cmd
+  notification snooze`: reason 18); a tap of the keyboard notification
+  (the synthetic host's open file, as `van_vm_notification_open()`
+  asks): `opened ... sent`, its removal with reason 10 (the auto-cancel),
+  Settings' page in front within 30 s and the helper's task not among
+  Recents' visible tasks; a tap of a key that is gone: `gone`; off (a live
+  change, the synthetic host's notifications file): the helper
+  disallowed and uninstalled, no record of its listener left, the state
+  none; on again: installed, allowed, connected; no crash or ANR of the
+  helper;
 - fingerprint: the guest's fingerprint requests at the host and its
   answers, no touch of the test's own: with a PIN set (`locksettings
   set-pin`), Settings' enrolment (`android.settings.FINGERPRINT_ENROLL`:
@@ -1398,6 +1493,30 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   pipes close when its kernel restarts, so the guest stops everything
   first).
 
+`runtime-guest-notifications` (unit) checks the channel's frames (as
+written out by hand; split byte by byte and joined; a length of 0 or
+past 256 KiB, a field past its frame refused; a field cut at a UTF-8
+character's start), the helper's messages (each kind; missing fields
+and numbers refused, a later protocol's extra fields ignored), the
+guest's state of the helper from API 37.0 r6's dump lines (fresh data,
+allowed, turned off in Settings, uninstalled, other listeners and users,
+the component's short form, no lines), its install, allow and removal
+against a model of the guest's packages and listeners across boots
+(fresh data installed byte for byte and allowed; kept; a turn-off in
+Settings kept and never allowed again; an older version updated keeping
+its access, another signer's uninstalled first, a newer one kept; off
+disallowed and uninstalled, Android's record gone so a later on allows
+it again; an image older than API 28 skipped; a failed read, install,
+lost install answer or allow left to the next try), the worker on a
+scripted shell and channel (the messages in order, a post and a removal,
+a tap through ready, the ticket's `am start` and opened, a tap without an
+answer, the turn-off in Settings told and the channel's return once it is
+on again, off removing the helper at once and on installing it again,
+untouched doing nothing, failed reads giving up, another protocol not
+read, a stop within 1 s and nothing delivered after it) and the adb
+service stream (`ServiceSession`'s messages; `guest_service_stream()`
+both ways over a guest's vsock driver with a scripted adbd and helper,
+refused at once where nothing listens, cancelled within its slice);
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the keyboard haptics': LatinIME's prebaked clicks, a
 host call too few or of amplitude 0; the input method settings': a
@@ -1413,7 +1532,10 @@ request is not the network's; the keyboard's: a field that did not ask,
 the wrong state either way, no LatinIME window, another value or writer
 of the setting); `runtime-vm-host` (unit) checks `copy_host()` (version
 1's struct without `vibrate`, version 2's without `fingerprint_request`,
-version 3's without `keyboard`, a keyboard past the guest's refused), the
+version 3's without `keyboard`, a keyboard past the guest's refused;
+versions 5 to 7 at version 4's size, version 7's without
+`notifications`, notifications past `ON` and `ON` without the callback
+refused), the
 battery mapping, the fix and sensor checks, the latest-frame buffer (also
 from two threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
@@ -1504,9 +1626,11 @@ what a computer the user allowed does through the guest's adbd (adb on
 the network). Each change stays in the guest's data (which a data reset
 clears, after which the next boot makes it again); the runtime undoes
 only the display cutout's overlays, at a later boot that no longer names
-them, and the keyboard's `show_ime_with_hard_keyboard`, which the host's
-keyboard sets back to 0 where the 1 is the shell's (its row); only the
-cutout's overlays have a record on the host (`<instance>/guest-cutout`).
+them, the keyboard's `show_ime_with_hard_keyboard`, which the host's
+keyboard sets back to 0 where the 1 is the shell's (its row), and the
+notification helper, which notifications off disallows and uninstalls
+(its row); only the cutout's overlays have a record on the host
+(`<instance>/guest-cutout`).
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|
@@ -1514,6 +1638,7 @@ cutout's overlays have a record on the host (`<instance>/guest-cutout`).
 | the Wi-Fi's saved network "AndroidWifi" joined again | with `captive_portal_mode` 0, once per boot at most, where Android disabled it for no internet (its validation failed before the mode was 0), the guest's Wi-Fi is on and the join changes nothing else of the network (not with its Auto-connect off, unmetered, or another field `cmd wifi connect-network` saves at another value) | kept: the network stays enabled and saved anew; the user's own Wi-Fi off and Auto-connect off are left as they are | by the user, 2026-11-25, with the captive portal mode: their choice "turn the detection off" (the Wi-Fi then connects by itself and shows as connected) covers a join that makes the Wi-Fi connect, as long as it changes nothing else of the saved network and keeps the user's own Wi-Fi off and Auto-connect off | the network saved anew by `cmd wifi connect-network` with the same values (its metered, hidden and MAC randomization choices carried, every other field it saves already at the command's value): the shell then is its last modifier and the join marks it as the user's choice |
 | Settings.System `vibrate_input_devices` 1 | the host vibrates (`van_vm_host.vibrate`; the app gives it in every run); written only where the guest's data never had it | kept; a user's 0 (any decimal integer) is kept | by the user, for the guest's vibrations at the host | none beyond its purpose: the guest's vibrations also go to its input devices' vibrators, the virtio keyboard's rumble (Host bridges, vibration) |
 | the keyboard haptics overlay `org.virtualandroidnext.latinime.haptics`: a resource overlay (RRO) of LatinIME (`com.android.inputmethod.latin`, the image's keyboard) installed into the guest's /data and enabled, whose one value, LatinIME's default keypress vibration (`array/keypress_vibration_durations` = `HARDWARE=.*,12`), makes a key press a 12 ms oneshot instead of the prebaked click that input devices refuse | the host vibrates and the guest has LatinIME signed with AOSP's test key "shared" (the test-keys images; the default 37.0 r6): installed where the guest's data has none, or an older version enabled, and enabled by the boot's job that installs it | kept installed and enabled; a user's disable (`cmd overlay disable`) is kept, also at a newer `kHapticsOverlayVersion` (the disabled overlay is not replaced); a user's uninstall, like a data reset, leaves the guest's data without it, so the next boot whose host vibrates installs it again | by the user, 2026-11-25: a guest overlay for touch and keyboard haptics, added where it works (the keyboard; no overlay reaches touch haptic feedback, Host bridges) | LatinIME's key presses vibrate 12 ms (untuned) at the guest's default amplitude (255) where LatinIME's own "Keypress vibration duration" is unset (a value set there wins); LatinIME's "Vibrate on keypress" and Settings' touch feedback still turn them off; LatinIME also vibrates 12 ms once when a process of it shows its first keyboard (its emoji palette's set-up calls the key-press feedback; not at later shows or a rotation); LatinIME's process is ended once after an install or enable (`am stop-app`), so that its next process reads the value: a keyboard shown just then closes and comes back from that process, which InputMethodManagerService binds at once with the selection as it was; never a force-stop, which Android takes for the loss of the selected input method: it would choose the default input method and its subtype anew |
+| the notification helper `org.virtualandroidnext.notifications` ("VirtualAndroid notifications", zh-CN "VirtualAndroid 通知同步"; `android/helpers/notifications/`, ours): an app installed into the guest's /data as the shell user, no root, whose listener (`.NotificationsListener`) is allowed as a notification listener (`cmd notification allow_listener <component> 0`, which Android records as the user's choice), so that Android's notifications reach the host (Host bridges, notifications) | `van_vm_host.notifications` `ON` (the app's Notifications to iPhone switch, off by default), at each boot and at once on a change (`van_vm_set_notifications()`): installed where the guest's data has none or an older version (`pm install -r`; another signer's, an earlier build machine's, is uninstalled first: the helper keeps no data), allowed where the user never set its access | undone by `VAN_VM_NOTIFICATIONS_OFF` (the switch off; also a start without the switch): `cmd notification disallow_listener <component> 0`, then `pm uninstall`, which drops Android's record of its access too; a user's turn-off in Android's Settings (Notification access) is kept and never undone (the state revoked: the app's state line); a user's uninstall, like a data reset, leaves the data without it, installed and allowed again at the next boot with `ON`; `VAN_VM_NOTIFICATIONS_DEFAULT` (never chosen, the macOS viewer) changes nothing | by the user, 2026-11-26: a helper app with a notification listener, installed and allowed automatically, without a launcher icon, the user's own turn-off respected | Android's Settings list it under Apps and on the Notification access page (hiding it there would need a system app, an image change); no launcher icon: it requests no permission and has no launcher activity (Android 10's launcher shows an "app details" icon only for an app that has neither a launcher activity nor no permission: `LauncherAppsService.shouldShowSyntheticActivity`); its process runs while Android binds the listener (Android's own lifecycle for listeners); a tap of the host's copy starts its transparent activity for a moment (not in Recents) |
 | Settings.Secure `show_ime_with_hard_keyboard` 1 (Android's input method, LatinIME on the stock images, shows its view on a focused field although the board's virtio keyboard is a hardware keyboard) | the guest's keyboard (`van_vm_host.keyboard` `VAN_VM_KEYBOARD_GUEST`, `van_vm_set_keyboard()`): in the app by default (every device whose keyboard the user did not choose) and with the Android keyboard chosen; written unless the value is 1 already (whoever wrote it), one decision command at each boot and at once on a change during the run; never read or written with `VAN_VM_KEYBOARD_DEFAULT`, the runtime's default for an embedder that does not choose (the macOS viewer) | undone only by the host's keyboard (`VAN_VM_KEYBOARD_HOST`, the app's iOS keyboard chosen): 0 where the value is 1 written by `com.android.shell` (the runtime's own, or a user's `adb shell settings put`); another writer's 1 (root, an app holding WRITE_SECURE_SETTINGS, Settings where it offers the toggle) and any 0 kept; nothing recorded on the host (SettingsProvider names each value's writer) | by the user, only for the keyboard option (the app's Android keyboard); as the app's default by the user's decision of 2026-11-25 | LatinIME's view covers the display's lower part on every focused field (Back hides it until the next focus); it types Latin letters only (Chinese: the iOS keyboard from the panel, or an input method the user installs in Android and picks there); the iOS keyboard sets a user's own shell-written 1 back to 0; Android's input method selection is never changed |
 | the boot's emulation overlays enabled: the display cutout's, `com.android.internal.display.cutout.emulation.emu01` and `com.android.systemui.emulation.pixel_8_pro` (persist in the data) | a boot that names them, early in it; at most one more guest boot when one came too late for it | turned off early in a later boot that names none (the record dropped) | by the user, for Fit this screen's display cutout (the app names them: app/README.md, Guest screen) | at most one more guest boot (`svc power reboot`) on a boot whose overlays came too late for it; the record `<instance>/guest-cutout` on the host; only overlays a boot named are changed, never Developer options' Display cutout choices or another overlay |
 | `cmd activity update-appinfo 0 android`, a runtime action that persists nothing | after a boot that keeps its overlays, or a restart of the guest's framework in that boot, when the window manager or the status bar missed the cutout; once per start of the framework | nothing to undo | with the display cutout's overlays | the framework's overlays applied again (the window manager's and every process's configuration; no activity is relaunched) |
@@ -1530,6 +1655,51 @@ without it; `repository-input-method-selection` checks every source;
 the bridges test's vibrate stage reads the settings' history), so an input
 method the user installs and picks in Android stays theirs, and
 `show_ime_with_hard_keyboard` = 1 shows its view as it shows LatinIME's.
+
+The notification helper is its worker's (`android/guest_notifications.h`,
+one per run from the guest's boot completion on, as the keyboard's), each
+decision up to 3 tries of 60 s, 5 s apart: one read of the guest's state
+(`pm list packages --show-versioncode <helper>`, and the notification
+service's listener lines: `dumpsys notification p <helper>`'s
+"Allowed notification listeners" to "All notification listeners", user
+0's primary list and its "Has user set" record); with `ON`, installed
+(`echo '<base64>' | base64 -d | pm install -r -S <size>`, as the haptics
+overlay; `INSTALL_FAILED_UPDATE_INCOMPATIBLE`: `pm uninstall` and the
+install again; `INSTALL_FAILED_OLDER_SDK`: skipped, unavailable) where it
+is absent or older than `kNotificationHelperVersion` (its versionCode; a
+newer one is kept), then allowed (`cmd notification allow_listener ...` and
+the state read back: allowed) where it is not allowed and not user-set;
+installed, not allowed and user-set is the user's turn-off (Android records
+the shell's `allow_listener` and Settings' toggle alike as user-set): kept,
+the state revoked; with `OFF` an installed helper is disallowed and
+uninstalled. The runtime log has `android: notifications: helper installed
+and allowed (the guest's data had none|version <n>)`, `... helper version
+<n> allowed (installed, not allowed)`, `...: installed and allowed in the
+guest's data, kept`, `...: its access is off in Android's Settings, kept
+so`, `... disallowed and uninstalled`, `... not installed, nothing to
+remove`, each try's failure and `not applied after 3 tries`.
+
+The helper's APK is generated output: `android/helpers/build-helper.py`
+builds `android/helpers/notifications/` (its manifest, its two labels in
+`res/values` and `res/values-zh-rCN`, its Java sources) with a JDK's
+javac (`--release 11` against the SDK's platform 36) and the Android SDK's
+build-tools (d8 `--release --min-api 28`, aapt2, zipalign, apksigner),
+every entry stored at a fixed time, signs it with APK Signature Scheme v2
+alone with AOSP's public test key "testkey" (`build/target/product/security`,
+its two files pinned by SHA-256: one key every build machine fetches, so
+builds agree; an app that is not an overlay may have any key) and writes
+`notification_helper_apk.inc`, which `guest_notifications.cpp` includes;
+the same sources, JDK and build-tools give the same APK. A change of the
+sources is followed by the generator and, so that guests with the old
+helper get the new one, by a higher versionCode and
+`kNotificationHelperVersion` (the Java side's `VERSION`).
+`runtime-notification-helper` (tooling) checks that the `.inc` is the
+generator's output of the current sources, the APK's stored entries and
+aligned table, its v2 signature with the one pinned certificate, no
+permission requested and no activity with an intent filter in the
+manifest (no uses-permission in the APK's), both labels in its table, and
+the names, version, protocol and frame limit `guest_notifications.h` and
+the Java sources share.
 
 The Android extension makes `captive_portal_mode`, the Wi-Fi's rejoin,
 `vibrate_input_devices` and the keyboard haptics overlay after the guest's
@@ -1647,7 +1817,7 @@ the haptics job never changes the cutout's, and the cutout's record has
 only the cutout's overlays in effect, from the markers its command writes
 for each of them (`[x] <overlay>` or `[ ] <overlay>` in `cmd overlay
 list`, whole lines). Every user of the guest's adbd (these two jobs, the
-keyboard's worker, the fingerprint requests, the guest's files, and the run's adb forward with
+keyboard's worker, the notifications' worker, the fingerprint requests, the guest's files, and the run's adb forward with
 one for each connection it accepts, adb on the network's relayed
 computers among them) opens its own vsock connections and waits on no
 other's lock.
