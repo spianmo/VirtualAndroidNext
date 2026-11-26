@@ -42,10 +42,15 @@
 //              power at 1 kHz), and every 10 s the totals; each sound
 //              that starts after at least 50 ms of near silence (channel
 //              0 under 64, then at least 2000) a line "audio: onset at
-//              mono <ns> real <ns>, frame <f>, chunk <c> at <i>": the
-//              host's CLOCK_MONOTONIC and CLOCK_REALTIME when the speaker
-//              read it, the speaker's frame count of the stream and where
-//              in the read it came (the A/V and latency measurements)
+//              mono <ns> real <ns>, frame <f>, chunk <c> at <i>, read at
+//              mono <ns>": the host's CLOCK_MONOTONIC and CLOCK_REALTIME
+//              at which a speaker that plays each read from its time on
+//              plays the sound's first frame (the read's time + i / rate),
+//              the speaker's frame count of the stream, where in the read
+//              it came and the read's own time (the A/V and latency
+//              measurements; the drain reads at once what the ring holds,
+//              so neither the speaker ring's target nor a real speaker's
+//              IO buffer and route latency are in them)
 //   vibrate    every call a line "vibrate <ms> ms, amplitude <a>, marker
 //              <m>, at <realtime> ms": m counts the calls (from 1), and the
 //              light sensor's value is the last call's marker, pushed at
@@ -786,10 +791,14 @@ void feed()
                         quiet_frames++;
                     } else {
                         if (std::abs(v) >= 2000 && quiet_frames >= out_rate / 20) {
-                            say("audio: onset at mono %lld real %lld, frame %llu, chunk %zu at %zu",
-                                static_cast<long long>(read_mono.tv_sec) * 1000000000LL + read_mono.tv_nsec,
-                                static_cast<long long>(read_real.tv_sec) * 1000000000LL + read_real.tv_nsec,
-                                static_cast<unsigned long long>(stream_frames + f), n, f);
+                            const long long mono = static_cast<long long>(read_mono.tv_sec) * 1000000000LL +
+                                                   read_mono.tv_nsec;
+                            const long long real = static_cast<long long>(read_real.tv_sec) * 1000000000LL +
+                                                   read_real.tv_nsec;
+                            const long long in_read = static_cast<long long>(f) * 1000000000LL / out_rate;
+                            say("audio: onset at mono %lld real %lld, frame %llu, chunk %zu at %zu, read at mono %lld",
+                                mono + in_read, real + in_read, static_cast<unsigned long long>(stream_frames + f), n,
+                                f, mono);
                         }
                         if (std::abs(v) >= 2000) quiet_frames = 0;
                     }
