@@ -261,7 +261,11 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   see no stall after a resume. The system's sleep, which mach absolute
   time leaves out, is added the same way: the heartbeat follows mach
   continuous time less mach absolute time (`runtime/README.md`, Clocks
-  and the timer).
+  and the timer). A pause of the guest (`van_vm_pause()`: the iOS app 2 s
+  into the background) parks every vCPU at its stop points and holds the
+  device loops, so the process takes no CPU time before iOS suspends it;
+  the pause is suspended time the host knows of, added the same way at
+  the resume.
 - vCPU scheduling: the kernel's hint of what the vCPU runs (nice value,
   policy, Android cpuset) sets the vCPU thread's QoS class at a context
   switch (`runtime/src/vcpu_qos.h`): the foreground application and

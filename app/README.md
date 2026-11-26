@@ -397,6 +397,35 @@ guest), development-signed with both kernel entitlements (Signing).
   (iOS refuses a background app's GPU work): the last one that came
   meanwhile is shown on return. The device stays awake while a guest runs
   (the idle timer is off).
+- Background: Android pauses while the app is in the background
+  (`GuestPauseController`, `GuestPause.swift`; `van_vm_pause()`,
+  runtime/README.md, The in-process guest). 2 s after the scene went to
+  the background (not while it is only inactive: Control Center, the
+  app switcher, a notification pulled down, nor for a shorter stay) the
+  guest's run pauses: every vCPU parked, the device loops held, no CPU
+  time taken, its monotonic clock still; the pause runs under a
+  background task of iOS's, begun when the app went to the background
+  and ended once the pause answered, so it completes before iOS
+  suspends the process. When the scene is active again the guest resumes
+  at once (its boot and real-time clocks gain the time paused, as after a
+  phone's suspend to RAM); the display shows the last frame at once and
+  the guest's fresh frames after the resume. A pause asked while the
+  kernel is loaded (a start, a reboot) is asked again each second, up to
+  10 times while the app stays in the background; a pause whose vCPUs do
+  not all park within 5 s leaves Android running (iOS then suspends the
+  process with the guest in it, as without the pause). The pause and the
+  resume run in their order on a queue of their own, never on the main
+  thread. ADB over the network stops listening in the background and
+  while paused, and listens again on the return. Stop, Restart and Close
+  work while paused (Stop and Restart end the paused run; the app ends
+  the guest when it quits). The session log has each pause and resume
+  with its time, how long the app had been in the background, and the
+  process's CPU time at the pause and over it (`pause: Android paused
+  after 2.0 s in the background, in N ms; ...`, `resume: Android resumed
+  in N ms after N s paused; the process's CPU time over the pause N s
+  (N% of a core)`), or why Android runs on. There is no setting to keep
+  Android running in the background (iOS suspends a background app
+  anyway).
 - Touch: every UIKit touch that begins on the display is a guest finger
   (`GuestTouchTracker`: ids 0..9, the lowest free one), in display pixels
   (`GuestDisplayGeometry`), moved and lifted with it; one that leaves the
@@ -463,6 +492,7 @@ guest), development-signed with both kernel entitlements (Signing).
   (`ProcessInfo.thermalState`) at boot completion and 60 s later, the
   frames shown, the app's scene phase
   changes while a guest runs and the frames that came in the background,
+  each pause and resume of the guest (Background),
   the host peripherals' plan, the first vibrations and each bridge's
   state at the end (Host bridges); `screen.png` with `-VANReadbackPeriod`),
   which `tools/dev/ios-device pull-logs` copies.
@@ -1880,10 +1910,13 @@ reached the guest in a test (only the decision which keys go is
 checked); the Android keyboard has been tried by hand on an iPhone
 (chosen, before it became the default), not in a test there (LatinIME's
 latency on the phone, a hardware keyboard with
-`show_ime_with_hard_keyboard` 1). Not yet in the iOS app: the app's background beyond the
-display (no frame is presented there and the host bridges pause, but the
-guest is not quiesced when the app leaves the foreground, and nothing
-stops it when the app ends; iOS suspends it: H1). The host bridges pass
+`show_ime_with_hard_keyboard` 1). In the background Android pauses
+(Background, under The guest on the iPhone; `GuestPauseTests` on macOS:
+the scene phases to pauses and resumes, the delay, a brief background
+and Control Center not pausing, a return during the pause, the retries
+while the kernel loads, a timeout, a stop while paused, the background
+task's end and expiry; the pause itself on the Mac in
+`runtime-vm-darwin-pause`). The host bridges pass
 `GuestBridgesTests` (macOS and the Simulator) and, in the Simulator,
 `GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
 location, the accelerometer of the turned Simulator with the guest screen
