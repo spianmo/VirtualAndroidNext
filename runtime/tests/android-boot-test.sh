@@ -41,8 +41,8 @@
 # 1, the runtime logged the guest's QemuMiscPipe boot completion,
 # init.svc.surfaceflinger is running, getenforce gives the requested mode,
 # the launcher is the resumed activity and was displayed ("Displayed", or
-# its window drawn and ready for display: a launch joined by a second HOME
-# start logs none), the renderer wrote
+# on API 33 its window drawn and ready for display: a launch joined by a
+# second HOME start logs none), the renderer wrote
 # a screenshot after that (<scratch>/logs/screen.png), odrefresh found the image's boot class path
 # and system_server artifacts up to date (Android 13's compiles only the
 # 32-bit boot class path, which the image lacks), the renderer offered read color
@@ -57,11 +57,13 @@
 # surfaceflinger, the composer, the allocator or screencap; it prints the
 # boot time (kernel uptime at sys.boot_completed); logcat has no failed
 # check of the vendor interface (VintfObject.verifyWithoutAvb() returning
-# non-zero: system_server's "internal problem with your device" dialog).
+# non-zero: system_server's "internal problem with your device" dialog);
+# fs.verity.require_signatures, where su reads it, is 1 on API 33 and 34
+# (their init's lock) and 0 on the later levels.
 # The webview stage then (once no bug report runs) requires
 # ro.boot.hardware.vulkan empty (the renderer has no Vulkan, so the
 # instance names no guest Vulkan driver) and ro.hardware.vulkan empty or,
-# where the image's vendor names its driver itself (API 33, 34: ranchu), the
+# on API 33 and 34, whose vendor names its driver itself, ranchu with the
 # probe below given, opens Settings' third-party licences
 # (`am start -a android.settings.LICENSE`: HTML Viewer, a WebView), and
 # requires its "Displayed com.android.htmlviewer" within 20 s, no ANR of
@@ -373,9 +375,11 @@ done
 # "Displayed"), once the screen has settled: the screenshot is rewritten
 # only when the frame changes, so the last one is the screen as it is.
 # A launch that a second HOME start joins before its first draw (Android
-# 13 starts HOME twice within a second, at times) logs no "Displayed": the
-# launcher's window drawn and ready for display then counts as its draw.
+# 13 starts HOME twice within a second, at times) logs no "Displayed": on
+# API 33 the launcher's window drawn and ready for display then counts as
+# its draw.
 launcher_drawn() {
+	[ "$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')" = 33 ] || return 1
 	adb 'dumpsys window windows' | tr -d '\r' | awk '
 		/^  Window #/ { w = /com\.android\.launcher3\/[^ ]*Launcher\}/ }
 		w && /isReadyForDisplay\(\)=true/ { r = 1 }
@@ -406,7 +410,9 @@ vintf=$(grep -a -m 1 -o 'VintfObject.verifyWithoutAvb() returns [1-9].*' "$logs/
 # date. Android 13's says so only of what it compiles: there, only the 32-bit
 # boot class path (arm) that its zygote64_32 asks for and the 64-bit-only
 # image does not ship
-if [ "$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')" = 33 ]; then
+# the guest's level (the checks of the older levels here and in the webview stage)
+sdk=$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')
+if [ "$sdk" = 33 ]; then
 	compiled=$(grep -a -o 'odrefresh: Compiling [a-z_ ]*([a-z0-9]*)\|odrefresh: Compiling system_server' \
 		"$logs/logcat.log" | sort -u | tr '\n' '|' || true)
 	grep -aq "odrefresh: Incomplete boot classpath artifacts on /system. Missing file: '/system/framework/arm/boot.oat'" \
@@ -416,6 +422,19 @@ else
 	grep -aq 'odrefresh: Boot images on /system OK' "$logs/logcat.log" &&
 		grep -aq 'odrefresh: system_server artifacts on /system OK' "$logs/logcat.log" ||
 		fail "odrefresh did not find the image's artifacts up to date"
+fi
+# fs-verity (kernel/README.md): Android 13's and 14's init locks the
+# .fs-verity keyring after odsign (fsverity_init --lock), which sets
+# fs.verity.require_signatures to 1, as on a stock kernel; the later
+# levels leave the kernel's 0. Read as root where the image has su.
+verity=$(adb 'su 0 cat /proc/sys/fs/verity/require_signatures 2>/dev/null; true' | tr -d '\r\n')
+case $sdk in 33|34) want_verity=1 ;; *) want_verity=0 ;; esac
+if [ -n "$verity" ]; then
+	[ "$verity" = "$want_verity" ] ||
+		fail "fs.verity.require_signatures is $verity on API $sdk, not $want_verity"
+	echo "android-boot-test: fs.verity.require_signatures $verity (API $sdk)"
+else
+	echo "android-boot-test: fs.verity.require_signatures not read (no su on this image)"
 fi
 
 # screencap: a CPU read of a GPU buffer, the renderer writing the guest's
@@ -511,11 +530,17 @@ wait_bugreports
 vk=$(adb 'getprop ro.hardware.vulkan' | tr -d '\r\n')
 bootvk=$(adb 'getprop ro.boot.hardware.vulkan' | tr -d '\r\n')
 responsive
-# the instance names no driver; one the image's vendor names itself (API
-# 33 and 34's build.prop: ranchu) must answer the probe
+# the instance names no driver; the one the image's vendor names itself
+# on API 33 and 34 (their build.prop: ranchu) must answer the probe, and
+# no other level may name one
 [ -z "$bootvk" ] || webview+=("the instance names a Vulkan driver: ro.boot.hardware.vulkan is '$bootvk'")
-[ -z "$vk" ] || [ -n "$vkprobe" ] ||
-	webview+=("ro.hardware.vulkan is the image's '$vk': its driver needs the probe (--vkprobe)")
+if [ -n "$vk" ]; then
+	case $sdk:$vk in
+	33:ranchu|34:ranchu)
+		[ -n "$vkprobe" ] || webview+=("ro.hardware.vulkan is the image's '$vk': its driver needs the probe (--vkprobe)") ;;
+	*)	webview+=("ro.hardware.vulkan is '$vk', not empty (API $sdk)") ;;
+	esac
+fi
 from=$(wc -c <"$logs/logcat.log")
 adb 'am start -a android.settings.LICENSE' >/dev/null
 responsive
