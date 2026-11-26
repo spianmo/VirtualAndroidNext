@@ -13,8 +13,10 @@
 // (no reboot), adb answering within 30 s, the guest's boot clock on by the
 // time away within 5 s, and the guest's monotonic clock (/proc/timer_list,
 // through su: a userdebug image) on by at most 10 s of it, when su is
-// there. Lines "PAUSE <what> ..." on standard output give the times to
-// the script.
+// there; then the guest's Home key (the panel's) and new frames shown
+// within 30 s (the settings sheet's frame count, read before the
+// background too). Lines "PAUSE <what> ..." on standard output give the
+// times to the script.
 import XCTest
 
 final class GuestPauseDeviceUITests: XCTestCase {
@@ -64,9 +66,10 @@ final class GuestPauseDeviceUITests: XCTestCase {
         // a little of the guest's own work after the boot
         Thread.sleep(forTimeInterval: 15)
         let boot = try GuestAdb.shell(port: port, "cat /proc/sys/kernel/random/boot_id")
+        let framesBefore = framesShown(app)
         let before = try clocks()
         let t0 = Date()
-        mark("before boot \(before.boot) mono \(before.mono.map { String($0) } ?? "none")")
+        mark("before boot \(before.boot) mono \(before.mono.map { String($0) } ?? "none") frames \(framesBefore)")
         attach(XCUIScreen.main.screenshot(), "running")
 
         XCUIDevice.shared.press(.home)
@@ -104,8 +107,51 @@ final class GuestPauseDeviceUITests: XCTestCase {
             XCTAssertLessThan(m1 - m0, host - seconds + 10,
                               "the monotonic clock left the pause out (\(m1 - m0) s of \(host) s)")
         }
+        // the guest draws again: new frames after its Home key
+        tapPanel(app, "guest.key.home")
+        var framesAfter = framesShown(app)
+        let drawing = Date()
+        while framesAfter <= framesBefore, Date().timeIntervalSince(drawing) < 30 {
+            Thread.sleep(forTimeInterval: 3)
+            framesAfter = framesShown(app)
+        }
+        mark("frames \(framesBefore) before the background, \(framesAfter) after the return")
+        XCTAssertGreaterThan(framesAfter, framesBefore, "new frames shown after the return")
         Thread.sleep(forTimeInterval: 3)
         attach(XCUIScreen.main.screenshot(), "back from the background")
+    }
+
+    /// The control panel, opened when it is not
+    @MainActor
+    private func openPanel(_ app: XCUIApplication) {
+        let panel = element(app, "guest.panel")
+        if !panel.exists {
+            let handle = element(app, "guest.panel.handle")
+            if handle.waitForExistence(timeout: 5) { handle.tap() }
+            _ = panel.waitForExistence(timeout: 5)
+        }
+    }
+
+    /// A tap on a key of the panel, opened first
+    @MainActor
+    private func tapPanel(_ app: XCUIApplication, _ id: String) {
+        openPanel(app)
+        let key = element(app, id)
+        XCTAssertTrue(key.waitForExistence(timeout: 5), "the panel's \(id)")
+        key.tap()
+    }
+
+    /// The frames shown so far (the settings sheet's count; 0 when it
+    /// cannot be read)
+    @MainActor
+    private func framesShown(_ app: XCUIApplication) -> Int {
+        tapPanel(app, "guest.settings")
+        let frames = app.staticTexts["guest.settings.frames"]
+        let n = frames.waitForExistence(timeout: 10) ? Int(frames.label.filter(\.isNumber)) ?? 0 : 0
+        let done = app.buttons["guest.settings.done"]
+        if done.exists { done.tap() }
+        _ = done.waitForNonExistence(timeout: 10)
+        return n
     }
 
     @MainActor
