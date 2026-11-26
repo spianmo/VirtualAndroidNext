@@ -173,12 +173,15 @@ final class DeviceSnapshotsTests: XCTestCase {
             XCTAssertTrue(DeviceSnapshots.sizeText(first, own: own).contains("of its own"))
         }
 
-        // restore the first: the marker as it was
+        // restore the first: the marker as it was, in another file
+        let fileBefore = try XCTUnwrap(DeviceSnapshots.fileNumber(userdata))
         do {
             let done = await snapshots.restore(s.image, id: first.id, session: nil)
             XCTAssertTrue(done)
         }
         XCTAssertEqual(try read(userdata, at: 16 << 20, count: 10), "marker one")
+        let fileAfter = try XCTUnwrap(DeviceSnapshots.fileNumber(userdata))
+        XCTAssertNotEqual(fileAfter, fileBefore)
         XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots.count, 2, "the snapshot stays")
         // the next start's prepare boots that storage (nothing made anew)
         await s.model.prepareBootPlan(for: s.image)
@@ -195,6 +198,7 @@ final class DeviceSnapshotsTests: XCTestCase {
         XCTAssertTrue(log.contains("rename: \(first.id) to \"Before the update\""), log)
         XCTAssertTrue(log.contains("rename failed"), log)
         XCTAssertTrue(log.contains("restore: \(first.id)"), log)
+        XCTAssertTrue(log.contains("userdata.img file \(fileBefore) before, \(fileAfter) after"), log)
 
         for snap in snapshots.listing(for: s.image)?.snapshots ?? [] {
             do {

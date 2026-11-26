@@ -1453,7 +1453,8 @@ after a stop):
   image deletes them.
 - Every operation and failure is a line of the device's
   `Documents/logs/<image>/snapshots.log` (the free space before and
-  after, the snapshot's own bytes; in the log bundle).
+  after, the snapshot's own bytes, a restore's userdata.img file number
+  before and after; in the log bundle).
 - The device's usage (Storage, the Erase card's size, Settings' storage)
   counts a snapshot by the part only it holds, not its shared blocks.
 

@@ -321,6 +321,8 @@ final class DeviceSnapshots: ObservableObject {
         let started = Date()
         let measure = measureSpace
         let before = await Task.detached(priority: .utility) { measure(instance) }.value
+        let userdata = instance.appendingPathComponent("userdata.img")
+        let fileBefore = Self.fileNumber(userdata)
         let result = await Task.detached(priority: .userInitiated) { [weak self] () -> Result<Void, Error> in
             var shown = -1.0
             do {
@@ -341,7 +343,8 @@ final class DeviceSnapshots: ObservableObject {
         case .success:
             let after = await Task.detached(priority: .utility) { measure(instance) }.value
             Self.log("restore: \(id) in \(Self.seconds(since: started)); free \(Self.bytes(before.available)) before, "
-                     + "\(Self.bytes(after.available)) after", logs: logs)
+                     + "\(Self.bytes(after.available)) after; userdata.img file \(Self.number(fileBefore)) before, "
+                     + "\(Self.number(Self.fileNumber(userdata))) after", logs: logs)
             await reload(image)
             onChange?()
             return true
@@ -493,6 +496,16 @@ final class DeviceSnapshots: ObservableObject {
             probe.deleteLastPathComponent()
         }
         return (try? probe.resourceValues(forKeys: [.volumeSupportsFileCloningKey]))?.volumeSupportsFileCloning ?? false
+    }
+
+    /// A file's number (its inode) on its volume; nil when it is missing.
+    /// A restore puts another file in the device's place: the log says so.
+    nonisolated static func fileNumber(_ url: URL) -> UInt64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+
+    nonisolated private static func number(_ n: UInt64?) -> String {
+        n.map { String($0) } ?? "none"
     }
 
     nonisolated private static func bytes(_ n: UInt64?) -> String {
