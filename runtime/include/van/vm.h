@@ -23,7 +23,7 @@
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,
- * audio, network, vibration, keyboard); van_vm_set_host() copies it while no run is in
+ * audio, network, vibration, keyboard, the modem's SIM); van_vm_set_host() copies it while no run is in
  * progress, and each run takes it at its start (the guest lists its
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
@@ -143,7 +143,8 @@ typedef struct van_vm_options {
 	/* NULL: <instance>/working-set; "none": no working set */
 	const char *working_set;
 	/* NULL-terminated "<key>=<value>" lines added to the runtime's option
-	 * file (wifi.backend is van_vm_host.network's: not among them) */
+	 * file (wifi.backend is van_vm_host.network's, net.backend and
+	 * ext.android.sim van_vm_host.cellular's: not among them) */
 	const char *const *options;
 	/* vCPUs offered to the kernel: 0 for the default, 4 where the host has
 	 * at least 4 cores, else 1 (van/kernel_host.h,
@@ -226,7 +227,7 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* 4: keyboard (each version's struct is the next one's up to the fields
  * that version adds; 3: fingerprint_request; 2: vibrate) */
-#define VAN_VM_HOST_VERSION 4u
+#define VAN_VM_HOST_VERSION 6u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -403,6 +404,16 @@ typedef struct van_vm_host {
 	 * start, until van_vm_set_keyboard(). */
 	uint32_t keyboard;
 	uint32_t reserved4;
+
+	/* Version 6 (version 5's struct is version 4's). The guest's modem: 1
+	 * the virtual SIM (runtime/README.md, Host bridges: a SIM of the 3GPP
+	 * test network, registered at home over LTE; mobile data on the
+	 * guest's eth0 through a slirp network of its own, the host's network
+	 * as the Wi-Fi's; calls fail at once and SMS go nowhere; a build
+	 * without libslirp refuses it); 0 (also an earlier version's caller)
+	 * no SIM card ("No service"). */
+	uint32_t cellular;
+	uint32_t reserved6;
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude

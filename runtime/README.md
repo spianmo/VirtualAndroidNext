@@ -103,7 +103,11 @@ port has room again. The guest's open of the port restarts the model's
 framing and drops the replies still waiting; after its close the guest
 bytes still held are read and dropped. From `stop()` on it answers
 nothing and logs its counts once. `ModemEndpoint` holds devices'
-`AtModem`, `UwbEndpoint` its `UciController`.
+`AtModem` (with the virtual SIM where the Android extension's `sim` is
+on; with `log.level = debug` each command line and its reply in the log
+as `android: modem: <line> -> <reply>`, a dialled number, a PIN or
+password, a USSD string and an SMS PDU left out), `UwbEndpoint` its
+`UciController`.
 
 The board's Wi-Fi slot holds the runtime's virtio mac80211_hwsim radio
 (The Wi-Fi).
@@ -404,8 +408,11 @@ joins a network left disabled that way again where that changes
 nothing else of it (Guest settings). The
 in-process guest sets `wifi.backend = slirp`
 for `van_vm_host.network = 1` (Host bridges); eth0 (virtio-net) keeps its
-own `net.backend`, none by default (this image's eth0 is the radio's
-data link).
+own `net.backend`, none by default: this image's eth0 is the radio's data
+link, which the in-process guest gives a slirp network of its own for
+`van_vm_host.cellular = 1` (the virtual SIM's mobile data: the radio HAL
+sets the modem's data call settings on eth0, 10.0.2.15/24 through
+10.0.2.2 with DNS 10.0.2.3, the slirp network's, without DHCP).
 
 ## Android extension (`extensions = android`)
 
@@ -432,6 +439,7 @@ shared slots) and the renderer's own memory in the area
 | `gfx_log` | `error`, `warning` (default), `info` or `debug` |
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
+| `sim` | `on`: the modem's virtual SIM (devices/README.md, `AtModem`: the 3GPP test network, registered at home; mobile data on eth0 through `net.backend`; calls fail at once, SMS are taken and dropped); `off` (default): no SIM card, "No service" |
 
 The renderer is created and torn down on host threads
 (`start_host_thread()`), so all of its threads block the kernel's host
@@ -463,15 +471,20 @@ its own.
 Console ports: at each `init` the extension adds the endpoints of the
 ports the stock HALs speak on, on the ports the board has (Console ports,
 `src/port_models.h`): `ModemEndpoint` on "modem" (the radio HAL of API 36
-and 37.0, on the second console's `vport9p1`: no SIM, "No service") and
+and 37.0, on the second console's `vport9p1`: no SIM, "No service"; with
+`sim` on the virtual SIM, logged as `android: modem: virtual SIM on the
+test network 00101 (Test Network), mobile data on eth0 through net.backend
+<name>`, or `no mobile data (virtio-net has no network: net.backend
+none)`) and
 `UwbEndpoint` on "uwb" (hvc2, the UWB HAL of 36+: the stack's
 initialization succeeds, so it requests no bug report). A port the option
 file gives a sink keeps it (`android: console port <name>: the option
 file gives it a sink`). The runtime log has `android: console port
 endpoints modem uwb` (the names added) at `init` and each endpoint's
 counts at the run's stop (`android: modem: <n> commands (not supported
-<m>), radio on|off`, `android: uwb: <n> commands (resets <r>, rejected
-<j>)`).
+<m>), radio on|off`, with the virtual SIM `; virtual SIM: <d> data calls,
+<c> dials refused, <s> SMS taken`, `android: uwb: <n> commands (resets
+<r>, rejected <j>)`).
 
 Runs and the renderer: the pipe services are a run's; the renderer is the
 process's (one per process, gfx/README.md). Without an embedder, or with
@@ -916,8 +929,9 @@ docstring).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3 and later): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 4: version 1's fields, then `vibrate` (2), then
-`fingerprint_request` (3), then `keyboard` (4)), says what the host
+(`VAN_VM_HOST_VERSION` 6: version 1's fields, then `vibrate` (2), then
+`fingerprint_request` (3), then `keyboard` (4), then `cellular` (6;
+version 5's struct is version 4's)), says what the host
 offers, and pushes feed the run in progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
 without a `van_vm_host` the guest sees the stock emulator's defaults (the
@@ -931,13 +945,14 @@ battery).
   18 heading, 19 off-body detect: its list has an empty entry for the
   first and none for the others), more than two cameras, a camera
   without a size or with a size that is odd or above 1280 on a side, a
-  bad facing, orientation, audio, network or keyboard value are refused
+  bad facing, orientation, audio, network, keyboard or cellular value are refused
   with the reason); `van_vm_start()` takes it for all of that start's runs.
   The caller's `size` is its `sizeof`: the runtime reads the fields up to
   it and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
   which is then NULL, a version 2 caller's before `fingerprint_request`,
   which is then NULL, a version 3 caller's before `keyboard`, which is
-  then `VAN_VM_KEYBOARD_DEFAULT`), not the bytes past its own struct, and
+  then `VAN_VM_KEYBOARD_DEFAULT`, a version 4 or 5 caller's before
+  `cellular`, which is then 0), not the bytes past its own struct, and
   a later version only appends fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
@@ -1019,6 +1034,15 @@ battery).
     network; the guest's `captive_portal_mode` 0, Guest settings), 0
     leaves the access point off; `van_vm_set_host()` refuses 1 in a build
     without libslirp;
+  - cellular: 1 adds `net.backend = slirp` and `ext.android.sim = on` to
+    the start's option file (the modem's virtual SIM: Android 17's radio
+    HAL finds a SIM of the 3GPP test network, MCC 001 MNC 01, "Test
+    Network", registered at home over LTE with four bars; its data calls
+    take eth0, virtio-net, on a slirp network of its own, the host's
+    network as the Wi-Fi's; a dial fails at once and Android ends the
+    call; an SMS is taken and dropped, shown sent; devices/README.md,
+    `AtModem`), 0 no SIM card ("No service"); `van_vm_set_host()`
+    refuses 1 in a build without libslirp;
   - vibration: the guest's oneshot and step waveform vibrations reach
     `vibrate(duration_ms, amplitude)`. Android sends vibrations to
     input-device vibrators when its Settings.System
@@ -1413,7 +1437,8 @@ request is not the network's; the keyboard's: a field that did not ask,
 the wrong state either way, no LatinIME window, another value or writer
 of the setting); `runtime-vm-host` (unit) checks `copy_host()` (version
 1's struct without `vibrate`, version 2's without `fingerprint_request`,
-version 3's without `keyboard`, a keyboard past the guest's refused), the
+version 3's without `keyboard`, version 5's (version 4's) without
+`cellular`, a keyboard past the guest's and a cellular past 1 refused), the
 battery mapping, the fix and sensor checks, the latest-frame buffer (also
 from two threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd

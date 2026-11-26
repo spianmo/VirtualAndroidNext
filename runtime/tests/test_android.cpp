@@ -23,7 +23,8 @@
 // balanced off gives up within 2 s, calls nothing and lets nothing reach
 // the host after it. The console ports' model endpoints: the modem and the
 // UWB controller on the API 37 board's ports of those names, their counts
-// logged at the run's stop; a port the option file gives a sink keeps it;
+// logged at the run's stop (the modem's virtual SIM with ext.android.sim
+// on: named at init with its data link, its counts; another value refused); a port the option file gives a sink keeps it;
 // none on a board without the ports. The Bluetooth controller is the
 // endpoint of the console port "bluetooth" where the board has one and the
 // option file gives it no sink, and logs its counts at the run's end. A
@@ -579,6 +580,37 @@ TEST(console_port_models_on_the_boards_ports)
         CHECK(log.find("van-rt: android: console port endpoints modem uwb\n") != std::string::npos);
         CHECK(log.find("van-rt: android: modem: 0 commands (not supported 0), radio off\n") != std::string::npos);
         CHECK(log.find("van-rt: android: uwb: 0 commands (resets 0, rejected 0)\n") != std::string::npos);
+        CHECK(log.find("virtual SIM") == std::string::npos);
+    }
+    {
+        // the virtual SIM (ext.android.sim on): named at init, its counts
+        // at the stop; without virtio-net's network no mobile data
+        ::unlink(log_path.c_str());
+        Config c = config(37);
+        c.console2 = true;
+        REQUIRE(parse_console_ports("- port:modem", c.console2_ports, &err));
+        c.extension_options["android.sim"] = "on";
+        auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        REQUIRE(rt->start(&err));
+        rt->stop();
+        rt.reset();
+        const std::string log = read_file(log_path);
+        CHECK(log.find("van-rt: android: modem: virtual SIM on the test network 00101 (Test Network), no mobile "
+                       "data (virtio-net has no network: net.backend none)\n") != std::string::npos);
+        CHECK(log.find("van-rt: android: modem: 0 commands (not supported 0), radio off; virtual SIM: 0 data calls, "
+                       "0 dials refused, 0 SMS taken\n") != std::string::npos);
+        // off is the default's; another value is refused
+        c.extension_options["android.sim"] = "off";
+        ::unlink(log_path.c_str());
+        rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        rt.reset();
+        CHECK(read_file(log_path).find("virtual SIM") == std::string::npos);
+        c.extension_options["android.sim"] = "yes";
+        err.clear();
+        CHECK(!Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err));
+        CHECK(err.find("android: sim is on or off") != std::string::npos);
     }
     {
         ::unlink(log_path.c_str());

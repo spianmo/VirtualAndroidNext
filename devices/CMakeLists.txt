@@ -34,6 +34,7 @@ add_library(van_devices STATIC
     src/goldfish/pipe.cpp
     src/goldfish/address_space.cpp
     src/modem/at_modem.cpp
+    src/modem/sim_card.cpp
     src/uwb/uci_controller.cpp
 )
 add_library(van::devices ALIAS van_devices)

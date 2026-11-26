@@ -71,13 +71,23 @@ private:
     uint64_t reply_bytes_ = 0;
 };
 
-// The radio HAL's modem ("modem"): no SIM, no network (devices' AtModem)
+// The radio HAL's modem ("modem", devices' AtModem): no SIM, no network;
+// or with options.sim the virtual SIM on the test network. With a trace,
+// each command line and its reply (a dialled number, a USSD string and an
+// SMS PDU left out), on the console's thread under the endpoint's lock.
 class ModemEndpoint final : public ModelEndpoint {
 public:
-    explicit ModemEndpoint(Log log) : ModelEndpoint(std::move(log)) {}
+    using Trace = devices::modem::AtModem::Trace;
+    explicit ModemEndpoint(Log log, devices::modem::AtModem::Options options = {}, Trace trace = nullptr)
+        : ModelEndpoint(std::move(log)), modem_(options)
+    {
+        modem_.set_trace(std::move(trace));
+    }
     uint64_t commands() const;
     uint64_t unsupported() const;
     bool radio_on() const;
+    bool sim() const { return modem_.sim(); }
+    uint64_t data_calls() const;
 
 private:
     void receive(const uint8_t* data, size_t len, std::string& out) override { modem_.receive(data, len, out); }
