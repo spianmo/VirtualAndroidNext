@@ -1384,7 +1384,8 @@ battery).
     built-in display's cutout (`dumpsys display`, its
     `DisplayDeviceInfo`), and of display 0 the window manager's
     (`dumpsys window displays`, `mDisplayCutout`), the status bar's frame
-    (`type=statusBars`) and the rotation (`mRotation`). A miss is a
+    (`type=statusBars`; on API 33 `type=ITYPE_STATUS_BAR`) and the
+    rotation (`mRotation`). A miss is a
     display with a cutout and a window manager with none, or at rotation
     0 a status bar laid out shorter than the cutout's top; it is checked
     again 2 s later, then repaired once with `cmd activity update-appinfo
