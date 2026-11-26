@@ -622,7 +622,7 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(Set(entry.keys), DeviceSettings.knownKeys)
         let switches = try XCTUnwrap(entry["peripherals"] as? [String: Any])
         XCTAssertEqual(Set(switches.keys), GuestPeripheralSwitches.knownKeys)
-        XCTAssertEqual(switches.count, 9)
+        XCTAssertEqual(switches.count, 10)
         // read back: no key of their own taken for an unknown one
         let read = try JSONDecoder().decode(AppSettings.self, from: written)
         XCTAssertEqual(read, settings)
