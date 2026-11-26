@@ -6,9 +6,59 @@
 // (the instance in use, another revision), the free-space rule, the
 // instance's usage without its snapshots' shared blocks, Erase keeping the
 // snapshots and the image's deletion taking them, the log lines and the
-// launch arguments.
+// launch arguments. With Android running (a stand-in session that holds
+// the instance's lock as the runtime does): take and restore stop it and
+// wait for the stop; their refusals (too little space, another revision, a
+// damaged snapshot) come before the stop. The low-space warning.
 import Foundation
 import XCTest
+
+/// A guest session as the snapshots see it: while active it holds the
+/// instance's lock, as the runtime does, and its stop lets go of the lock
+/// before it reports the stop (after `stopDelay`; never when `stopsItself`
+/// is false)
+@MainActor
+private final class StandInGuest: SnapshotGuest {
+    let snapshotDevice: String?
+    private(set) var isActive = false
+    private(set) var stops = 0
+    var stopsItself = true
+    var stopDelay: Duration = .milliseconds(500)
+    private let lockPath: String
+    private var lock: Int32 = -1
+
+    init(device: String, instance: URL) {
+        snapshotDevice = device
+        lockPath = instance.appendingPathComponent("instance.lock").path
+    }
+
+    /// As a start: the lock taken, active; false when the lock is held
+    func start() -> Bool {
+        lock = open(lockPath, O_RDWR | O_CREAT, 0o644)
+        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { return false }
+        isActive = true
+        return true
+    }
+
+    func stop() {
+        stops += 1
+        guard stopsItself else { return }
+        let delay = stopDelay
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            self.end()
+        }
+    }
+
+    /// The lock let go, then inactive
+    func end() {
+        if lock >= 0 {
+            close(lock)
+            lock = -1
+        }
+        isActive = false
+    }
+}
 
 @MainActor
 final class DeviceSnapshotsTests: XCTestCase {
@@ -235,6 +285,165 @@ final class DeviceSnapshotsTests: XCTestCase {
         s.model.delete(s.image)
         XCTAssertFalse(FileManager.default.fileExists(atPath: s.instance.path), "the instance with its snapshots")
         XCTAssertNil(snapshots.listing(for: s.image))
+    }
+
+    /// Take and restore while Android runs the device: it is stopped
+    /// (once each), the operation waits for the stop and then succeeds; a
+    /// guest of another device is left alone; one that does not stop fails
+    /// the take in plain words
+    func testTakeAndRestoreWhileAndroidRuns() async throws {
+        let s = try await prepared()
+        let snapshots = s.model.snapshots
+        let userdata = s.instance.appendingPathComponent("userdata.img")
+        let guest = StandInGuest(device: s.image.dir.lastPathComponent, instance: s.instance)
+
+        try write("running one", to: userdata, at: 16 << 20)
+        XCTAssertTrue(guest.start())
+        do {
+            let done = await snapshots.take(s.image, name: "While running", session: guest)
+            XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
+        }
+        XCTAssertEqual(guest.stops, 1)
+        XCTAssertFalse(guest.isActive)
+        let taken = try XCTUnwrap(snapshots.listing(for: s.image)?.latest)
+        XCTAssertEqual(taken.name, "While running")
+
+        XCTAssertTrue(guest.start())
+        try write("running two", to: userdata, at: 16 << 20)
+        do {
+            let done = await snapshots.restore(s.image, id: taken.id, session: guest)
+            XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
+        }
+        XCTAssertEqual(guest.stops, 2)
+        XCTAssertEqual(try read(userdata, at: 16 << 20, count: 11), "running one")
+
+        // Android of another device runs: not stopped
+        let other = StandInGuest(device: "another-device", instance: s.instance.deletingLastPathComponent())
+        XCTAssertTrue(other.start())
+        do {
+            let done = await snapshots.take(s.image, name: "Other running", session: other)
+            XCTAssertTrue(done)
+        }
+        XCTAssertEqual(other.stops, 0)
+        XCTAssertTrue(other.isActive)
+        other.end()
+
+        // Android does not stop: the take gives up, in plain words
+        XCTAssertTrue(guest.start())
+        guest.stopsItself = false
+        snapshots.stopWait = 1
+        do {
+            let done = await snapshots.take(s.image, name: "Never stopped", session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(guest.stops, 3)
+        XCTAssertEqual(snapshots.problem?.message,
+                       "Android is using the device's storage. Stop Android, wait until it has stopped and try again.")
+        snapshots.problem = nil
+        guest.end()
+        XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots.map(\.name), ["Other running", "While running"])
+
+        let log = try String(contentsOf: s.model.paths.logs(for: s.image).appendingPathComponent("snapshots.log"),
+                             encoding: .utf8)
+        XCTAssertTrue(log.contains("stopping Android first"), log)
+    }
+
+    /// The refusals come before Android is stopped: too little free space
+    /// (take), another revision and a damaged snapshot (restore) leave it
+    /// running and the device unchanged
+    func testRefusalsLeaveAndroidRunning() async throws {
+        let s = try await prepared()
+        let snapshots = s.model.snapshots
+        let userdata = s.instance.appendingPathComponent("userdata.img")
+        do {
+            let done = await snapshots.take(s.image, name: "Kept", session: nil)
+            XCTAssertTrue(done)
+        }
+        let kept = try XCTUnwrap(snapshots.listing(for: s.image)?.latest)
+        try write("current data", to: userdata, at: 16 << 20)
+        let guest = StandInGuest(device: s.image.dir.lastPathComponent, instance: s.instance)
+        XCTAssertTrue(guest.start())
+
+        // 1 MiB free
+        snapshots.measureSpace = { instance in
+            var space = DeviceSnapshots.space(instance)
+            space.available = 1 << 20
+            return space
+        }
+        do {
+            let done = await snapshots.take(s.image, name: "No room", session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(guest.stops, 0, "refused before the stop")
+        XCTAssertTrue(guest.isActive)
+        XCTAssertEqual(snapshots.problem?.title, "Cannot take the snapshot")
+        XCTAssertTrue(snapshots.problem?.message.hasPrefix("A snapshot needs about ") == true,
+                      "\(String(describing: snapshots.problem))")
+        snapshots.problem = nil
+        XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots.count, 1, "nothing taken")
+        snapshots.measureSpace = { DeviceSnapshots.space($0) }
+
+        // another revision
+        let bootJSON = s.instance.appendingPathComponent("boot.json")
+        let text = try String(contentsOf: bootJSON, encoding: .utf8)
+        try text.replacingOccurrences(of: "\"revision\": \(s.image.revision)",
+                                      with: "\"revision\": \(s.image.revision + 1)")
+            .write(to: bootJSON, atomically: true, encoding: .utf8)
+        do {
+            let done = await snapshots.restore(s.image, id: kept.id, session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(guest.stops, 0, "refused before the stop")
+        XCTAssertEqual(snapshots.problem?.message, DeviceSnapshots.problem(.restoring, .otherImage).message)
+        snapshots.problem = nil
+        try text.write(to: bootJSON, atomically: true, encoding: .utf8)
+
+        // a damaged snapshot (a file of another length)
+        let cache = s.instance.appendingPathComponent("snapshots/\(kept.id)/cache.img")
+        let h = try FileHandle(forWritingTo: cache)
+        try h.truncate(atOffset: 4096)
+        try h.close()
+        do {
+            let done = await snapshots.restore(s.image, id: kept.id, session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(guest.stops, 0, "refused before the stop")
+        XCTAssertTrue(snapshots.problem?.message.contains("damaged") == true, "\(String(describing: snapshots.problem))")
+        snapshots.problem = nil
+        XCTAssertTrue(guest.isActive)
+        guest.end()
+        XCTAssertEqual(try read(userdata, at: 16 << 20, count: 12), "current data", "the device unchanged")
+    }
+
+    /// The listing's free space, and the warning when little is left while
+    /// a snapshot shares blocks with the device
+    func testLowSpaceWarning() async throws {
+        let s = try await prepared()
+        let snapshots = s.model.snapshots
+        var listing = await snapshots.reload(s.image)
+        XCTAssertNotNil(listing.available)
+        XCTAssertFalse(listing.sharesBlocks)
+        listing.available = 1 << 20
+        XCTAssertFalse(DeviceSnapshots.lowSpace(listing), "no snapshot: no warning")
+        do {
+            let done = await snapshots.take(s.image, name: "Shared", session: nil)
+            XCTAssertTrue(done)
+        }
+        listing = try XCTUnwrap(snapshots.listing(for: s.image))
+        XCTAssertNotNil(listing.available)
+        let shares = listing.sharesBlocks
+        XCTAssertEqual(shares, listing.cloning)
+        listing.available = DeviceSnapshots.reserveBytes - 1
+        XCTAssertEqual(DeviceSnapshots.lowSpace(listing), shares)
+        listing.available = DeviceSnapshots.reserveBytes
+        XCTAssertFalse(DeviceSnapshots.lowSpace(listing))
+        listing.available = nil
+        XCTAssertFalse(DeviceSnapshots.lowSpace(listing))
+        XCTAssertFalse(DeviceSnapshots.lowSpace(nil))
+        if shares {
+            listing.own = ["a": 3, "b": 4]
+            XCTAssertEqual(listing.pinned, 7)
+        }
     }
 
     func testFreeSpaceRule() {

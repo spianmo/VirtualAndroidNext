@@ -2,12 +2,30 @@
 //
 // The snapshots of the virtual devices (images/README.md, Snapshots; the
 // Device tab's Snapshots row and sheet): each device's list, and the
-// operations on them, one at a time, off the main actor: take (Android, when
-// it runs the device, stopped first; the free space checked first), restore,
-// rename and delete. Every operation and its failure is a line of the
+// operations on them, one at a time, off the main actor: take (the free
+// space checked first, then Android, when it runs the device, stopped: a
+// power cut, as Stop is), restore (the snapshot checked first, then Android
+// stopped), rename and delete. A refusal comes before the stop: it leaves
+// Android running. Every operation and its failure is a line of the
 // device's logs/<image>/snapshots.log. Failures reach the sheet in plain
-// words (`problem`).
+// words (`problem`). The listing also says how much space is free: a
+// clone's blocks the device changes afterwards need new space, and a full
+// volume fails Android's writes (`lowSpace`).
 import Foundation
+
+/// What the snapshots need of the guest session: whether it runs, the
+/// device it runs, and its stop (GuestSession; the tests' stand-in)
+@MainActor
+protocol SnapshotGuest: AnyObject {
+    var isActive: Bool { get }
+    /// The instance directory's name of the device of the last start
+    var snapshotDevice: String? { get }
+    func stop()
+}
+
+extension GuestSession: SnapshotGuest {
+    var snapshotDevice: String? { configuration?.image }
+}
 
 @MainActor
 final class DeviceSnapshots: ObservableObject {
@@ -22,8 +40,14 @@ final class DeviceSnapshots: ObservableObject {
         var cloning = true
         /// The listing failed: the library's message
         var error: String?
+        /// The volume's free bytes when listed; nil when unknown
+        var available: UInt64?
 
         var latest: DeviceSnapshot? { snapshots.first }
+        /// The bytes the snapshots hold of their own (as far as known)
+        var pinned: UInt64 { own.values.reduce(0, +) }
+        /// Some snapshot shares blocks with the device (a clone)
+        var sharesBlocks: Bool { snapshots.contains { $0.cloned } }
     }
 
     enum Kind: Equatable, Sendable {
@@ -59,6 +83,8 @@ final class DeviceSnapshots: ObservableObject {
     /// The text a snapshot's manifest names as its creator
     var creator = "VirtualAndroidNext"
     private var generations: [String: Int] = [:]
+    /// The free space and the device's size (the tests give their own)
+    var measureSpace: @Sendable (URL) -> Space = { DeviceSnapshots.space($0) }
 
     /// Free space kept beyond what a snapshot itself needs: the device's
     /// writes after it take new blocks of a cloned file
@@ -121,6 +147,7 @@ final class DeviceSnapshots: ObservableObject {
     nonisolated static func read(_ instance: URL) -> Listing {
         var l = Listing()
         l.cloning = canClone(instance)
+        l.available = available(instance)
         guard FileManager.default.fileExists(atPath: instance.path) else { return l }
         do {
             l.snapshots = try Snapshots.list(instance: instance)
@@ -164,6 +191,14 @@ final class DeviceSnapshots: ObservableObject {
         date.formatted(date: .abbreviated, time: .shortened)
     }
 
+    /// Little free space is left while a snapshot shares blocks with the
+    /// device: what the device changes of them needs new space, and a full
+    /// volume fails Android's writes (its data can be damaged)
+    nonisolated static func lowSpace(_ listing: Listing?) -> Bool {
+        guard let listing, listing.sharesBlocks, let free = listing.available else { return false }
+        return free < reserveBytes
+    }
+
     /// The free space a snapshot needs: a reserve where the volume clones
     /// (the clones take no space until the device writes), else the
     /// device's allocated bytes and the reserve
@@ -199,28 +234,30 @@ final class DeviceSnapshots: ObservableObject {
     // MARK: Operations
 
     /// Takes a snapshot of the image's device named `name` (blank: the
-    /// date). Android, when it runs this device, is stopped first; the free
-    /// space is checked first. True when it was taken.
+    /// date). The free space is checked first; then Android, when it runs
+    /// this device, is stopped (a power cut, as Stop is). True when it was
+    /// taken.
     @discardableResult
-    func take(_ image: InstalledImage, name: String, session: GuestSession?) async -> Bool {
+    func take(_ image: InstalledImage, name: String, session: (any SnapshotGuest)?) async -> Bool {
         guard running == nil else { return false }
         let device = image.dir.lastPathComponent
         let instance = paths.instance(for: image)
         let logs = paths.logs(for: image)
         running = Running(instance: device, kind: .taking)
         defer { running = nil }
-        guard await stopIfRunning(device, session) else {
-            fail(.taking, .inUse, logs: logs)
-            return false
-        }
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultName() : name
-        let space = await Task.detached(priority: .userInitiated) { Self.space(instance) }.value
+        let measure = measureSpace
+        let space = await Task.detached(priority: .userInitiated) { measure(instance) }.value
         let needed = Self.spaceNeeded(deviceAllocated: space.deviceAllocated, canClone: space.canClone)
         if let free = space.available, free < needed {
             let message = String(localized: "A snapshot needs about \(ByteFormat.string(needed)) of free space; \(ByteFormat.string(free)) are free. Delete a snapshot or other data and try again.",
                                  comment: "Snapshots: the space needed, the space free")
             Self.log("take refused: \(ByteFormat.string(free)) free, \(ByteFormat.string(needed)) needed", logs: logs)
             problem = Problem(title: Self.problem(.taking, .diskFull).title, message: message)
+            return false
+        }
+        guard await stopIfRunning(device, session, logs: logs) else {
+            fail(.taking, .inUse, logs: logs)
             return false
         }
         let creator = self.creator
@@ -242,7 +279,7 @@ final class DeviceSnapshots: ObservableObject {
         }.value
         switch result {
         case .success(let id):
-            let after = await Task.detached(priority: .utility) { Self.space(instance) }.value
+            let after = await Task.detached(priority: .utility) { measure(instance) }.value
             let usage = try? Snapshots.usage(instance: instance, id: id)
             Self.log("take: \(id) \"\(label)\" in \(Self.seconds(since: started)); its own \(Self.bytes(usage?.own)), "
                      + "allocated \(Self.bytes(usage?.allocated)); free \(Self.bytes(space.available)) before, "
@@ -258,21 +295,32 @@ final class DeviceSnapshots: ObservableObject {
     }
 
     /// Replaces the device's storage with the snapshot's (after the user
-    /// confirmed). Android, when it runs this device, is stopped first.
+    /// confirmed). The snapshot is checked first (of this image and
+    /// revision, not damaged); then Android, when it runs this device, is
+    /// stopped.
     @discardableResult
-    func restore(_ image: InstalledImage, id: String, session: GuestSession?) async -> Bool {
+    func restore(_ image: InstalledImage, id: String, session: (any SnapshotGuest)?) async -> Bool {
         guard running == nil else { return false }
         let device = image.dir.lastPathComponent
         let instance = paths.instance(for: image)
         let logs = paths.logs(for: image)
         running = Running(instance: device, kind: .restoring, snapshot: id)
         defer { running = nil }
-        guard await stopIfRunning(device, session) else {
+        let checked = await Task.detached(priority: .userInitiated) { () -> Result<Void, Error> in
+            Result { try Snapshots.checkRestore(instance: instance, id: id) }
+        }.value
+        if case .failure(let error) = checked {
+            fail(.restoring, SnapshotFailure(error), logs: logs)
+            await reload(image)
+            return false
+        }
+        guard await stopIfRunning(device, session, logs: logs) else {
             fail(.restoring, .inUse, logs: logs)
             return false
         }
         let started = Date()
-        let before = await Task.detached(priority: .utility) { Self.space(instance) }.value
+        let measure = measureSpace
+        let before = await Task.detached(priority: .utility) { measure(instance) }.value
         let result = await Task.detached(priority: .userInitiated) { [weak self] () -> Result<Void, Error> in
             var shown = -1.0
             do {
@@ -291,7 +339,7 @@ final class DeviceSnapshots: ObservableObject {
         }.value
         switch result {
         case .success:
-            let after = await Task.detached(priority: .utility) { Self.space(instance) }.value
+            let after = await Task.detached(priority: .utility) { measure(instance) }.value
             Self.log("restore: \(id) in \(Self.seconds(since: started)); free \(Self.bytes(before.available)) before, "
                      + "\(Self.bytes(after.available)) after", logs: logs)
             await reload(image)
@@ -394,18 +442,23 @@ final class DeviceSnapshots: ObservableObject {
         problem = Problem(title: p.title, message: p.message)
     }
 
-    /// Stops Android when it runs the device (up to 60 s); false when it
-    /// did not stop
-    private func stopIfRunning(_ device: String, _ session: GuestSession?) async -> Bool {
-        guard let session, session.isActive, session.configuration?.image == device else { return true }
+    /// Stops Android when it runs the device (up to `stopWait`); false when
+    /// it did not stop. The runtime lets go of the instance's lock before
+    /// it reports the stop, so the operation can follow at once.
+    private func stopIfRunning(_ device: String, _ session: (any SnapshotGuest)?, logs: URL) async -> Bool {
+        guard let session, session.isActive, session.snapshotDevice == device else { return true }
+        Self.log("stopping Android first", logs: logs)
         session.stop()
-        let deadline = Date().addingTimeInterval(60)
+        let deadline = Date().addingTimeInterval(stopWait)
         while session.isActive {
             if Date() > deadline { return false }
             try? await Task.sleep(for: .milliseconds(200))
         }
         return true
     }
+
+    /// How long a take or restore waits for Android to stop
+    var stopWait: TimeInterval = 60
 
     struct Space: Sendable {
         /// The volume's free bytes; nil when unknown
@@ -416,9 +469,18 @@ final class DeviceSnapshots: ObservableObject {
     }
 
     nonisolated static func space(_ instance: URL) -> Space {
-        let free = (try? instance.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
-        return Space(available: free.map { UInt64(max(0, $0)) }, canClone: canClone(instance),
-                     deviceAllocated: InstanceUsage.measure(instance).allocated)
+        Space(available: available(instance), canClone: canClone(instance),
+              deviceAllocated: InstanceUsage.measure(instance).allocated)
+    }
+
+    /// The free bytes of the instance's volume; nil when unknown
+    nonisolated static func available(_ instance: URL) -> UInt64? {
+        var probe = instance
+        while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
+            probe.deleteLastPathComponent()
+        }
+        let free = (try? probe.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
+        return free.map { UInt64(max(0, $0)) }
     }
 
     nonisolated static func canClone(_ url: URL) -> Bool {

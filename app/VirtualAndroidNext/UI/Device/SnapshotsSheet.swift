@@ -2,14 +2,17 @@
 //
 // The Snapshots sheet of the Device tab (the Virtual machine card's
 // Snapshots row): take a snapshot of the device's storage (named, the date
-// by default; Android, when it runs, is stopped first, which the question
-// says), the list of snapshots (name, date, size; a clone's size with what
-// only it holds), and per snapshot Restore (confirmed: the device's current
-// storage is replaced), Rename and Delete (confirmed). One operation at a
-// time, with its progress; a failure in plain words (DeviceSnapshots). The
-// footnotes say what a snapshot holds (not the running state), that
-// snapshots follow the device's Backup switch, stay at Erase and go with the
-// image.
+// by default; Android, when it runs, is stopped first, a power cut as Stop
+// is, which the question says), the list of snapshots (name, date, size; a
+// clone's size with what only it holds), and per snapshot Restore
+// (confirmed: the device's current storage is replaced), Rename and Delete
+// (confirmed). One operation at a time, with its progress; a failure in
+// plain words (DeviceSnapshots). The footnotes say what a snapshot holds
+// (not the running state), the space the snapshots hold and the free space
+// (a warning when little is left: the device's changes of shared blocks
+// need new space), that snapshots follow the device's Backup switch, stay
+// at Erase and go with the image. The Snapshots row warns of little free
+// space too.
 import SwiftUI
 
 struct SnapshotsSheet: View {
@@ -78,7 +81,7 @@ struct SnapshotsSheet: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if running {
-                Text("Android is stopped first: the snapshot holds the device's storage as Android leaves it.")
+                Text("Android is stopped first, as Stop does: its power is cut, as pulling a phone's battery would. What apps have not saved yet is lost, from the device and from the snapshot. To keep it, power Android off from its own power menu first (Hold the power key).")
             } else {
                 Text("The snapshot holds the device's storage, its apps and data, as they are now.")
             }
@@ -231,6 +234,18 @@ struct SnapshotsSheet: View {
                     Its size is what it holds; its own part is what deleting it frees.
                     """)
             }
+            if let listing, listing.sharesBlocks, let free = listing.available {
+                let held = ByteFormat.string(listing.pinned), freeText = ByteFormat.string(free)
+                if DeviceSnapshots.lowSpace(listing) {
+                    Footnote(Text("Only \(freeText) are free, and the snapshots hold \(held) of their own. What the device changes after a snapshot needs new space: once the storage is full, Android's writes fail and its data can be damaged. Delete a snapshot or other data.",
+                                  comment: "Snapshots: little free space; the free bytes, the snapshots' own bytes"),
+                             color: Theme.destructive)
+                        .accessibilityIdentifier("snapshots.lowSpace")
+                } else {
+                    Footnote(Text("The snapshots hold \(held) of their own; \(freeText) are free. What the device changes after a snapshot needs new space: once the storage is full, Android's writes fail.",
+                                  comment: "Snapshots: the snapshots' own bytes, the free bytes"))
+                }
+            }
             Footnote("""
                 Snapshots are kept with the device's data: Back up device data includes them, Erase device keeps them, \
                 and deleting the Android image deletes them.
@@ -240,15 +255,21 @@ struct SnapshotsSheet: View {
 }
 
 /// The Virtual machine card's Snapshots row: none, or how many and the
-/// newest one's date; Manage opens the Snapshots sheet
+/// newest one's date, and a warning when little free space is left
+/// (DeviceSnapshots.lowSpace); Manage opens the Snapshots sheet
 struct SnapshotsRow: View {
     @EnvironmentObject private var model: AppModel
     let image: InstalledImage
     let manage: () -> Void
 
     var body: some View {
+        let listing = model.snapshots.listing(for: image)
+        let summary = Text(verbatim: DeviceSnapshots.summary(listing))
         ValueRow(systemImage: "clock.arrow.circlepath", title: "Snapshots",
-                 value: Text(verbatim: DeviceSnapshots.summary(model.snapshots.listing(for: image))),
+                 value: DeviceSnapshots.lowSpace(listing)
+                     ? summary + Text(verbatim: "\n")
+                         + Text("Little free space: Android's writes can fail").foregroundStyle(Theme.destructive)
+                     : summary,
                  valueIdentifier: "device.snapshots") {
             CapsuleButton("Manage") { manage() }
                 .accessibilityIdentifier("device.manageSnapshots")

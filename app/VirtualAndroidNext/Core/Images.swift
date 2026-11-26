@@ -699,7 +699,7 @@ enum Snapshots {
     static func create(instance: URL, name: String, creator: String,
                        progress: ImagesProgress? = nil) throws -> String {
         var err = van_img_error()
-        var id = [CChar](repeating: 0, count: 80)
+        var id = [CChar](repeating: 0, count: Int(VAN_IMG_SNAPSHOT_ID_SIZE))
         let rc = withProgress(progress) { fn, ctx in
             van_img_snapshot_create(instance.path, name, creator, fn, ctx, &id, id.count, &err)
         }
@@ -713,6 +713,14 @@ enum Snapshots {
             van_img_snapshot_restore(instance.path, id, fn, ctx, &err)
         }
         try check(rc, err)
+    }
+
+    /// The restore's checks that need no lock (the snapshot there, of the
+    /// instance's image and revision, not damaged), for a caller to make
+    /// before it stops the guest
+    static func checkRestore(instance: URL, id: String) throws {
+        var err = van_img_error()
+        try check(van_img_snapshot_check(instance.path, id, &err), err)
     }
 
     static func rename(instance: URL, id: String, to name: String) throws {

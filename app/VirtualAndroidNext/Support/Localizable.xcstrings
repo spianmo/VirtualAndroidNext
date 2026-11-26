@@ -1264,12 +1264,12 @@
         }
       }
     },
-    "Android is stopped first: the snapshot holds the device's storage as Android leaves it." : {
+    "Android is stopped first, as Stop does: its power is cut, as pulling a phone's battery would. What apps have not saved yet is lost, from the device and from the snapshot. To keep it, power Android off from its own power menu first (Hold the power key)." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "会先停止 Android：快照保存的是 Android 停止时设备的存储空间。"
+            "value" : "会先停止 Android，与“停止”相同：切断其电源，如同拔掉手机电池。应用尚未保存的内容会丢失，设备和快照中都不会有。如需保留，请先通过 Android 自己的电源菜单关机（长按电源键）。"
           }
         }
       }
@@ -3349,6 +3349,16 @@
         }
       }
     },
+    "Little free space: Android's writes can fail" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空间不足：Android 的写入可能失败"
+          }
+        }
+      }
+    },
     "Loading the catalog from %@…" : {
       "comment" : "The catalog's repository host",
       "localizations" : {
@@ -3823,6 +3833,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已开启，但没有射频：Android 的蓝牙连不到任何设备"
+          }
+        }
+      }
+    },
+    "Only %@ are free, and the snapshots hold %@ of their own. What the device changes after a snapshot needs new space: once the storage is full, Android's writes fail and its data can be damaged. Delete a snapshot or other data." : {
+      "comment" : "Snapshots: little free space; the free bytes, the snapshots' own bytes",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅剩 %1$@ 可用空间，快照独占 %2$@。快照之后设备更改的数据需要新的空间：存储空间写满后，Android 的写入会失败，其数据可能损坏。请删除一个快照或其他数据。"
           }
         }
       }
@@ -5695,6 +5716,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法读取快照：%@"
+          }
+        }
+      }
+    },
+    "The snapshots hold %@ of their own; %@ are free. What the device changes after a snapshot needs new space: once the storage is full, Android's writes fail." : {
+      "comment" : "Snapshots: the snapshots' own bytes, the free bytes",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快照独占 %1$@；可用空间 %2$@。快照之后设备更改的数据需要新的空间：存储空间写满后，Android 的写入会失败。"
           }
         }
       }
