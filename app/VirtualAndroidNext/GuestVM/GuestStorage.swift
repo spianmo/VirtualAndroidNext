@@ -209,7 +209,11 @@ private final class GuestFilesProgressBox: @unchecked Sendable {
     /// The operation's progress: 0 goes on, 1 cancels
     fileprivate func report(_ phase: UInt32, _ done: UInt64, _ total: UInt64) -> Int32 {
         if cancelled { return 1 }
-        let p: GuestFilePhase = phase == UInt32(VAN_VM_FILES_INSTALL.rawValue) ? .install : .copy
+        let p: GuestFilePhase = switch phase {
+        case UInt32(VAN_VM_FILES_INSTALL.rawValue): .install
+        case UInt32(VAN_VM_FILES_QUEUED.rawValue): .queued
+        default: .copy
+        }
         return progress(p, done, total) ? 0 : 1
     }
 }

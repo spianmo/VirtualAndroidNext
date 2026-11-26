@@ -8,15 +8,18 @@
 // the sheet); the folder's entries as rows with icon tiles (the standard
 // folders' symbols, files by type), their dates (and sizes) and a chevron
 // for folders; a floating bar with the location (its menu jumps to any
-// folder above) and Import, or the transfer's progress with Cancel, or in
+// folder above), the transfers (their count and the running one's
+// progress; a tap lists them: GuestTransfersView) and Import, or in
 // selection mode Share and Delete. A tap opens a folder, offers an APK's
 // install, and shares any other file; each row's context menu has its
 // actions. The model (GuestFolderModel) does the work off the main thread;
-// its operations end with the view (its disappearance closes the model).
-// While a copy or an install runs, the guest's files take nothing else: the
-// rows, the menus and refresh wait for it, and Back and Done ask first. The
-// document picker and the share sheet show from the sheet's root
-// (GuestSheetPresenter).
+// its listings end with the view (its disappearance closes the model), its
+// transfers (imports, shares, folder deletes, installs) are the sheet's
+// queue's and go on. While transfers run the browser stays usable: rows,
+// menus and refresh; an operation on an item a transfer works on is
+// refused (its row's actions are off). The sheet's Done asks first while
+// transfers are queued or run. The document picker and the share sheet
+// show from the sheet's root (GuestSheetPresenter).
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -24,6 +27,7 @@ struct GuestFilesView: View {
     @StateObject private var model: GuestFolderModel
     @StateObject private var installer: GuestApkInstaller
     @ObservedObject var presenter: GuestSheetPresenter
+    @ObservedObject private var transfers: GuestTransferQueue
     @Environment(\.dismiss) private var pop
     /// Closes the settings sheet
     var done: () -> Void
@@ -35,17 +39,17 @@ struct GuestFilesView: View {
     @State private var deleting: [GuestFileEntry] = []
     @State private var confirmDelete = false
     @State private var installing: GuestFileEntry?
+    @State private var showTransfers = false
 
     init(service: any GuestFileService, presenter: GuestSheetPresenter, folder: String = GuestPath.storageRoot,
          done: @escaping () -> Void) {
-        _model = StateObject(wrappedValue: GuestFolderModel(service: service, folder: folder))
-        _installer = StateObject(wrappedValue: GuestApkInstaller(service: service))
+        _model = StateObject(wrappedValue: GuestFolderModel(service: service, transfers: presenter.transfers,
+                                                            folder: folder))
+        _installer = StateObject(wrappedValue: GuestApkInstaller(service: service, transfers: presenter.transfers))
         self.presenter = presenter
+        _transfers = ObservedObject(wrappedValue: presenter.transfers)
         self.done = done
     }
-
-    /// A copy (import, export) or an install runs
-    private var busy: Bool { model.transfer != nil || installer.working }
 
     var body: some View {
         content
@@ -55,12 +59,14 @@ struct GuestFilesView: View {
             .floatingBar { bar }
             .environment(\.editMode, .constant(model.selecting ? .active : .inactive))
             .task { model.load() }
-            .onChange(of: busy, initial: true) { _, busy in presenter.setBusy("browser", busy) }
             .onDisappear {
-                // popped or the sheet closed: the transfers end (an export too)
+                // popped or the sheet closed: the listings end (the
+                // transfers are the sheet's)
                 model.close()
-                installer.cancel()
-                presenter.setBusy("browser", false)
+            }
+            .sheet(isPresented: $showTransfers) {
+                GuestTransfersView(transfers: transfers)
+                    .presentationDetents([.medium, .large])
             }
             .alert(Text("Rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField(text: $newName) { Text("Name") }
@@ -134,7 +140,7 @@ struct GuestFilesView: View {
                     Label("This folder is empty", systemImage: "folder")
                 } description: {
                     // not while the import's files are on their way
-                    if !busy { Text("Import files from this device with Import.") }
+                    if !transfers.active { Text("Import files from this device with Import.") }
                 }
             }
             .accessibilityIdentifier("guest.files.empty")
@@ -145,7 +151,7 @@ struct GuestFilesView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .refreshable { if !busy { await model.reload() } }
+            .refreshable { await model.reload() }
             .accessibilityIdentifier("guest.files.list")
         }
     }
@@ -183,7 +189,7 @@ struct GuestFilesView: View {
         }
         .scrollBounceBehavior(.always)
         .background(Theme.background)
-        .refreshable { if !busy { await model.reload() } }
+        .refreshable { await model.reload() }
     }
 
     @ViewBuilder
@@ -199,16 +205,17 @@ struct GuestFilesView: View {
                     label
                 }
                 .buttonStyle(.plain)
-                .disabled(busy)
-                .contextMenu { if !busy { actions(entry) } }
+                .contextMenu { actions(entry) }
             }
         }
         .tag(entry.id)
         .accessibilityIdentifier("guest.files.item." + entry.name)
     }
 
+    /// A row's actions; while a transfer works on the item, only Open
     @ViewBuilder
     private func actions(_ entry: GuestFileEntry) -> some View {
+        let busy = model.busy(entry)
         if entry.kind == .folder {
             Button {
                 model.open(entry.path)
@@ -222,6 +229,7 @@ struct GuestFilesView: View {
             } label: {
                 Label("Install", systemImage: "arrow.down.app")
             }
+            .disabled(busy || installer.working)
             .accessibilityIdentifier("guest.files.install")
         }
         if entry.kind != .other {
@@ -234,6 +242,7 @@ struct GuestFilesView: View {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
             }
+            .disabled(busy)
             .accessibilityIdentifier("guest.files.share")
         }
         Button {
@@ -242,7 +251,7 @@ struct GuestFilesView: View {
         } label: {
             Label("Rename", systemImage: "pencil")
         }
-        .disabled(!entry.exactName)
+        .disabled(!entry.exactName || busy)
         .accessibilityIdentifier("guest.files.rename")
         Button(role: .destructive) {
             deleting = [entry]
@@ -250,7 +259,7 @@ struct GuestFilesView: View {
         } label: {
             Label("Delete", systemImage: "trash")
         }
-        .disabled(!entry.exactName)
+        .disabled(!entry.exactName || busy)
         .accessibilityIdentifier("guest.files.delete")
     }
 
@@ -259,8 +268,12 @@ struct GuestFilesView: View {
         case .folder:
             withAnimation(.easeInOut(duration: 0.2)) { model.open(entry.path) }
         case .file:
-            if entry.isAPK {
-                installing = entry
+            if model.busy(entry) {
+                model.notice = GuestNotice(entry.name, GuestFolderModel.busyText)
+            } else if entry.isAPK {
+                // one install of the browser's at a time: the transfers
+                // show the one queued or running
+                if installer.working { showTransfers = true } else { installing = entry }
             } else {
                 share([entry])
             }
@@ -269,15 +282,16 @@ struct GuestFilesView: View {
         }
     }
 
+    /// The entries copied out as a transfer, then the share sheet (from the
+    /// sheet's root: also once the browser went)
     private func share(_ entries: [GuestFileEntry]) {
-        Task {
-            guard let urls = await model.export(entries) else { return }
-            if urls.isEmpty {
-                GuestHostFiles.removeExports()
+        model.export(entries) { [weak presenter] urls, folder in
+            guard let presenter, !urls.isEmpty else {
+                GuestHostFiles.removeExport(folder)
                 return
             }
             // the copies go once the share sheet closed
-            presenter.shared = GuestShareRequest(urls: urls) { GuestHostFiles.removeExports() }
+            presenter.shared = GuestShareRequest(urls: urls) { GuestHostFiles.removeExport(folder) }
         }
     }
 
@@ -293,17 +307,13 @@ struct GuestFilesView: View {
     }
 
     /// Back: out of selection mode, else a folder up (at the storage's root
-    /// back to the sheet), after the user's OK while a copy runs
+    /// back to the sheet, the transfers going on)
     private func back() {
         if model.selecting {
             model.selecting = false
             return
         }
-        presenter.leave {
-            model.cancelTransfer()
-            installer.cancel()
-            if !model.up() { pop() }
-        }
+        if !model.up() { pop() }
     }
 
     // ---- the header ----
@@ -402,7 +412,6 @@ struct GuestFilesView: View {
         } label: {
             Image(systemName: "ellipsis")
         }
-        .disabled(busy)
         .accessibilityLabel(Text("More"))
         .accessibilityIdentifier("guest.files.menu")
     }
@@ -455,11 +464,7 @@ struct GuestFilesView: View {
 
     @ViewBuilder
     private var bar: some View {
-        if let t = model.transfer {
-            progressBar(t, cancel: model.cancelTransfer)
-        } else if case .working(let t) = installer.state {
-            progressBar(t, cancel: installer.cancel)
-        } else if model.selecting {
+        if model.selecting {
             HStack(spacing: 12) {
                 barButton("Share", systemImage: "square.and.arrow.up", id: "guest.files.shareSelected") {
                     share(selected)
@@ -476,6 +481,9 @@ struct GuestFilesView: View {
             HStack(spacing: 12) {
                 location
                 Spacer(minLength: 0)
+                if !transfers.items.isEmpty {
+                    GuestTransfersButton(transfers: transfers) { showTransfers = true }
+                }
                 barButton("Import", systemImage: "square.and.arrow.down.on.square", id: "guest.files.import") {
                     importFiles()
                 }
@@ -529,34 +537,6 @@ struct GuestFilesView: View {
         }
         .modifier(GlassCapsule(tint: role == .destructive ? Theme.destructive : Theme.accentText))
         .accessibilityIdentifier(id)
-    }
-
-    private func progressBar(_ t: GuestTransfer, cancel: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: t.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let f = t.fraction {
-                    ProgressView(value: f)
-                } else {
-                    ProgressView(value: 0.5).hidden().overlay(alignment: .leading) { ProgressView().controlSize(.small) }
-                }
-                Text(GuestTransferText.status(t))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Button("Cancel", role: .cancel, action: cancel)
-                .font(.subheadline.weight(.semibold))
-                .accessibilityIdentifier("guest.files.cancel")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .modifier(GlassPanel())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("guest.files.progress")
     }
 }
 
@@ -664,7 +644,7 @@ struct GuestFileTile: View {
 }
 
 /// A capsule of the floating bar: Liquid Glass on iOS 26, a material before
-private struct GlassCapsule: ViewModifier {
+struct GlassCapsule: ViewModifier {
     var tint: Color = Theme.accentText
 
     func body(content: Content) -> some View {
@@ -676,13 +656,3 @@ private struct GlassCapsule: ViewModifier {
     }
 }
 
-/// The progress panel of the floating bar
-private struct GlassPanel: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        } else {
-            content.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
-    }
-}

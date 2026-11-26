@@ -18,7 +18,7 @@
 # checks a composition typed on it. GuestFilesUITests (the settings sheet's
 # Apps and file browser) takes as picked the files this script puts in the
 # app's tmp/uitest-picker (TEST_RUNNER_VAN_UI_PICKER names it): a text
-# file, a 64 MiB file and, with --files-apk, that APK (the image's own
+# file, a 100 MiB file and, with --files-apk, that APK (the image's own
 # BasicDreams.apk: the test compares it with /system/app's), and works in a
 # folder of its own in the guest's Download, which it removes.
 # GuestKeyboardUITests (the Android keyboard by default, the iOS keyboard
@@ -112,7 +112,7 @@ picked="$out/uitest-picker"
 rm -rf "$picked"
 mkdir -p "$picked"
 printf 'VirtualAndroidNext files test\n' >"$picked/van-files-uitest.txt"
-"$timeout" 60 dd if=/dev/zero of="$picked/van-files-big.bin" bs=1048576 count=64 </dev/null 2>/dev/null
+"$timeout" 60 dd if=/dev/zero of="$picked/van-files-big.bin" bs=1048576 count=100 </dev/null 2>/dev/null
 [ -z "$files_apk" ] || cp "$files_apk" "$picked/BasicDreams.apk"
 "$root/tools/dev/ios-device" push --timeout 600 "$bid" "$picked" tmp/uitest-picker \
     >"$out/push-picker.log" 2>&1 || { cat "$out/push-picker.log" >&2; exit 1; }

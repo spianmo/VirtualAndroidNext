@@ -5,9 +5,12 @@
 // the document picker and the share sheet. A presentation hung on a row of
 // the sheet's Form ends when the Form reloads that row (the statistics',
 // once a second), so the rows and the browser ask the root
-// (guestSheetPresentations). The root also keeps the sheet while a copy or
-// an install runs (busy): a swipe does not close it, and its Done and the
-// browser's Done and Back ask first, as leaving ends that work.
+// (guestSheetPresentations). It holds the sheet's queue of transfers
+// (GuestTransfers.swift: the browser's imports, exports and folder
+// deletes, the installs of both sections), which ends with the sheet; while
+// a transfer is queued or runs (busy) a swipe does not close the sheet,
+// and its Done and the browser's Done ask first, as closing ends them.
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -34,21 +37,26 @@ final class GuestSheetPresenter: ObservableObject {
     @Published var shared: GuestShareRequest? {
         didSet { if let shared { showing = shared } }
     }
-    /// The owners whose copy or install runs (GuestFilesView, GuestAppsSection)
-    @Published private(set) var busyOwners: Set<String> = []
+    /// A transfer is queued or runs
+    @Published private(set) var busy = false
     /// What leaving does once the user said so (leave(_:))
     @Published var pendingLeave: (() -> Void)?
+    /// The sheet's transfers (the browser's and the Apps section's)
+    let transfers = GuestTransferQueue()
     private var showing: GuestShareRequest?
+    private var watch: AnyCancellable?
 
-    var busy: Bool { !busyOwners.isEmpty }
-
-    func setBusy(_ owner: String, _ on: Bool) {
-        guard busyOwners.contains(owner) != on else { return }
-        if on { busyOwners.insert(owner) } else { busyOwners.remove(owner) }
+    init() {
+        watch = transfers.$items
+            .map { items in items.contains { !$0.ended } }
+            .removeDuplicates()
+            .sink { [weak self] busy in
+                MainActor.assumeIsolated { self?.busy = busy }
+            }
     }
 
-    /// Closes the sheet or leaves the browser (`action`): at once, or once
-    /// the user confirmed it while a copy or an install runs
+    /// Closes the sheet (`action`): at once, or once the user confirmed it
+    /// while a transfer is queued or runs
     func leave(_ action: @escaping () -> Void) {
         if busy { pendingLeave = action } else { action() }
     }
@@ -79,7 +87,7 @@ private struct GuestSheetPresentations: ViewModifier {
             .sheet(item: $presenter.shared, onDismiss: { presenter.shareEnded() }) { request in
                 ActivityView(items: request.urls)
             }
-            .confirmationDialog(Text("Stop the copy?"),
+            .confirmationDialog(Text("Stop the transfers?"),
                                 isPresented: Binding(get: { presenter.pendingLeave != nil },
                                                      set: { if !$0 { presenter.pendingLeave = nil } }),
                                 titleVisibility: .visible) {
@@ -90,7 +98,7 @@ private struct GuestSheetPresentations: ViewModifier {
                 }
                 .accessibilityIdentifier("guest.files.leave.confirm")
             } message: {
-                Text("Leaving ends the copy or install in progress. An install Android has already begun may still finish there.")
+                Text("Closing ends the transfers in progress and the queued ones. An install Android has already begun may still finish there.")
             }
     }
 }

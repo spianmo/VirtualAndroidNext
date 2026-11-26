@@ -14,7 +14,7 @@
 // text file, a 512 MiB file and the image's own BasicDreams.apk, read from
 // the guest's /system through adb); on an iPhone, whose app cannot read
 // the runner's files, the folder below the app's temporary directory that
-// scripts/device-ui-test.sh filled (VAN_UI_PICKER: the text file, a 64 MiB
+// scripts/device-ui-test.sh filled (VAN_UI_PICKER: the text file, a 100 MiB
 // file and, with --files-apk, the APK).
 //
 // The guest booted as a user starts it (GuestStart), the sheet (the panel's
@@ -23,9 +23,12 @@
 // folders (Download among them), its … menu has Select All and Sort By
 // (screenshots); the test's own folder in Download (van-uitest-<id>, made
 // through adb; the guest's other files are not touched), empty, then
-// Import copies the files in (the progress in the floating bar: a
-// screenshot when the big file's copy is caught), they are listed (a
-// screenshot) and adb sees them with their sizes; the big file deleted in
+// Import copies the files in (the transfers' progress in the floating bar:
+// a screenshot when the big file's copy is caught); while they are copied
+// the browser goes on: Back lists Download and the test's folder opens
+// again, each within 10 s (a screenshot; whether the copy still ran then
+// is noted); they are listed (a screenshot), the transfers' list shows them
+// done (a screenshot), and adb sees them with their sizes; the big file deleted in
 // selection mode, as adb sees it; a tap on the APK offers its install,
 // which replaces the image's BasicDreams (pm path in /data/app; the
 // result's alert: a screenshot); back on the sheet, Install APK… installs
@@ -58,7 +61,7 @@ final class GuestFilesUITests: XCTestCase {
     /// The test's own folder in the guest's Download
     private let folderName = "van-uitest-" + String(UUID().uuidString.prefix(8)).lowercased()
     private var folder: String { "/sdcard/Download/" + folderName }
-    private var bigSize: UInt64 { staged == nil ? 512 << 20 : 64 << 20 }
+    private var bigSize: UInt64 { staged == nil ? 512 << 20 : 100 << 20 }
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -178,8 +181,19 @@ final class GuestFilesUITests: XCTestCase {
         pickerStays(app, "Import")
         XCTAssertTrue(importButton.waitForExistence(timeout: 10), "the browser after the picker")
         importButton.tap()
-        if element(app, "guest.files.progress").waitForExistence(timeout: 30) {
+        let progress = element(app, "guest.files.progress")
+        if progress.waitForExistence(timeout: 30) {
             attach(XCUIScreen.main.screenshot(), "import progress")
+            // the browser beside the copy: Download listed, the test's
+            // folder again, each within 10 s
+            element(app, "guest.files.back").tap()
+            XCTAssertTrue(ours.waitForExistence(timeout: 10), "Download listed during the import")
+            let during = progress.exists
+            attach(XCUIScreen.main.screenshot(), "Download during the import")
+            ours.tap()
+            XCTAssertTrue(importButton.waitForExistence(timeout: 10), "the test's folder again during the import")
+            note(during ? "Download was listed while the import ran"
+                 : "the import had ended before Download was listed")
         } else {
             note("the import's progress was not caught")
         }
@@ -187,10 +201,22 @@ final class GuestFilesUITests: XCTestCase {
         XCTAssertTrue(textRow.waitForExistence(timeout: 600), "the text file listed")
         let bigRow = element(app, "guest.files.item." + Self.big)
         let apkRow = element(app, "guest.files.item." + Self.apk)
-        XCTAssertTrue(bigRow.exists && apkRow.exists, "the big file and the APK listed")
-        let ended = gone(element(app, "guest.files.progress"), timeout: 60)
+        XCTAssertTrue(bigRow.waitForExistence(timeout: 600) && apkRow.waitForExistence(timeout: 600),
+                      "the big file and the APK listed")
+        let ended = gone(progress, timeout: 600)
         XCTAssertTrue(ended, "the import ended")
         attach(XCUIScreen.main.screenshot(), "folder")
+        // the transfers' list: the three imports done
+        let transfersButton = element(app, "guest.files.transfers")
+        XCTAssertTrue(transfersButton.waitForExistence(timeout: 10), "the transfers' button")
+        transfersButton.tap()
+        XCTAssertTrue(element(app, "guest.transfers.list").waitForExistence(timeout: 10), "the transfers' list")
+        for name in [Self.text, Self.big, Self.apk] {
+            XCTAssertTrue(element(app, "guest.transfers.item." + name).exists, "\(name) in the transfers' list")
+        }
+        attach(XCUIScreen.main.screenshot(), "transfers")
+        element(app, "guest.transfers.done").tap()
+        XCTAssertTrue(gone(element(app, "guest.transfers.list"), timeout: 10), "the transfers' list closed")
         let sizes = try sh("stat -c '%s %n' \(folder)/*")
         XCTAssertTrue(sizes.contains("\(bigSize) \(folder)/\(Self.big)"), sizes)
         XCTAssertTrue(sizes.contains("\(bytes.count) \(folder)/\(Self.apk)"), sizes)

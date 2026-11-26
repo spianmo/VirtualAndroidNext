@@ -14,7 +14,7 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
         /// the shell user may not read it (another app's data, /data)
         case noAccess
         case cancelled
-        /// another operation on the guest's files runs
+        /// too many operations on the guest's files run at once
         case busy
         /// the storage does not take the name (GuestPath.refusedCharacters)
         case refusedName
@@ -64,7 +64,7 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
         case "the guest is not running", "the guest's adbd is not listening yet": return .notRunning
         case "no access": return .noAccess
         case "cancelled", "the guest stopped": return .cancelled
-        case "another file operation of the guest is still running": return .busy
+        case "too many file operations of the guest at once": return .busy
         case "the storage refused the name": return .refusedName
         case "already exists", "a folder has that name": return .exists
         case "no such file or folder": return .notFound
@@ -93,7 +93,7 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
         case .notRunning: String(localized: "Android is not running.")
         case .noAccess: String(localized: "No access to this folder.")
         case .cancelled: String(localized: "Cancelled.")
-        case .busy: String(localized: "Android is busy with another copy. Try again once it ends.")
+        case .busy: String(localized: "Android is busy. Try again in a moment.")
         case .refusedName: GuestPath.refusedNameText
         case .tooLong: String(localized: "The name or its folder's path is too long for Android.")
         case .exists: String(localized: "An item of that name is already there.")
@@ -126,9 +126,10 @@ struct GuestFileError: LocalizedError, Equatable, Sendable {
     }
 }
 
-/// A long operation's phase
+/// A long operation's phase; queued: it waits in the runtime's queue of
+/// the guest's transfers (another one of Android's runs first)
 enum GuestFilePhase: Sendable, Equatable {
-    case copy, install
+    case copy, install, queued
 }
 
 /// Bytes done of total (0: unknown); false cancels. Called on the
@@ -239,10 +240,10 @@ final class GuestFilesProxy: GuestFileService, @unchecked Sendable {
     }
 }
 
-/// A transfer's state, as the UI shows it
+/// A transfer's progress, as the UI shows it
 struct GuestTransfer: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
-        case importing, exporting, installing
+        case importing, exporting, installing, deleting
     }
 
     var kind: Kind

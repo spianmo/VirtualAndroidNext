@@ -27,7 +27,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md) |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
-| `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers and share sheets (`GuestSheetPresenter`), the browser and the document picker (`UI/GuestFiles/`) |
+| `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestTransfers.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the transfers' queue (`GuestTransfers`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers, share sheets and queue (`GuestSheetPresenter`), the browser, its transfers' list and the document picker (`UI/GuestFiles/`) |
 | `VirtualAndroidNext/Support/` | `Info.plist` (with the camera, microphone, location, motion, local network and Face ID usage strings), privacy manifest (`PrivacyInfo.xcprivacy`), device entitlements, `Assets.xcassets` (the accent, warning and danger colours), the String Catalogs `Localizable.xcstrings` and `InfoPlist.xcstrings` (Localization) |
 | `Tests/Unit/` | XCTest model tests (iOS Simulator and macOS) |
 | `Tests/VanVMTypes/` | the module map of `van/vm.h`'s types without its library (module `VanVMTypes`), for the model tests' `van_vm_host` |
@@ -504,7 +504,7 @@ app/scripts/device-adb-network-test.sh run <output dir> [--adb <adb>] [--via <ho
   `tmp/uitest-repository` of the app's data container (the app cannot
   read the runner's bundle on an iPhone; `-VANRepositoryURL
   uitest-repository`), and `GuestFilesUITests` with the files it takes as
-  picked copied into `tmp/uitest-picker` (a text file, a 64 MiB file and
+  picked copied into `tmp/uitest-picker` (a text file, a 100 MiB file and
   `--files-apk`'s APK, the image's own BasicDreams.apk, which the test
   compares with the guest's `/system/app` copy), and `GuestKeyboardUITests`
   (with `--pinyin` also its composition at the display's top, which
@@ -690,11 +690,13 @@ VAN_SIMULATOR='iPhone 17 Pro Max' VAN_UI_GUEST_IMAGE=<store>/android-37.0_defaul
   which the Simulator's apps can read, with a text file, a 512 MiB file
   and the image's BasicDreams.apk read from the guest's `/system`; on an
   iPhone the app's `tmp/uitest-picker` that `scripts/device-ui-test.sh`
-  fills, with a 64 MiB file): the sheet's two sections, the browser's
+  fills, with a 100 MiB file): the sheet's two sections, the browser's
   root with Download and DCIM and its … menu, an import of the three
   into the test's own folder in Download (`van-uitest-<id>`, made and
-  removed through adb; the progress caught when it shows) that adb sees
-  with their sizes and the APK byte for byte, a delete in selection
+  removed through adb; the transfers' progress caught when it shows, and
+  then Download listed and the test's folder opened again within 10 s
+  each while the copy goes on; the transfers' list with the three done)
+  that adb sees with their sizes and the APK byte for byte, a delete in selection
   mode, the APK installed from the browser and from the sheet's Install
   APK…, each as an update of BasicDreams in `/data/app` (`pm path`), the
   image's version put back after each (`pm uninstall-system-updates`),
@@ -1697,18 +1699,37 @@ tabs), as on a phone whose whole screen is Android's:
   - The sheet's root presents the document picker and the share sheet
     for both sections (`GuestSheetPresenter`; the picker's view is
     `guest.documentPicker`): a presentation hung on a row of the Form ends
-    when the statistics reload the rows once a second. While a copy or an
-    install runs the sheet does not close by a swipe, and its Done and
-    the browser's Back and Done ask first ("Stop the copy?",
-    `guest.files.leave.confirm`), as leaving ends it.
+    when the statistics reload the rows once a second.
+  - Transfers (`Guest/GuestTransfers.swift`, the sheet's queue): the
+    browser's imports (one per file), shares (an export of the entries),
+    deletes of folders and both sections' APK installs run one at a time
+    in the order they were asked for, beside everything else the browser
+    does (the runtime's lanes, `runtime/README.md`, The guest's files:
+    listings, a new folder, rename and a file's delete never wait for
+    them). Each is queued ("Waiting for the transfers before it…"),
+    running with its progress, then done, failed (why, in the user's
+    words) or cancelled; a queued one's cancel takes it out, a running
+    one's ends its copy (a folder's delete cannot be cancelled once it
+    runs). Leaving the browser leaves them running; while one is queued
+    or runs the sheet does not close by a swipe, and its Done and the
+    browser's Done ask first ("Stop the transfers?",
+    `guest.files.leave.confirm`), as closing the sheet ends them. The
+    item a transfer works on (an imported file, a shared entry, a folder
+    being deleted, an installed APK of the storage), what is in it and
+    the folders it is in take no second operation until it ended: its
+    row's Share, Install, Rename and Delete are off, and a tap on it or a
+    selection's Delete says "A transfer is using this item."
   - Apps: Install APK… (`guest.settings.installApk`, an accent tile, "From
     Files", under the title at accessibility sizes; off with a footer
-    that says why while Android does not run) opens the document picker
+    that says why while Android does not run, and while its install is
+    queued or runs) opens the document picker
     for Android's package type (`com.android.package-archive`, else the
     `.apk` extension), the picked file read in place (security-scoped,
     its zip directory read off the main actor); the APK is copied into
     Android and installed there (`pm install -r -t`, an installed version
-    replaced), its progress (the copy's share, then "Installing in
+    replaced) as a transfer: queued behind the ones before it ("Waiting
+    for the transfers before it…" with Cancel, `guest.install.queued`),
+    then its progress (the copy's share, then "Installing in
     Android…") with Cancel in the section (`guest.install.progress`),
     then the outcome (`guest.install.done`: "<package> (version <v>) is
     installed."; `guest.install.failed`: the installer's code in plain
@@ -1719,7 +1740,7 @@ tabs), as on a phone whose whole screen is Android's:
     emulated CPU); a result of `run-from-apk` says the app starts slowly
     until Android compiles it.
   - File browser: Internal storage (`guest.settings.files`, disabled while
-    the guest does not run or the Apps section's install runs) pushes the browser of the shared storage
+    the guest does not run) pushes the browser of the shared storage
     (`/storage/emulated/0`) in the sheet. Its header: Back
     (`guest.files.back`: a folder up, at the storage's root back to the
     sheet; Cancel in selection mode), the folder's name (Internal storage
@@ -1743,34 +1764,40 @@ tabs), as on a phone whose whole screen is Android's:
     sheet; the copies removed when it closes, and a copy needs room on
     this device first); a row's context menu: Open, Install, Share (a
     folder as a zip archive of at most 5000 files and 2 GiB), Rename,
-    Delete (confirmed: a folder with everything in it). A new folder's or
+    Delete (confirmed: a folder with everything in it, as a transfer). A new folder's or
     a rename's name may not have `" * : < > ? \ |` or control
     characters, which the storage refuses. Selection mode (Select, Select All)
     shares or deletes the selected rows. The floating bar at the bottom:
     the location (`guest.files.location`, the path from the storage on;
-    its menu opens any folder above) and Import (`guest.files.import`:
-    the document picker, several files, copied into this folder, each
-    listed once it is in; the storage's refused characters in a name
-    become "_", and a name the folder has, compared without case,
-    "name (1).ext", "name (2).ext", ...), or the transfer's progress with
-    Cancel (`guest.files.progress`: the file, "n of m", the share copied);
-    while it runs, the rows, the … menu and refresh wait. Pull to refresh
-    lists again, also in an empty or failed folder. A folder the shell user cannot read
+    its menu opens any folder above), the transfers' button once there
+    are any (`guest.files.progress` while one is queued or runs: their
+    count and the running one's progress as a ring; then
+    `guest.files.transfers`, a check, or a warning when one failed) and
+    Import (`guest.files.import`: the document picker, several files,
+    each a transfer at the queue's end (another Import's join behind
+    them), copied into this folder and listed once it is in; the
+    storage's refused characters in a name become "_", and a name the
+    folder has when its copy begins, compared without case, "name
+    (1).ext", "name (2).ext", ...). The transfers' button lists them
+    (`guest.transfers.list`, a sheet of its own: In Progress, the
+    running one with its progress and the queued ones in their order,
+    and Finished, the newest first; `guest.transfers.item.<name>`, a
+    cancel on each that takes one, `guest.transfers.cancel.<name>`;
+    Clear, `guest.transfers.clear`, removes the finished ones). Pull to
+    refresh lists again, also in an empty or failed folder. A folder the shell user cannot read
     (another app's data) shows No access, no guest "Android is not
     running" (`guest.files.error`), an empty folder its own state
     (`guest.files.empty`). A failure's alert says what failed ("“x” was
-    not deleted") and why in the user's words (Android is busy, the
+    not deleted") and why in the user's words (a transfer uses the item, Android is busy, the
     storage refuses the name, the item is gone, Android does not allow
     it, part of a folder stayed, Android did not answer, ...), the
     runtime's or the guest tool's own words on a line below. The
-    operations run off the main actor, one at a time per guest (the
-    runtime's gate); the browser's and the Apps
-    section's tasks end with them: leaving the browser or closing
-    the sheet cancels a listing, an import or export and an install in
-    progress (a push's partial file is removed, the file it would have
-    replaced stays; an install that Android's installer already runs may
-    still finish there). A name whose bytes are no UTF-8 is shown but
-    cannot be renamed, deleted or shared.
+    operations run off the main actor; leaving the browser cancels its
+    listings, closing the sheet also the transfers, queued and running
+    (a push's partial file is removed, the file it would have replaced
+    stays; an install that Android's installer already runs may still
+    finish there). A name whose bytes are no UTF-8 is shown but cannot
+    be renamed, deleted or shared.
 
 - Localization (Localization, above): every string the guest screen,
   its panel, its sheet and the display choices show or speak, and the
