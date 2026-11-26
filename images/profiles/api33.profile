@@ -18,6 +18,11 @@ tier = 1
 # failing them (system_server's "internal problem with your device" dialog
 # at every boot).
 cmdline += uts_release_suffix=-mainline
+# Android 13's libbinder knows no BR_TRANSACTION_PENDING_FROZEN (Linux 6.7
+# on) and fails a oneway call that reaches a frozen process, which ends
+# system_server once its app freezer froze an app (kernel/README.md): the
+# return as before 6.7
+cmdline += binder.pending_frozen=0
 features += cgroup1_memory virtio_snd
 
 [devices]

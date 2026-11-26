@@ -207,6 +207,11 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         suffix = [w for w in get("kernel.cmdline", "").split() if w.startswith("uts_release_suffix=")]
         expect(problems, pid, suffix == (["uts_release_suffix=-mainline"] if major in (33, 34) else []),
                f"uts_release_suffix {suffix}")
+        # 33: a oneway call to a frozen process completes as before Linux 6.7
+        # (its libbinder knows no BR_TRANSACTION_PENDING_FROZEN)
+        frozen = [w for w in get("kernel.cmdline", "").split() if w.startswith("binder.pending_frozen=")]
+        expect(problems, pid, frozen == (["binder.pending_frozen=0"] if major == 33 else []),
+               f"binder.pending_frozen {frozen}")
         want_pipe = "goldfish_pipe_dprctd" if major >= 34 else "goldfish_pipe"
         expect(problems, pid, get("transport.pipe_device") == want_pipe, f"pipe device {want_pipe}")
         want_userdata = "empty_data_disk" if major >= 35 else "seed"

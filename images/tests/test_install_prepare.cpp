@@ -616,6 +616,8 @@ TEST(prepare, api33_pipe_device_release_and_boot_animation)
     CHECK(has(r.boot.kernel_cmdline, "goldfish_pipe_dprctd.device_name=goldfish_pipe"));
     // a -mainline release: libvintf skips the kernel requirements
     CHECK(has(r.boot.kernel_cmdline, "uts_release_suffix=-mainline"));
+    // a oneway call to a frozen process completes as before Linux 6.7
+    CHECK(has(r.boot.kernel_cmdline, "binder.pending_frozen=0"));
     CHECK(r.boot.boot_animation);
     CHECK(!as_map(r.boot.androidboot).count("androidboot.debug.sf.nobootanimation"));
     json::Value boot = json::parse(io::read_file(r.boot_json));
@@ -627,6 +629,7 @@ TEST(prepare, api33_pipe_device_release_and_boot_animation)
     PrepareResult r37 = prepare(i37.dir, dir37 / "vm", profiles(), s);
     CHECK(r37.boot.kernel_cmdline.find("goldfish_pipe_dprctd.device_name") == std::string::npos);
     CHECK(r37.boot.kernel_cmdline.find("uts_release_suffix") == std::string::npos);
+    CHECK(r37.boot.kernel_cmdline.find("binder.pending_frozen") == std::string::npos);
     CHECK(!r37.boot.boot_animation);
     CHECK_EQ(as_map(r37.boot.androidboot).at("androidboot.debug.sf.nobootanimation"), std::string("1"));
 }

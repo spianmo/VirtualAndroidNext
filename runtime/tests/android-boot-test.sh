@@ -59,7 +59,8 @@
 # check of the vendor interface (VintfObject.verifyWithoutAvb() returning
 # non-zero: system_server's "internal problem with your device" dialog);
 # fs.verity.require_signatures, where su reads it, is 1 on API 33 (its
-# init's lock) and 0 on the later levels.
+# init's lock) and 0 on the later levels; binder's pending_frozen is N on
+# API 33 (its profile's binder.pending_frozen=0) and Y on the others.
 # The webview stage then (once no bug report runs) requires
 # ro.boot.hardware.vulkan empty (the renderer has no Vulkan, so the
 # instance names no guest Vulkan driver) and ro.hardware.vulkan empty or,
@@ -423,6 +424,14 @@ else
 		grep -aq 'odrefresh: system_server artifacts on /system OK' "$logs/logcat.log" ||
 		fail "odrefresh did not find the image's artifacts up to date"
 fi
+# binder (kernel/README.md): API 33's profile makes a oneway call to a
+# frozen process complete as before Linux 6.7 (binder.pending_frozen=0)
+f=/sys/module/binder/parameters/pending_frozen
+frozen=$(adb "cat $f 2>/dev/null || su 0 cat $f 2>/dev/null; true" | tr -d '\r\n')
+want_frozen=Y
+[ "$sdk" != 33 ] || want_frozen=N
+[ "$frozen" = "$want_frozen" ] || fail "binder's pending_frozen is '$frozen' on API $sdk, not $want_frozen"
+echo "android-boot-test: binder.pending_frozen $frozen (API $sdk)"
 # fs-verity (kernel/README.md): Android 13's and 14's init locks the
 # .fs-verity keyring after odsign (fsverity_init --lock), which on 13
 # also sets fs.verity.require_signatures to 1, as on a stock kernel; the
