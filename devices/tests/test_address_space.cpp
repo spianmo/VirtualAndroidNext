@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -576,4 +580,232 @@ TEST(host_range_bounds)
     CHECK_EQ(guest.slot_free(sf, a), 0u);
     CHECK(dev.host_range(kAreaBase + a, 1) == nullptr);
     CHECK(dev.host_range(kAreaBase + b, bn) == arena + b);
+}
+
+// ---- the Media sub-device ----
+
+namespace {
+
+// Records each request, writes its metadata to the block's first word and
+// can hold one ping until released.
+class FakeMediaHost final : public AddressSpaceMediaHost {
+public:
+    struct Ping {
+        uint32_t handle;
+        uint64_t metadata;
+        uint8_t* block;
+        uint64_t size;
+    };
+    void ping(uint32_t handle, uint64_t metadata, uint8_t* block, uint64_t size) override
+    {
+        std::unique_lock lock(mu);
+        pings.push_back(Ping{handle, metadata, block, size});
+        std::memcpy(block + (((metadata >> 8) & 0xff) << 20), &metadata, sizeof(metadata));
+        if (hold) {
+            held = true;
+            cv.notify_all();
+            cv.wait_for(lock, std::chrono::seconds(10), [&] { return !hold; });
+            held = false;
+        }
+    }
+    void close(uint32_t handle) override
+    {
+        std::lock_guard lock(mu);
+        closes.push_back(handle);
+    }
+    bool wait_held()
+    {
+        std::unique_lock lock(mu);
+        return cv.wait_for(lock, std::chrono::seconds(10), [&] { return held; });
+    }
+    void release()
+    {
+        std::lock_guard lock(mu);
+        hold = false;
+        cv.notify_all();
+    }
+    size_t ping_count()
+    {
+        std::lock_guard lock(mu);
+        return pings.size();
+    }
+    std::vector<uint32_t> close_list()
+    {
+        std::lock_guard lock(mu);
+        return closes;
+    }
+
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<Ping> pings;
+    std::vector<uint32_t> closes;
+    bool hold = false;
+    bool held = false;
+};
+
+// GoldfishMediaTransportImpl's open: a handle, a block of kMediaBlockSize,
+// the selecting ping at the block's offset. Returns the block's area offset.
+bool open_media(Rig& rig, AsDriver::File& f, uint64_t& offset)
+{
+    if (!rig.guest.open(f)) return false;
+    uint64_t size = kMediaBlockSize;
+    if (rig.guest.allocate(size, offset) != 0) return false;
+    return rig.guest.ping(f, offset, 0x5a5a5a5a, as_type::kMedia) == 0;
+}
+
+// sendOperation(): metadata = type << 56 | slot << 8 | op, at the block.
+uint64_t media_metadata(uint64_t type, uint64_t slot, uint64_t op) { return type << 56 | slot << 8 | op; }
+
+}  // namespace
+
+TEST(media_needs_a_host)
+{
+    Rig rig;
+    rig.guest.probe();
+    AsDriver::File f;
+    uint64_t offset = 0;
+    CHECK(!open_media(rig, f, offset));
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    CHECK_EQ(rig.host.maps, 0);
+}
+
+TEST(media_block_and_requests)
+{
+    Rig rig;
+    FakeMediaHost media;
+    rig.dev.set_media_host(&media);
+    rig.guest.probe();
+    AsDriver::File f;
+    uint64_t offset = 0;
+    REQUIRE(open_media(rig, f, offset));
+    CHECK_EQ(rig.dev.media_block_count(), 1u);
+    CHECK_EQ(media.ping_count(), 0u);  // the selection is not a request
+    auto* block = static_cast<uint8_t*>(rig.dev.host_address(kAreaBase + offset));
+    REQUIRE(block != nullptr);
+    // The guest's view of the block is the host's.
+    CHECK(rig.dev.host_range(kAreaBase + offset, kMediaBlockSize) == block);
+
+    const uint64_t md = media_metadata(2, 16, 2);  // H.264, slot 16, DecodeImage
+    CHECK_EQ(rig.guest.ping(f, offset, 0, md), md);  // metadata comes back unchanged
+    REQUIRE(media.ping_count() == 1u);
+    CHECK_EQ(media.pings[0].handle, f.handle);
+    CHECK_EQ(media.pings[0].metadata, md);
+    CHECK(media.pings[0].block == block);
+    CHECK(media.pings[0].size >= kMediaBlockSize);
+    uint64_t seen = 0;
+    std::memcpy(&seen, block + (uint64_t{16} << 20), sizeof(seen));
+    CHECK_EQ(seen, md);
+
+    // A second process gets a block of its own.
+    AsDriver::File g2;
+    uint64_t offset2 = 0;
+    REQUIRE(open_media(rig, g2, offset2));
+    CHECK(offset2 != offset);
+    CHECK_EQ(rig.dev.media_block_count(), 2u);
+    rig.guest.ping(g2, offset2, 0, media_metadata(3, 0, 0));
+    REQUIRE(media.ping_count() == 2u);
+    CHECK(media.pings[1].block == rig.dev.host_address(kAreaBase + offset2));
+
+    // DESTROY_HANDLE: the host closes the handle, then its block goes.
+    const int unmaps = rig.host.unmaps;
+    rig.guest.release(f);
+    CHECK(media.close_list() == std::vector<uint32_t>{f.handle});
+    CHECK_EQ(rig.dev.media_block_count(), 1u);
+    CHECK_EQ(rig.host.unmaps, unmaps + 1);
+    CHECK(rig.dev.host_address(kAreaBase + offset) == nullptr);
+    rig.dev.set_media_host(nullptr);
+}
+
+TEST(media_selection_bounds)
+{
+    Rig rig;
+    FakeMediaHost media;
+    rig.dev.set_media_host(&media);
+    rig.guest.probe();
+    AsDriver::File f;
+    REQUIRE(rig.guest.open(f));
+    // No range reserved there.
+    CHECK_EQ(rig.guest.ping(f, 0x100000, 0, as_type::kMedia), ~0ull);
+    // A range too small for the block.
+    uint64_t size = 4096, offset = 0;
+    REQUIRE(rig.guest.allocate(size, offset) == 0);
+    CHECK_EQ(rig.guest.ping(f, offset, 0, as_type::kMedia), ~0ull);
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    // Not inside the range's start (unaligned).
+    uint64_t big = kMediaBlockSize + 8192, boff = 0;
+    REQUIRE(rig.guest.allocate(big, boff) == 0);
+    CHECK_EQ(rig.guest.ping(f, boff + 100, 0, as_type::kMedia), ~0ull);
+    // A failed selection selects nothing: the next ping can still select.
+    CHECK_EQ(rig.guest.ping(f, boff, 0, as_type::kMedia), 0u);
+    CHECK_EQ(rig.dev.media_block_count(), 1u);
+    // A request without its block (the range freed) reaches no host.
+    REQUIRE(rig.guest.deallocate(boff) == 0);
+    CHECK(media.close_list() == std::vector<uint32_t>{f.handle});
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    rig.guest.ping(f, boff, 0, media_metadata(2, 0, 2));
+    CHECK_EQ(media.ping_count(), 0u);
+    // ...and closing the handle closes nothing twice.
+    rig.guest.release(f);
+    CHECK_EQ(media.close_list().size(), 1u);
+    rig.dev.set_media_host(nullptr);
+}
+
+TEST(media_release_during_a_ping)
+{
+    Rig rig;
+    FakeMediaHost media;
+    rig.dev.set_media_host(&media);
+    rig.guest.probe();
+    AsDriver::File f;
+    uint64_t offset = 0;
+    REQUIRE(open_media(rig, f, offset));
+    media.hold = true;
+    std::thread vcpu([&] { rig.guest.ping(f, offset, 0, media_metadata(2, 0, 3)); });
+    REQUIRE(media.wait_held());
+    // Another vCPU frees the range and the handle while the ping runs:
+    // the block stays mapped and the handle open until the ping returns.
+    const int unmaps = rig.host.unmaps;
+    CHECK_EQ(rig.guest.deallocate(offset), 0);
+    rig.guest.release(f);
+    CHECK_EQ(rig.host.unmaps, unmaps);
+    CHECK(media.close_list().empty());
+    CHECK_EQ(rig.dev.media_block_count(), 1u);
+    media.release();
+    vcpu.join();
+    CHECK_EQ(rig.host.unmaps, unmaps + 1);
+    CHECK(media.close_list() == std::vector<uint32_t>{f.handle});
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    rig.dev.set_media_host(nullptr);
+}
+
+TEST(media_reset_and_detach)
+{
+    Rig rig;
+    FakeMediaHost media;
+    rig.dev.set_media_host(&media);
+    rig.guest.probe();
+    AsDriver::File a, b;
+    uint64_t oa = 0, ob = 0;
+    REQUIRE(open_media(rig, a, oa));
+    REQUIRE(open_media(rig, b, ob));
+    rig.dev.reset();
+    auto closes = media.close_list();
+    CHECK_EQ(closes.size(), 2u);
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    CHECK_EQ(rig.dev.block_count(), 0u);
+    // After a detach the device calls the host no more.
+    rig.guest.probe();
+    AsDriver::File c;
+    uint64_t oc = 0;
+    REQUIRE(open_media(rig, c, oc));
+    rig.dev.set_media_host(nullptr);
+    rig.guest.ping(c, oc, 0, media_metadata(2, 0, 2));
+    rig.guest.release(c);
+    CHECK_EQ(media.ping_count(), 0u);
+    CHECK_EQ(media.close_list().size(), 2u);
+    CHECK_EQ(rig.dev.media_block_count(), 0u);
+    // A new handle cannot select it.
+    AsDriver::File d;
+    uint64_t od = 0;
+    CHECK(!open_media(rig, d, od));
 }

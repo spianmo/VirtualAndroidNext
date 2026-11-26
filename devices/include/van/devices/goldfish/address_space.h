@@ -32,13 +32,21 @@
 // Renderer memory (map_user_memory(), gfxstream's vm operation): host memory
 // the renderer owns, shown to the guest inside a range it reserved with
 // ALLOCATE_BLOCK, until the renderer unmaps it or the guest frees the range.
+// Media (type 1, the emulator's host media codecs, only with an
+// AddressSpaceMediaHost): the selecting ping's offset (guest physical) is
+// the start of a range the guest reserved for its block (kMediaBlockSize:
+// parameters, input, output; goldfish_media_utils.cpp), which the device
+// backs with host memory; every later ping is a request the host serves on
+// the pinging thread, with the device lock released (metadata unchanged).
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "van/devices/guest_memory.h"
 #include "van/devices/mmio.h"
@@ -74,6 +82,7 @@ inline constexpr uint32_t kTellPingInfoAddr = 5;
 namespace as_type {
 inline constexpr int64_t kNone = -1;
 inline constexpr int64_t kGraphics = 0;
+inline constexpr int64_t kMedia = 1;
 inline constexpr int64_t kHostMemoryAllocator = 5;
 inline constexpr int64_t kSharedSlotsHostMemoryAllocator = 6;
 }  // namespace as_type
@@ -93,6 +102,10 @@ inline constexpr uint32_t kPingInfoSize = 48;
 inline constexpr uint32_t kPingInfoDataOffset = 48;
 
 inline constexpr uint64_t kSharedBlockSize = uint64_t{64} << 20;  // the emulator's
+
+// The guest's media block (GoldfishMediaTransportImpl): 4 KiB of
+// parameters, 16 MiB of input, 16 MiB of output.
+inline constexpr uint64_t kMediaBlockSize = 4096 + (uint64_t{32} << 20);
 
 // The host side of the address area, implemented by the runtime. The device
 // calls it with its own lock held.
@@ -125,6 +138,23 @@ public:
     void* map(uint64_t offset, uint64_t size) override;
     void unmap(uint64_t offset, uint64_t size, void* host) override;
     uint64_t alignment() const override;
+};
+
+// The host side of the Media sub-device (the emulator's host media codecs).
+class AddressSpaceMediaHost {
+public:
+    virtual ~AddressSpaceMediaHost() = default;
+    // One request of a handle's codec process, on the thread that wrote
+    // PING and without the device lock: metadata as the guest wrote it,
+    // block the host memory of the handle's media block (size bytes, at
+    // least kMediaBlockSize), valid until the call returns. Pings of one
+    // handle may run at the same time on several threads.
+    virtual void ping(uint32_t handle, uint64_t metadata, uint8_t* block, uint64_t size) = 0;
+    // The handle's block is gone (DESTROY_HANDLE, DEALLOCATE_BLOCK of its
+    // range, reset): drop what the handle had. Never during a ping of the
+    // handle, never twice for one block; its memory is freed afterwards.
+    // Without the device lock.
+    virtual void close(uint32_t handle) = 0;
 };
 
 struct PingInfo {
@@ -179,7 +209,15 @@ public:
     bool map_user_memory(uint64_t gpa, void* host, uint64_t size);
     bool unmap_user_memory(uint64_t gpa);
 
-    // Device reset: all blocks, ranges and handles are released.
+    // The Media sub-device's host; nullptr (the default): type 1 is not
+    // provided. Detaching waits (at most 2 s) until no call of the old host
+    // runs, then the device never calls it again (close() is not called for
+    // the handles that remain: the host's own teardown drops them). Any
+    // thread.
+    void set_media_host(AddressSpaceMediaHost* host);
+
+    // Device reset: all blocks, ranges and handles are released (the media
+    // host's close() for each media block).
     void reset();
 
     uint64_t area_base() const { return options_.area_base; }
@@ -189,6 +227,7 @@ public:
     size_t range_count() const;  // the guest's ranges and the shared blocks'
     size_t shared_block_count() const;
     size_t slot_count() const;
+    size_t media_block_count() const;
 
 private:
     struct Context {
@@ -199,6 +238,14 @@ private:
         Allocator,  // HostMemoryAllocator, in a guest range
         Shared,     // a shared block of the shared-slots sub-device, in its own range
         External,   // renderer memory, in a guest range
+        Media,      // a media block, in a guest range
+    };
+    // A handle's media block: freed when nothing pings it (busy == 0)
+    // after it was released (dead).
+    struct Media {
+        uint64_t offset = 0;  // area offset of its Block
+        uint32_t busy = 0;
+        bool dead = false;
     };
     struct Block {
         uint64_t size = 0;
@@ -218,12 +265,18 @@ private:
     };
 
     uint32_t run_command_locked(uint32_t cmd);
-    void ping_locked(uint32_t handle);
+    void ping_locked(uint32_t handle, std::unique_lock<std::mutex>& lock);
+    bool select_media_locked(uint32_t handle, const PingInfo& info);
+    void media_ping_locked(uint32_t handle, uint64_t metadata, std::unique_lock<std::mutex>& lock);
+    void release_media_locked(uint32_t handle);
+    void finish_media_locked(std::unordered_map<uint32_t, Media>::iterator it);
+    // The media host's close() for the blocks released under the lock.
+    void run_closes(std::unique_lock<std::mutex>& lock);
     uint64_t hma_locked(uint32_t handle, const PingInfo& info);
     uint64_t shared_slots_locked(uint32_t handle, PingInfo& info);
     bool alloc_range_locked(uint64_t size, bool host, uint64_t& offset);
     bool fits_guest_range_locked(uint64_t offset, uint64_t size) const;
-    bool add_block_locked(uint32_t handle, uint64_t offset, uint64_t size);
+    bool add_block_locked(uint32_t handle, uint64_t offset, uint64_t size, Kind kind);
     void free_block_locked(std::map<uint64_t, Block>::iterator it);
     void free_blocks_locked(bool by_handle, uint32_t handle, uint64_t start, uint64_t end);
     bool alloc_slot_locked(uint32_t handle, uint64_t& size, uint64_t& offset);
@@ -251,6 +304,11 @@ private:
     std::map<uint64_t, Range> ranges_;  // area offset -> range (ALLOCATE_BLOCK, shared blocks)
     std::map<uint64_t, Block> blocks_;  // area offset -> host memory
     std::map<uint64_t, Slot> slots_;    // area offset -> shared-slots allocation
+    std::unordered_map<uint32_t, Media> media_;  // handle -> its media block
+    AddressSpaceMediaHost* media_host_ = nullptr;
+    uint32_t media_calls_ = 0;           // threads inside the media host
+    std::condition_variable media_idle_;
+    std::vector<uint32_t> pending_close_;  // released media blocks' handles
 };
 
 }  // namespace van::devices::goldfish
