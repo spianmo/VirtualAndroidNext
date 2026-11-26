@@ -111,10 +111,28 @@ static void read_all(int fd, void *buf, size_t len, int timeout_ms, const char *
 
 /* ---- the goldfish pipe and its services ---- */
 
+/* The pipe's misc device: the node its driver's device_name parameter names */
+static char pipe_device[80] = "/dev/goldfish_pipe_dprctd";
+
+static void pipe_device_from_param(void)
+{
+	char name[64];
+	FILE *f = fopen("/sys/module/goldfish_pipe_dprctd/parameters/device_name", "r");
+
+	if (!f)
+		return;
+	if (fgets(name, sizeof(name), f)) {
+		name[strcspn(name, "\n")] = 0;
+		if (name[0])
+			snprintf(pipe_device, sizeof(pipe_device), "/dev/%s", name);
+	}
+	fclose(f);
+}
+
 static int pipe_open(const char *service)
 {
 	char name[64];
-	int fd = open("/dev/goldfish_pipe_dprctd", O_RDWR);
+	int fd = open(pipe_device, O_RDWR);
 
 	if (fd < 0)
 		return -1;
@@ -189,7 +207,7 @@ static int check_pipe(void)
 
 	fd = pipe_open("echo");
 	if (fd < 0)
-		fail("open pipe:echo on /dev/goldfish_pipe_dprctd");
+		fail("open pipe:echo on %s", pipe_device);
 	echo_check(fd, 256 * 1024, "goldfish pipe echo");
 	close(fd);
 	/* a service the host does not have */
@@ -1070,6 +1088,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	check_name = argv[1];
+	pipe_device_from_param();
 	if (!strcmp(argv[1], "pipe"))
 		return check_pipe();
 	if (!strcmp(argv[1], "sync"))

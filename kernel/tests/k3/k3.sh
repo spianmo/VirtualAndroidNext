@@ -16,7 +16,8 @@ check mount-binderfs mount -t binder binder /dev/binderfs -o stats=global
 k3_config_ok() {
 	for o in ANDROID_BINDER_IPC ANDROID_BINDERFS ASHMEM BPF_JIT BPF_JIT_FACADE MODULES \
 		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER \
-		 BT BT_BREDR BT_LE BT_HCIVHCI MAC80211_HWSIM; do
+		 BT BT_BREDR BT_LE BT_HCIVHCI MAC80211_HWSIM \
+		 NETFILTER_XT_MATCH_QUOTA2 NETFILTER_XT_MATCH_QUOTA2_LOG; do
 		zcat /proc/config.gz | grep -qx "CONFIG_$o=y" ||
 			{ echo "config: CONFIG_$o is not y"; return 1; }
 	done
@@ -37,6 +38,34 @@ check module /bin/k3module
 check tagged /bin/k3tagged
 check dm /bin/k3dm
 check misc /bin/k3misc --cgroup2 /sys/fs/cgroup
+
+# vm.mmap_rnd_compat_bits beside vm.mmap_rnd_bits: Android 9 to 13's init
+# reads it, writes 16 and reads it back (SetMmapRndBits), and reboots when
+# it is missing; 11..16 is its range
+k3_mmap_rnd_ok() {
+	r=0
+	f=/proc/sys/vm/mmap_rnd_compat_bits
+	[ -r /proc/sys/vm/mmap_rnd_bits ] || { echo "mmap_rnd: no /proc/sys/vm/mmap_rnd_bits"; r=1; }
+	old=$(cat $f) || { echo "mmap_rnd: no $f"; return 1; }
+	{ echo 16 > $f; } 2>/dev/null && [ "$(cat $f)" = 16 ] || { echo "mmap_rnd: 16 not taken"; r=1; }
+	! { echo 17 > $f; } 2>/dev/null || { echo "mmap_rnd: 17 taken"; r=1; }
+	! { echo 10 > $f; } 2>/dev/null || { echo "mmap_rnd: 10 taken"; r=1; }
+	echo "$old" > $f
+	return $r
+}
+check mmap-rnd k3_mmap_rnd_ok
+
+# xt_quota2 (netd's alert quotas on Android 13): the match of IPv4 and IPv6
+# tables and its counters' directory
+k3_quota2_ok() {
+	r=0
+	[ -d /proc/net/xt_quota ] || { echo "quota2: no /proc/net/xt_quota"; r=1; }
+	for t in ip_tables_matches ip6_tables_matches; do
+		grep -qx quota2 /proc/net/$t || { echo "quota2: not in /proc/net/$t"; r=1; }
+	done
+	return $r
+}
+check quota2 k3_quota2_ok
 
 # The image's toybox and mksh (bionic, through its linker64) in a chroot to
 # /android, on binderfs, ashmem and the rest of the Android kernel

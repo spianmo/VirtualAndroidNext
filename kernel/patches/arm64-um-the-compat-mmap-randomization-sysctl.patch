@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: VirtualAndroidNext kernel <kernel@virtualandroidnext.invalid>
+Date: Thu, 26 Nov 2026 12:00:00 +0000
+Subject: [PATCH] arm64/um: the compat mmap randomization sysctl
+
+
+Android 9 to 13's init sets vm.mmap_rnd_bits and vm.mmap_rnd_compat_bits
+on arm64 at the start of its second stage (SetMmapRndBits) and reboots
+when either file cannot be opened; Android 14 and later read the compat
+file only where the image has a 32-bit ABI. The subarchitecture selected
+HAVE_ARCH_MMAP_RND_BITS only, so the compat file was missing and those
+images rebooted within a second.
+
+Select HAVE_ARCH_MMAP_RND_COMPAT_BITS with arm64's range for 4 KiB pages
+(11 to 16 bits). The subarchitecture runs no compat (AArch32) task, so
+the value is only stored: init writes 16 and reads it back.
+---
+ arch/arm64/um/Kconfig | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/arch/arm64/um/Kconfig b/arch/arm64/um/Kconfig
+index 1bbff4b89e1a352d79c091b93031f48b2b58e0d9..e96d178b5326d1751d28cb3734c75ccffff8ae46 100644
+--- a/arch/arm64/um/Kconfig
++++ b/arch/arm64/um/Kconfig
+@@ -14,6 +14,7 @@ config UML_ARM64
+ 	select BPF_JIT_FACADE
+ 	select CLONE_BACKWARDS
+ 	select HAVE_ARCH_MMAP_RND_BITS
++	select HAVE_ARCH_MMAP_RND_COMPAT_BITS
+ 	select HAVE_EBPF_JIT
+ 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
+ 	select MODULES_USE_ELF_RELA
+@@ -49,6 +50,14 @@ config ARCH_MMAP_RND_BITS_MIN
+ config ARCH_MMAP_RND_BITS_MAX
+ 	default 24
+ 
++# vm.mmap_rnd_compat_bits, which Android 9 to 13's init sets; no compat
++# task runs on the subarchitecture. arm64's range for 4 KiB pages.
++config ARCH_MMAP_RND_COMPAT_BITS_MIN
++	default 11
++
++config ARCH_MMAP_RND_COMPAT_BITS_MAX
++	default 16
++
+ config UML_ARM64_TAGGED_ADDR_ABI
+ 	bool "Enable the tagged user addresses syscall ABI"
+ 	default y
