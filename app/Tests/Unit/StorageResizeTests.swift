@@ -8,12 +8,14 @@
 // with the runtime's reason, where the row offers Resize, while the watch
 // of a started guest goes on, the refusals the sheet's Save uses (Android
 // running, not larger, no disk, a fixed size, no root), the sheet's
-// sentences for the library's errors (busy, stuck, no space, refused,
-// other); and the grow through the model on a prepared synthetic instance
-// (images C API 6): refused while a run holds the disk's lock, the disk
-// grown and measured with its pending grow, retry and cancel through the
-// model refused while the disk is locked, then a retry and a cancel, and
-// a Play Store image (no root) refused.
+// sentences for the library's errors (busy, stuck, busy while a snapshot is
+// taken or restored, no space, refused, other); and the grow through the
+// model on a prepared synthetic instance (images C API 6): refused while a
+// run holds the disk's lock or another holder the instance's lock (a
+// snapshot operation, a prepare, a start), the disk grown and measured
+// with its pending grow, retry and cancel through the model refused while
+// the disk or the instance is locked, then a retry and a cancel, and a
+// Play Store image (no root) refused.
 import Foundation
 import VanImages
 import XCTest
@@ -156,6 +158,14 @@ final class StorageResizeTests: XCTestCase {
                        String(localized: "Android is running on this device: stop it first."))
         let stuck = StorageResize.message(for: busy, action: .retry, stuck: true)
         XCTAssertTrue(stuck.contains("Quit and reopen"), stuck)
+        // a snapshot of the device taken or restored meanwhile (its hold on
+        // the instance's lock): the sheet's own words, for each action
+        for action in [StorageResize.Action.grow, .retry, .cancel] {
+            XCTAssertEqual(StorageResize.message(for: busy, action: action, stuck: false, snapshotting: true),
+                           "A snapshot of this device is being taken or restored. Try again once it has finished.")
+        }
+        XCTAssertEqual(StorageResize.message(for: refused, action: .cancel, stuck: false, snapshotting: true),
+                       String(localized: "No resize of the storage is pending."), "only a busy one")
         let s = StorageResize.message(for: space, action: .grow, stuck: false)
         XCTAssertFalse(s.contains("growing to") || s.contains(":"), "not the library's English: \(s)")
         XCTAssertEqual(s, String(localized: "There is not enough free space for this size."))
@@ -207,6 +217,22 @@ final class StorageResizeTests: XCTestCase {
         close(fd)
         XCTAssertEqual(try Images.userdataInfo(instance: instance).size, 64 << 20)
 
+        // another holder of the instance's lock (a snapshot taken or
+        // restored, a prepare, a start): refused too, nothing changed
+        let lockPath = instance.appendingPathComponent("instance.lock").path
+        let instanceLock = open(lockPath, O_RDWR | O_CREAT, 0o644)
+        XCTAssertGreaterThanOrEqual(instanceLock, 0)
+        XCTAssertEqual(flock(instanceLock, LOCK_EX | LOCK_NB), 0)
+        do {
+            try await model.growStorage(installed, to: 128 << 20)
+            XCTFail("a grow while the instance is locked")
+        } catch let e as ImagesError {
+            XCTAssertTrue(e.isBusy, e.message)
+        }
+        close(instanceLock)
+        XCTAssertEqual(try Images.userdataInfo(instance: instance).size, 64 << 20)
+        XCTAssertNil(try Images.userdataInfo(instance: instance).grow)
+
         // not larger: the library's refusal
         do {
             try await model.growStorage(installed, to: 64 << 20)
@@ -253,6 +279,24 @@ final class StorageResizeTests: XCTestCase {
         }
         close(held)
         XCTAssertEqual(try Images.userdataInfo(instance: instance).size, 101 << 20)
+        // ... and while another holder has the instance's lock
+        let heldInstance = open(lockPath, O_RDWR | O_CREAT, 0o644)
+        XCTAssertEqual(flock(heldInstance, LOCK_EX | LOCK_NB), 0)
+        for action in [StorageResize.Action.retry, .cancel] {
+            do {
+                if action == .retry {
+                    try await model.retryStorageGrow(installed)
+                } else {
+                    try await model.cancelStorageGrow(installed)
+                }
+                XCTFail("\(action) while the instance is locked")
+            } catch let e as ImagesError {
+                XCTAssertTrue(e.isBusy, e.message)
+            }
+        }
+        close(heldInstance)
+        XCTAssertEqual(try Images.userdataInfo(instance: instance).size, 101 << 20)
+        XCTAssertEqual(try Images.userdataInfo(instance: instance).grow?.to, 101 << 20)
 
         // retry and cancel (the disk back to its size before: no try yet)
         try await model.retryStorageGrow(installed)

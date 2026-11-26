@@ -753,6 +753,9 @@ enum SnapshotFailure: Equatable, Sendable {
     /// The volume is full
     case diskFull
     case cancelled
+    /// A grow of the device's storage has not applied (the library's
+    /// refusal: VAN_IMG_ERR_ARGUMENT, "a storage resize is pending")
+    case growPending
     /// Anything else: the library's message
     case other(String)
 
@@ -766,6 +769,8 @@ enum SnapshotFailure: Equatable, Sendable {
         case Int32(VAN_IMG_ERR_OTHER_IMAGE): self = .otherImage
         case Int32(VAN_IMG_ERR_NO_SPACE): self = .diskFull
         case Int32(VAN_IMG_ERR_CANCELLED): self = .cancelled
+        case Int32(VAN_IMG_ERR_ARGUMENT) where e.message.contains("a storage resize is pending"):
+            self = .growPending
         default: self = .other(e.message)
         }
     }

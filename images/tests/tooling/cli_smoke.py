@@ -4,7 +4,8 @@
 through a file:// mirror (curl), including recovery from bad partial
 downloads, list, show, licence gate, install (verified and --unverified), the
 store commands, prepare, mkext4, userdata and grow, and snapshots of the prepared
-instance."""
+instance (refused while the instance is in use or a grow is pending; a grow
+refused while the instance is in use)."""
 from __future__ import annotations
 
 import argparse
@@ -252,6 +253,18 @@ def main() -> int:
         check("in use" in r.stderr, f"snapshot create in use: {r.stderr!r}")
         run(v + ["snapshot", "restore", str(out), sid] + common, expect=4, env=env)
         run(v + ["prepare", str(inst2), "--out", str(out)] + common, expect=4, env=env)
+        # ... and a grow (the disk itself not locked)
+        r = run(v + ["grow", str(out), "100M", "--no-backup"] + common, expect=1, env=env)
+        check("in use" in r.stderr and (out / "userdata.img").stat().st_size == 64 << 20,
+              f"grow while the instance is in use: {r.stderr!r}")
+    # a pending grow: create and restore refuse (exit 1) until it is cancelled
+    run(v + ["grow", str(out), "100M", "--no-backup"] + common, env=env)
+    r = run(v + ["snapshot", "create", str(out)] + common, expect=1, env=env)
+    check("storage resize is pending" in r.stderr, f"snapshot create while a grow is pending: {r.stderr!r}")
+    r = run(v + ["snapshot", "restore", str(out), sid] + common, expect=1, env=env)
+    check("storage resize is pending" in r.stderr and (out / "userdata.img").stat().st_size == 100 << 20,
+          f"snapshot restore while a grow is pending: {r.stderr!r}")
+    run(v + ["grow", str(out), "--cancel"] + common, env=env)
     r = run(v + ["snapshot", "restore", str(out), sid, "--quiet"] + common, env=env)
     check(r.stdout.strip() == f"restored {sid}", f"snapshot restore: {r.stdout!r}")
     run(v + ["snapshot", "restore", str(out), "20990101-000000-000-0000"] + common, expect=1, env=env)

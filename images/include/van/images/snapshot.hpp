@@ -26,7 +26,7 @@ inline constexpr int kSnapshotFormat = 1;
 inline constexpr std::size_t kSnapshotNameMax = 200;
 
 // The instance is in use: its lock is held (a guest runs it, or another
-// snapshot operation runs)
+// snapshot operation, a prepare or a grow of its userdata disk runs)
 class InUse : public Error {
 public:
     using Error::Error;
@@ -59,13 +59,15 @@ const std::vector<std::string> &snapshot_file_names();
 // The instance's lock: flock(2) of <instance>/instance.lock, exclusive,
 // never waiting (one open file each: two locks in one process exclude each
 // other too). Whoever uses the instance's disks or changes its files holds
-// it: the runtime while a start's runs last, prepare(), and the snapshot
-// operations that change files (create, restore).
-class InstanceLock {
+// it: the runtime while a start's runs last, prepare(), the snapshot
+// operations that change files (create, restore) and the userdata disk's
+// grow, retry and cancel (userdata.hpp). [[nodiscard]]: a lock not kept in
+// a variable is let go at once, which the warning-clean build refuses.
+class [[nodiscard]] InstanceLock {
 public:
     // The lock, or nullopt when another holder has it; throws Error when the
     // lock file cannot be opened (no instance directory)
-    static std::optional<InstanceLock> try_lock(const std::filesystem::path &instance);
+    [[nodiscard]] static std::optional<InstanceLock> try_lock(const std::filesystem::path &instance);
 
     InstanceLock(InstanceLock &&o) noexcept;
     InstanceLock &operator=(InstanceLock &&o) noexcept;
@@ -117,7 +119,9 @@ struct SnapshotUsage {
 };
 
 // Takes a snapshot of a stopped instance: refuses (InUse) while its lock is
-// held; needs boot.json (the image's identity) and userdata.img. Clones on
+// held, and (Refused, userdata.hpp) while a grow of its userdata disk is
+// pending (userdata-grow.json exists); needs boot.json (the image's
+// identity) and userdata.img. Clones on
 // APFS (clonefile) and on Linux file systems with FICLONE, else copies
 // sparsely; the files go into snapshots/.partial-<id>/ and the directory is
 // renamed to <id> once the manifest is written. Progress: stage "snapshot",
@@ -131,20 +135,22 @@ std::vector<Snapshot> list_snapshots(const std::filesystem::path &instance,
                                      std::vector<std::string> *problems = nullptr);
 
 // Replaces the instance's files with clones of the snapshot's: refuses while
-// the instance is in use (InUse) and for a snapshot of another image or
-// revision than the instance's boot.json (OtherImage); also removes the
+// the instance is in use (InUse), while a grow of its userdata disk is
+// pending (Refused) and for a snapshot of another image or revision than
+// the instance's boot.json (OtherImage); also removes the
 // instance's guest-cutout (the record of the replaced userdata). The clones
 // go into snapshots/.restore-<id>/ first; a failure or a cancel before the
 // swap leaves the instance unchanged, a failure in the swap undoes it, and a
-// swap a crash interrupted is completed by the next prepare or snapshot
-// operation (the journal). Progress: stage "restore", bytes of the files.
+// swap a crash interrupted is completed by the next prepare, snapshot
+// operation or grow, retry or cancel of the userdata disk (the journal). Progress: stage "restore", bytes of the files.
 void restore_snapshot(const std::filesystem::path &instance, std::string_view id,
                       const Progress &progress = {});
 
 // The checks of restore_snapshot() that need no lock, for a caller to make
-// before it stops the guest: the snapshot is there (NoSuchSnapshot), of the
-// instance's image and revision (OtherImage), its files there with their
-// manifest's lengths (Error: damaged)
+// before it stops the guest: no grow of the userdata disk pending (Refused),
+// the snapshot there (NoSuchSnapshot), of the instance's image and revision
+// (OtherImage), its files there with their manifest's lengths (Error:
+// damaged)
 void check_snapshot(const std::filesystem::path &instance, std::string_view id);
 
 // A new name (1..kSnapshotNameMax bytes of UTF-8, no control characters,
@@ -156,8 +162,9 @@ void delete_snapshot(const std::filesystem::path &instance, std::string_view id)
 
 SnapshotUsage snapshot_usage(const std::filesystem::path &instance, std::string_view id);
 
-// Completes a restore a crash interrupted (prepare() does so too, under its
-// lock); does nothing without one. Throws InUse when one is there and the
+// Completes a restore a crash interrupted (prepare(), create, restore and
+// the userdata disk's grow, retry and cancel do so too, under the lock);
+// does nothing without one. Throws InUse when one is there and the
 // lock is held.
 void finish_interrupted_restore(const std::filesystem::path &instance);
 

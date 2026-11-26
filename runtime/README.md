@@ -248,9 +248,13 @@ while it runs, and its kernel process holds it too: the spawn puts a copy of
 the lock's descriptor on descriptor 10, which stays across the kernel's exec
 at a guest reboot, so the instance stays locked until both have exited, also
 when `van-run` itself is killed (`src/instance_lock_spawn.h`). So the
-images library's prepare and snapshots refuse to write, take or restore an
-instance's storage while its guest runs (`src/instance.h`,
-`lock_instance()`; `runtime-config`).
+images library's prepare, snapshots and userdata grow, retry and cancel
+refuse to write, take, restore or resize an instance's storage while its
+guest runs, also between its runs (`src/instance.h`, `lock_instance()`;
+`runtime-config`). The runtime's own grow of the userdata filesystem
+(Growing the userdata filesystem) reads, updates and deletes the grow's
+record and clone itself under the start's lock; it calls none of the images
+library's functions, which would refuse it.
 
 ## Interrupts (`van,uml-intc`)
 

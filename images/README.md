@@ -278,8 +278,8 @@ command line, which must stay below 4096 bytes. `reset_data` leaves the
 instance's snapshots; `snapshots/` and `instance.lock` belong to Snapshots
 (below). Prepare holds the instance's lock while it works and refuses
 (`InUse`, `VAN_IMG_ERR_BUSY`, vanimg exit 4) while another holder has it
-(a running guest, a snapshot taken or restored); it first completes a
-snapshot restore that a crash interrupted.
+(a running guest, a snapshot taken or restored, a grow of the userdata
+disk); it first completes a snapshot restore that a crash interrupted.
 
 Launch options (`PrepareSettings`, `van_img_prepare_args`, `vanimg prepare`),
 applied in this order; they are not stored, so each prepare delivers only the
@@ -305,7 +305,15 @@ boot (runtime/README.md, Growing the userdata filesystem). The disk:
 - only while no run holds it: the runtime keeps an exclusive `flock()` on
   each read-write disk while a run has it open, and the grow takes the same
   lock without waiting (`Busy`, `VAN_IMG_ERR_BUSY`: "Android is running on
-  this device");
+  this device"; a start holds the instance's lock as well, whose refusal
+  comes first);
+- only while no one else holds the instance's lock (Snapshots: a start, also
+  before and between its runs, prepare, a snapshot taken or restored): the
+  grow takes it first, then the disk's, without waiting (`Busy`,
+  `VAN_IMG_ERR_BUSY`: "the device is in use"), so no snapshot operation or
+  prepare runs, or replaces the disk, while it grows; under the lock it
+  first completes a snapshot restore that a crash interrupted, as prepare
+  does, so the record is of the restored disk;
 - only larger: the size is rounded up to a whole MiB and must exceed the
   current one, at most 1 TiB (`Refused`, `VAN_IMG_ERR_ARGUMENT`); an
   instance whose boot.json has the kernel feature `dm_crypt` (API 28's
@@ -356,8 +364,12 @@ to what the filesystem can have used (`UserdataGrow::cancel_size()`,
 `grow_cancel_size`: `from_bytes` while no `resize2fs` started; then the
 measured `fs_bytes` rounded up to a MiB, never below `from_bytes`;
 unchanged while the filesystem is unmeasured since a `resize2fs` started)
-and the clone is deleted. Grow, retry and cancel take the disk's lock
-(`Busy` while a run holds it).
+and the clone is deleted. Grow, retry and cancel take the instance's lock,
+then the disk's (`Busy` while a start, prepare or a snapshot operation
+holds the one, or a run the other), and each first completes an
+interrupted snapshot restore. While a record exists, snapshots are
+neither taken nor restored (Snapshots); the runtime's grow at the next
+boot, or a cancel, ends it.
 
 ### boot.json
 
@@ -488,8 +500,21 @@ allocated when taken, the disks being sparse).
   waiting; two holders in one process exclude each other too. The runtime
   holds it while a start's runs last (runtime/README.md, The instance's
   lock); prepare, create and restore hold it while they work and refuse
-  (`InUse`, `VAN_IMG_ERR_BUSY`, vanimg exit 4) while it is held. Rename,
-  delete, list and usage take no lock: they work while the guest runs.
+  (`InUse`, `VAN_IMG_ERR_BUSY`, vanimg exit 4) while it is held, as the
+  userdata disk's grow, retry and cancel do (`Busy`, `VAN_IMG_ERR_BUSY`,
+  vanimg exit 1; Growing the userdata disk). Rename, delete, list and usage
+  take no lock: they work while the guest runs.
+- A pending grow of the userdata disk (its record `userdata-grow.json`
+  exists, Growing the userdata disk): create, restore and
+  `check_snapshot()` refuse it before any work (`Refused`,
+  `VAN_IMG_ERR_ARGUMENT`, vanimg exit 1: "a storage resize is pending";
+  create and restore read the record under the instance's lock, which a
+  grow holds while it writes it), the instance unchanged. The record and the clone are of the disk as it
+  is: a snapshot would hold the grown disk without them (its filesystem
+  never grown), and after a restore the next boot's grow and a cancel
+  would act on the restored disk (cut to the old disk's size, or replaced
+  by the old disk's clone). The code is the refusal's, not `BUSY`'s: no
+  lock is held, and a boot that grows the filesystem or a cancel ends it.
 - Create needs boot.json (the image's identity) and `userdata.img`. Each
   file is cloned (APFS `clonefile`, Linux `FICLONE`) or, where the file
   system cannot clone, copied sparsely (only the data regions `SEEK_DATA`
@@ -532,7 +557,8 @@ allocated when taken, the disks being sparse).
   in this order. The snapshot stays.
 - Delete renames `<id>` to `.deleting-<id>-<n>` and removes it.
 - The next prepare, create or restore removes what interrupted operations left
-  (`.partial-*`, `.deleting-*`, a `.restore-*` without a journal); a
+  (`.partial-*`, `.deleting-*`, a `.restore-*` without a journal), as do the
+  userdata disk's grow, retry and cancel (Growing the userdata disk); a
   `.restore-*` without a journal that holds a `<name>.old` or `removed-*`
   file (no restore leaves one) is kept and refused.
 

@@ -10,7 +10,8 @@
 // at the next start. A grow that did not apply yet, or failed, is shown
 // with the runtime's reason in the app's language, and can be cancelled
 // (the disk back to what Android can have used, the copy from before it
-// deleted) or, after the runtime gave up, tried again.
+// deleted) or, after the runtime gave up, tried again. A refusal because a
+// snapshot of the device is taken or restored says so.
 import SwiftUI
 
 struct StorageSheet: View {
@@ -223,13 +224,15 @@ struct StorageSheet: View {
         let size = chosen(steps)
         saving = true
         error = nil
+        let snapshotting = snapshotBusy
         Task {
             defer { saving = false }
             do {
                 try await model.growStorage(image, to: size)
                 dismiss()
             } catch {
-                self.error = StorageResize.message(for: error, action: .grow, stuck: stuck)
+                self.error = StorageResize.message(for: error, action: .grow, stuck: stuck,
+                                                   snapshotting: snapshotting || snapshotBusy)
             }
         }
     }
@@ -239,6 +242,7 @@ struct StorageSheet: View {
         saving = true
         error = nil
         index = nil
+        let snapshotting = snapshotBusy
         Task {
             defer { saving = false }
             do {
@@ -248,8 +252,14 @@ struct StorageSheet: View {
                 case .grow: break
                 }
             } catch {
-                self.error = StorageResize.message(for: error, action: action, stuck: stuck)
+                self.error = StorageResize.message(for: error, action: action, stuck: stuck,
+                                                   snapshotting: snapshotting || snapshotBusy)
             }
         }
     }
+
+    /// A snapshot of the device is taken or restored (it holds the
+    /// instance's lock, so the library refuses as busy; a rename or a
+    /// delete does not)
+    private var snapshotBusy: Bool { model.snapshots.holdsInstanceLock(image) }
 }

@@ -9,7 +9,9 @@
 // the runtime grows Android's filesystem at the next start
 // (runtime/README.md, Growing the userdata filesystem). Images without
 // root access for the runtime's resize2fs (the Play Store images) are not
-// offered the resize; a pending grow can be cancelled.
+// offered the resize; a pending grow can be cancelled. While a snapshot of
+// the device is taken or restored the library refuses a grow, a retry and
+// a cancel (busy: the instance's lock), and the sheet says why.
 import Foundation
 
 enum StorageResize {
@@ -188,15 +190,23 @@ enum StorageResize {
 
     /// The sheet's sentence for a failed action: the images library's
     /// error by its code (ImagesError), in the app's language; `stuck`: the
-    /// last run could not stop and still holds the disk until the app quits
-    static func message(for error: Error, action: Action, stuck: Bool) -> String {
+    /// last run could not stop and still holds the disk until the app quits;
+    /// `snapshotting`: a snapshot of the device was taken or restored
+    /// meanwhile (DeviceSnapshots.holdsInstanceLock), whose hold on the
+    /// instance's lock makes the library's busy
+    static func message(for error: Error, action: Action, stuck: Bool, snapshotting: Bool = false) -> String {
         if let e = error as? ImagesError {
             if e.isBusy {
-                return stuck
-                    ? String(localized: "Android could not stop on this device. Quit and reopen the app to change its storage.",
-                             comment: "Storage sheet: a run that could not stop holds the disk")
-                    : String(localized: "Android is running on this device: stop it first.",
-                             comment: "Storage sheet: the disk is in use")
+                if stuck {
+                    return String(localized: "Android could not stop on this device. Quit and reopen the app to change its storage.",
+                                  comment: "Storage sheet: a run that could not stop holds the disk")
+                }
+                if snapshotting {
+                    return String(localized: "A snapshot of this device is being taken or restored. Try again once it has finished.",
+                                  comment: "Storage sheet: a snapshot operation holds the instance's lock")
+                }
+                return String(localized: "Android is running on this device: stop it first.",
+                              comment: "Storage sheet: the disk is in use")
             }
             if e.isNoSpace {
                 return String(localized: "There is not enough free space for this size.",

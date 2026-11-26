@@ -240,8 +240,8 @@ struct GuestScreen: View {
                     .tint(Theme.accent)
                     .accessibilityIdentifier("guest.exportLogs")
             }
+            // centred on the screen (the panel at its edge draws over it)
             .padding(24)
-            .padding(.trailing, GuestPanelMetrics.width)
             .foregroundStyle(.white)
         case .stopped:
             Group {
@@ -265,8 +265,8 @@ struct GuestScreen: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
+                // centred on the screen, as the failure's
                 .padding(24)
-                .padding(.trailing, GuestPanelMetrics.width)
                 .foregroundStyle(.white)
                 .allowsHitTesting(false)
             }

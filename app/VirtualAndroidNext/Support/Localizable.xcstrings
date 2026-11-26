@@ -841,6 +841,17 @@
         }
       }
     },
+    "A resize of the device's storage has not finished yet. Try again once it has applied or has been cancelled (Storage, Resize)." : {
+      "comment" : "Snapshots: refused while a grow of the storage has not applied (pending, tried again or given up)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备存储空间的调整尚未完成。请在调整生效或取消后再试（“存储空间”中的“调整大小”）。"
+          }
+        }
+      }
+    },
     "A setting does not suit this image." : {
       "comment" : "Images library error (prepare); its own words follow",
       "localizations" : {
@@ -879,6 +890,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在处理设备的快照…"
+          }
+        }
+      }
+    },
+    "A snapshot of this device is being taken or restored. Try again once it has finished." : {
+      "comment" : "Storage sheet: a snapshot operation holds the instance's lock",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在拍摄或恢复此设备的快照。请等它完成后再试。"
           }
         }
       }

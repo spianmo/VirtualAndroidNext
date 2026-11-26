@@ -38,10 +38,12 @@ enum {
     VAN_IMG_ERR_FAILED = 1,     /* I/O, format or verification failure */
     VAN_IMG_ERR_CANCELLED = 2,  /* a progress callback returned false */
     VAN_IMG_ERR_ARGUMENT = 3,   /* invalid argument, or a request the instance refuses
-                                   (a snapshot id that does not exist) */
+                                   (a snapshot id that does not exist, a snapshot while
+                                   a storage resize is pending) */
     VAN_IMG_ERR_SPACE = 4,      /* the output buffer is too small (checked before any work) */
     VAN_IMG_ERR_BUSY = 5,       /* in use: a run holds the disk or the instance's lock
-                                   (Android is running), or another snapshot operation */
+                                   (Android is running), or another snapshot operation,
+                                   a prepare or a storage resize holds the lock */
     VAN_IMG_ERR_NO_SPACE = 6,   /* the volume has too little free space, or none left */
     VAN_IMG_ERR_OTHER_IMAGE = 7 /* the snapshot is of another image or revision than the instance */
 };
@@ -305,7 +307,11 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
  * (VAN_IMG_ERR_BUSY: the lock <instance>/instance.lock is held, by the
  * runtime while a guest runs; van_img_prepare refuses then too); restore
  * refuses a snapshot of another image or revision (VAN_IMG_ERR_OTHER_IMAGE).
- * Rename and delete work while the guest runs. */
+ * Create, restore and _check refuse while a grow of the userdata disk is
+ * pending (VAN_IMG_ERR_ARGUMENT, "a storage resize is pending":
+ * <instance>/userdata-grow.json exists; a start finishes the grow, or
+ * van_img_userdata_grow_cancel drops it). Rename and delete work while the
+ * guest runs. */
 
 typedef struct van_img_snapshots van_img_snapshots;
 
@@ -355,7 +361,8 @@ int van_img_snapshot_create(const char *instance_dir, const char *name, const ch
 int van_img_snapshot_restore(const char *instance_dir, const char *id, van_img_progress_fn progress,
                              void *ctx, van_img_error *err);
 /* The checks of _restore that need no lock, for a caller to make before it
- * stops the guest: VAN_IMG_ERR_ARGUMENT (no such snapshot),
+ * stops the guest: VAN_IMG_ERR_ARGUMENT (no such snapshot, a storage resize
+ * pending),
  * VAN_IMG_ERR_OTHER_IMAGE, VAN_IMG_ERR_FAILED (damaged: a file missing or
  * of another length than the manifest's). */
 int van_img_snapshot_check(const char *instance_dir, const char *id, van_img_error *err);
@@ -414,7 +421,10 @@ int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, v
 /* Grows userdata.img to new_size rounded up to a whole MiB (*out_size, may
  * be NULL) and records the filesystem's grow. VAN_IMG_ERR_ARGUMENT: no
  * disk yet, not larger, over 1 TiB, or the image encrypts the whole disk
- * or has no root access; VAN_IMG_ERR_BUSY: a run holds the disk;
+ * or has no root access; VAN_IMG_ERR_BUSY: a run holds the disk, or another
+ * holder has the instance's lock (a start, a prepare, a snapshot operation;
+ * _grow_retry and _grow_cancel too, which like the grow first complete a
+ * snapshot restore a crash interrupted);
  * VAN_IMG_ERR_NO_SPACE: the volume would keep less than the margin free
  * once the guest wrote the whole disk. */
 int van_img_userdata_grow(const char *instance_dir, uint64_t new_size, uint32_t flags, uint64_t *out_size,

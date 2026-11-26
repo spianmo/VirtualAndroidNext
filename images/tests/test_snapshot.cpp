@@ -5,8 +5,10 @@
 // rename, delete, restore, the restore's atomicity (an unreadable file, a
 // cancel, a failed and an interrupted swap, recovered also in a copy of the
 // instance, which has other inode numbers), the refusals (the instance's
-// lock, another revision, a state no swap leaves), a full volume as
-// DiskFull, the sparse copy and, on APFS, clones that share their blocks.
+// lock, another revision, a state no swap leaves, a pending grow of the
+// userdata disk), a grow after a crash in a restore's swap, a full volume
+// as DiskFull, the sparse copy and, on APFS, clones that share their
+// blocks.
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -34,6 +36,7 @@
 #include "van/images/prepare.hpp"
 #include "van/images/profile.hpp"
 #include "van/images/snapshot.hpp"
+#include "van/images/userdata.hpp"
 
 using namespace van::images;
 namespace fs = std::filesystem;
@@ -805,6 +808,235 @@ TEST(snapshot, refusals)
     CHECK_THROWS_WITH(create_snapshot(dir / "empty", {}), "not been prepared");
     CHECK_THROWS_WITH(create_snapshot(dir / "missing", {}), "no instance directory");
     CHECK(list_snapshots(dir / "missing").empty());
+}
+
+namespace {
+
+// A grow of the userdata disk, with the clone from before it where the
+// volume clones (userdata.hpp)
+void grow_disk(const fs::path &vm, std::uint64_t size)
+{
+    try {
+        grow_userdata(vm, size);
+    } catch (const Error &e) {
+        if (std::string(e.what()).find("cannot keep a copy") == std::string::npos)
+            throw;
+        GrowOptions o;
+        o.no_backup = true;
+        grow_userdata(vm, size, o);
+    }
+}
+
+// What the runtime does once the filesystem fills the grown disk: the clone
+// deleted, then the record
+void grow_applied(const fs::path &vm)
+{
+    std::optional<UserdataGrow> g = read_userdata_grow(vm);
+    CHECK(g.has_value());
+    if (!g->backup.empty())
+        fs::remove(vm / g->backup);
+    fs::remove(vm / kUserdataGrowName);
+}
+
+} // namespace
+
+// A pending grow of the userdata disk (images/README.md, Snapshots): create,
+// restore and check_snapshot() refuse (Refused, VAN_IMG_ERR_ARGUMENT)
+// before any work, the instance and its snapshots as they were; a cancel
+// after the refused restore cuts only the device's own growth, and the
+// snapshot restored after it is whole
+TEST(snapshot, refused_while_a_grow_is_pending)
+{
+    fs::path dir = vt::scratch("snapshot-grow");
+    Instance in = prepared(dir);
+    const fs::path disk = in.vm / kUserdataImageName;
+    constexpr std::uint64_t kMiB = 1ull << 20;
+    // a bigger device: grown to 160 MiB, its filesystem grown (data beyond
+    // the old 64 MiB), then its snapshot
+    grow_disk(in.vm, 160 * kMiB);
+    grow_applied(in.vm);
+    put(disk, 16 * kMiB, "snapshot head");
+    put(disk, 120 * kMiB, "snapshot tail");
+    Snapshot big = create_snapshot(in.vm, {});
+    CHECK_EQ(fs::file_size(big.dir / kUserdataImageName), 160 * kMiB);
+
+    // a data reset (a disk of 64 MiB anew), then a grow that waits for the
+    // next boot
+    PrepareSettings reset;
+    reset.userdata_mib = 64;
+    reset.reset_data = true;
+    prepare(in.image, in.vm, profiles(), reset);
+    CHECK_EQ(fs::file_size(disk), 64 * kMiB);
+    put(disk, 16 * kMiB, "device head!!");
+    grow_disk(in.vm, 96 * kMiB);
+    const std::string record = io::read_file(in.vm / kUserdataGrowName);
+    const auto before = state(in.vm);
+    const std::string device = sha1_file(disk);
+
+    try {
+        create_snapshot(in.vm, {});
+        CHECK(false);
+    } catch (const Refused &e) {
+        CHECK(std::string(e.what()).find("storage resize is pending") != std::string::npos);
+    }
+    try {
+        restore_snapshot(in.vm, big.id);
+        CHECK(false);
+    } catch (const Refused &e) {
+        CHECK(std::string(e.what()).find("storage resize is pending") != std::string::npos);
+    }
+    try {
+        check_snapshot(in.vm, big.id);
+        CHECK(false);
+    } catch (const Refused &) {
+    }
+    // the C API's code
+    van_img_error err;
+    char id[VAN_IMG_SNAPSHOT_ID_SIZE];
+    CHECK_EQ(van_img_snapshot_create(in.vm.c_str(), "pending", "test", nullptr, nullptr, id, sizeof id, &err),
+             VAN_IMG_ERR_ARGUMENT);
+    CHECK(std::string(err.message).find("storage resize is pending") != std::string::npos);
+    CHECK_EQ(van_img_snapshot_restore(in.vm.c_str(), big.id.c_str(), nullptr, nullptr, &err), VAN_IMG_ERR_ARGUMENT);
+    CHECK_EQ(van_img_snapshot_check(in.vm.c_str(), big.id.c_str(), &err), VAN_IMG_ERR_ARGUMENT);
+    CHECK(std::string(err.message).find("storage resize is pending") != std::string::npos);
+    // nothing changed: the instance's files, the record, the snapshots
+    CHECK(state(in.vm) == before);
+    CHECK_EQ(sha1_file(disk), device);
+    CHECK_EQ(io::read_file(in.vm / kUserdataGrowName), record);
+    CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(1));
+    CHECK(leftovers(in.vm).empty());
+    // the lock held too (a guest, a grow): in use, the record read only
+    // under the lock (no grow starts between the check and the work)
+    {
+        auto lock = InstanceLock::try_lock(in.vm);
+        CHECK(lock.has_value());
+        CHECK_THROWS_WITH(create_snapshot(in.vm, {}), "is in use");
+        CHECK_THROWS_WITH(restore_snapshot(in.vm, big.id), "is in use");
+        CHECK_EQ(van_img_snapshot_create(in.vm.c_str(), "pending", "test", nullptr, nullptr, id, sizeof id, &err),
+                 VAN_IMG_ERR_BUSY);
+        CHECK_EQ(van_img_snapshot_restore(in.vm.c_str(), big.id.c_str(), nullptr, nullptr, &err),
+                 VAN_IMG_ERR_BUSY);
+    }
+    CHECK(state(in.vm) == before);
+
+    // the cancel: the device's own disk back to its 64 MiB, its data kept
+    cancel_userdata_grow(in.vm, false);
+    CHECK_EQ(fs::file_size(disk), 64 * kMiB);
+    CHECK_EQ(get(disk, 16 * kMiB, 13), std::string("device head!!"));
+    // then the restore: the bigger device whole
+    restore_snapshot(in.vm, big.id);
+    CHECK_EQ(fs::file_size(disk), 160 * kMiB);
+    CHECK_EQ(get(disk, 16 * kMiB, 13), std::string("snapshot head"));
+    CHECK_EQ(get(disk, 120 * kMiB, 13), std::string("snapshot tail"));
+    CHECK(!read_userdata_grow(in.vm).has_value());
+
+    // a cancel that puts the copy from before the grow back, after a
+    // refused restore: the device's disk from before the grow, not the
+    // snapshot's
+    put(disk, 16 * kMiB, "before grow!!");
+    grow_disk(in.vm, 192 * kMiB);
+    put(disk, 16 * kMiB, "after grow!!!");
+    CHECK_THROWS_WITH(restore_snapshot(in.vm, big.id), "storage resize is pending");
+    if (!read_userdata_grow(in.vm)->backup.empty()) {
+        cancel_userdata_grow(in.vm, true);
+        CHECK_EQ(get(disk, 16 * kMiB, 13), std::string("before grow!!"));
+    } else {
+        cancel_userdata_grow(in.vm, false);
+        CHECK_EQ(get(disk, 16 * kMiB, 13), std::string("after grow!!!"));
+    }
+    CHECK_EQ(fs::file_size(disk), 160 * kMiB);
+    CHECK_EQ(get(disk, 120 * kMiB, 13), std::string("snapshot tail"));
+    CHECK(!read_userdata_grow(in.vm).has_value());
+    // without a pending grow both work again
+    create_snapshot(in.vm, {});
+    CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(2));
+}
+
+// A crash in a restore's swap (its journal written, the device's disk not
+// yet replaced), then a grow, a retry or a cancel: each first completes the
+// restore under the instance's lock (images/README.md, Growing the userdata
+// disk), so a grow's record is of the restored disk: a grow to less than
+// the snapshot's disk is refused, and a cancel after a larger one, also
+// across a prepare, leaves the snapshot's data whole
+TEST(snapshot, grow_completes_an_interrupted_restore)
+{
+    fs::path dir = vt::scratch("snapshot-grow-crash");
+    Instance in = prepared(dir);
+    const fs::path disk = in.vm / kUserdataImageName;
+    constexpr std::uint64_t kMiB = 1ull << 20;
+    // a bigger device (160 MiB, its filesystem grown) and its snapshot
+    grow_disk(in.vm, 160 * kMiB);
+    grow_applied(in.vm);
+    put(disk, 16 * kMiB, "snapshot head");
+    put(disk, 120 * kMiB, "snapshot tail");
+    Snapshot big = create_snapshot(in.vm, {});
+    const fs::path journal = in.vm / kSnapshotsDirName / (".restore-" + big.id) / snapshot_detail::kJournalName;
+    // after a data reset (64 MiB anew), its restore in a child process that
+    // ends at the swap's first rename (a crash)
+    const auto crashed_restore = [&] {
+        PrepareSettings reset;
+        reset.userdata_mib = 64;
+        reset.reset_data = true;
+        prepare(in.image, in.vm, profiles(), reset);
+        put(disk, 16 * kMiB, "device head!!");
+        const pid_t child = ::fork();
+        if (child == 0) {
+            try {
+                snapshot_detail::restore_snapshot_with(in.vm, big.id, {},
+                                                       [](const fs::path &, const fs::path &) { ::_exit(0); });
+            } catch (...) {
+            }
+            ::_exit(1);
+        }
+        int status = 0;
+        CHECK_EQ(::waitpid(child, &status, 0), child);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECK(fs::exists(journal));
+        CHECK_EQ(fs::file_size(disk), 64 * kMiB);
+        CHECK_EQ(get(disk, 16 * kMiB, 13), std::string("device head!!"));
+    };
+    const auto restored = [&] {
+        CHECK_EQ(fs::file_size(disk), 160 * kMiB);
+        CHECK_EQ(get(disk, 16 * kMiB, 13), std::string("snapshot head"));
+        CHECK_EQ(get(disk, 120 * kMiB, 13), std::string("snapshot tail"));
+        CHECK(!fs::exists(journal));
+        CHECK(leftovers(in.vm).empty());
+    };
+
+    // a grow to less than the snapshot's disk: the restore completed, then
+    // refused (not larger), no record
+    crashed_restore();
+    CHECK_THROWS_WITH(grow_disk(in.vm, 96 * kMiB), "not larger than 160 MiB");
+    restored();
+    CHECK(!read_userdata_grow(in.vm).has_value());
+
+    // a larger grow: its record of the restored disk; a prepare (the next
+    // start's), then a cancel: the snapshot's 160 MiB, its data whole
+    crashed_restore();
+    grow_disk(in.vm, 192 * kMiB);
+    CHECK(!fs::exists(journal));
+    CHECK_EQ(read_userdata_grow(in.vm)->from_bytes, 160 * kMiB);
+    prepare(in.image, in.vm, profiles(), {});
+    CHECK_EQ(fs::file_size(disk), 192 * kMiB);
+    cancel_userdata_grow(in.vm, false);
+    restored();
+    CHECK(!read_userdata_grow(in.vm).has_value());
+
+    // ... and a cancel that puts the copy from before the grow back: the
+    // snapshot's disk, not the device's
+    crashed_restore();
+    grow_disk(in.vm, 192 * kMiB);
+    cancel_userdata_grow(in.vm, !read_userdata_grow(in.vm)->backup.empty());
+    restored();
+    CHECK(!read_userdata_grow(in.vm).has_value());
+
+    // a retry and a cancel with no grow pending complete it too
+    crashed_restore();
+    CHECK_THROWS_WITH(retry_userdata_grow(in.vm), "no grow");
+    restored();
+    crashed_restore();
+    cancel_userdata_grow(in.vm, false);
+    restored();
 }
 
 TEST(snapshot, sparse_copy)
