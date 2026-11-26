@@ -84,12 +84,18 @@ public:
     LockedDisk(const LockedDisk &) = delete;
     LockedDisk &operator=(const LockedDisk &) = delete;
 
-    std::uint64_t size() const
+    std::uint64_t size() const { return static_cast<std::uint64_t>(stat_().st_size); }
+
+    // Its allocated bytes (the file is sparse)
+    std::uint64_t allocated() const { return static_cast<std::uint64_t>(stat_().st_blocks) * 512u; }
+
+    // "<device>:<inode>", the runtime's identity of a userdata disk
+    // (runtime/README.md, the guest's overlays' record)
+    std::string identity() const
     {
-        struct stat st {};
-        if (::fstat(fd_, &st) != 0)
-            throw Error("cannot stat " + path_.string() + ": " + std::strerror(errno));
-        return static_cast<std::uint64_t>(st.st_size);
+        const struct stat st = stat_();
+        return std::to_string(static_cast<unsigned long long>(st.st_dev)) + ":" +
+               std::to_string(static_cast<unsigned long long>(st.st_ino));
     }
 
     void resize(std::uint64_t size)
@@ -105,6 +111,14 @@ public:
     }
 
 private:
+    struct stat stat_() const
+    {
+        struct stat st {};
+        if (::fstat(fd_, &st) != 0)
+            throw Error("cannot stat " + path_.string() + ": " + std::strerror(errno));
+        return st;
+    }
+
     fs::path path_;
     int fd_ = -1;
 };
@@ -158,18 +172,39 @@ bool clone_unsupported(int e)
 
 // The image's /data is a dm-crypt device whose size its footer fixes
 // (full-disk encryption, API 28): boot.json's kernel features
-bool whole_disk_encryption(const fs::path &instance)
+bool whole_disk_encryption(const std::optional<BootInputs> &b)
+{
+    return b && std::find(b->kernel_features.begin(), b->kernel_features.end(), "dm_crypt") !=
+                    b->kernel_features.end();
+}
+
+// The image has no root access for the runtime's resize2fs: a Google Play
+// image (its package's tag names playstore), which is a user build without
+// su (runtime/README.md, Growing the userdata filesystem)
+bool without_root(const std::optional<BootInputs> &b)
+{
+    if (!b)
+        return false;
+    // "system-images;<api>;<tag>;<abi>"
+    const std::string &p = b->package;
+    const std::size_t a = p.find(';');
+    const std::size_t t = a == std::string::npos ? a : p.find(';', a + 1);
+    const std::size_t e = t == std::string::npos ? t : p.find(';', t + 1);
+    if (e == std::string::npos)
+        return false;
+    return p.substr(t + 1, e - t - 1).find("playstore") != std::string::npos;
+}
+
+std::optional<BootInputs> boot_inputs(const fs::path &instance)
 {
     std::error_code ec;
     const fs::path boot = instance / kBootJsonName;
     if (!fs::is_regular_file(boot, ec))
-        return false;
+        return std::nullopt;
     try {
-        const BootInputs b = BootInputs::load(boot);
-        return std::find(b.kernel_features.begin(), b.kernel_features.end(), "dm_crypt") !=
-               b.kernel_features.end();
+        return BootInputs::load(boot);
     } catch (const Error &) {
-        return false;
+        return std::nullopt;
     }
 }
 
@@ -191,7 +226,9 @@ void write_record(const fs::path &instance, const UserdataGrow &g)
     o.set("requested_at", g.requested_at);
     o.set("attempts", g.attempts);
     o.set("fs_bytes", static_cast<std::int64_t>(g.fs_bytes));
+    o.set("resized", g.resized);
     o.set("error", g.error);
+    o.set("reason", g.reason);
     io::write_file_atomic(instance / kUserdataGrowName, o.dump(2) + "\n");
 }
 
@@ -199,6 +236,35 @@ void remove_quietly(const fs::path &p)
 {
     std::error_code ec;
     fs::remove(p, ec);
+}
+
+// The runtime's record of the guest's overlays (<instance>/guest-cutout,
+// "<overlays> userdata=<device>:<inode>", runtime/README.md) names the
+// restored disk where it named the disk the clone replaced: the restored
+// data has the overlays that were in effect at the grow, and a record of
+// another file the runtime takes for a data reset's and drops
+void keep_overlay_record(const fs::path &instance, const std::string &was, const std::string &now)
+{
+    const fs::path record = instance / "guest-cutout";
+    std::error_code ec;
+    if (!fs::is_regular_file(record, ec))
+        return;
+    std::string text;
+    try {
+        text = io::read_file(record, 1 << 16);
+    } catch (const Error &) {
+        return;
+    }
+    const std::string key = " userdata=" + was;
+    const std::size_t at = text.find(key);
+    const std::size_t end = at == std::string::npos ? at : at + key.size();
+    if (at == std::string::npos || (end < text.size() && text[end] != '\n'))
+        return;
+    text.replace(at, key.size(), " userdata=" + now);
+    try {
+        io::write_file_atomic(record, text);
+    } catch (const Error &) {
+    }
 }
 
 UserdataState state_impl(const fs::path &instance)
@@ -215,12 +281,16 @@ UserdataState state_impl(const fs::path &instance)
     std::error_code ec;
     if (s.grow && !s.grow->backup.empty())
         s.backup = fs::is_regular_file(instance / s.grow->backup, ec);
-    s.fixed = whole_disk_encryption(instance);
+    const std::optional<BootInputs> boot = boot_inputs(instance);
+    s.fixed = whole_disk_encryption(boot);
+    s.no_root = without_root(boot);
     s.available = fs::is_directory(instance, ec) ? available_bytes(instance) : 0;
     if (s.exists) {
-        std::uint64_t most = s.size;
-        if (!s.fixed && s.available > kUserdataGrowMargin)
-            most += s.available - kUserdataGrowMargin;
+        // the guest may write the whole disk: its unallocated part counts
+        // against the free space as the growth does
+        std::uint64_t most = 0;
+        if (!s.fixed && !s.no_root && s.allocated + s.available > kUserdataGrowMargin)
+            most = s.allocated + s.available - kUserdataGrowMargin;
         most = std::min(most, kUserdataMaxBytes) / kUserdataGrowUnit * kUserdataGrowUnit;
         s.max_size = std::max(most, s.size);
     }
@@ -231,8 +301,11 @@ std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const 
 {
     const fs::path disk_path = instance / kUserdataImageName;
     LockedDisk disk(disk_path);
-    if (whole_disk_encryption(instance))
+    const std::optional<BootInputs> boot = boot_inputs(instance);
+    if (whole_disk_encryption(boot))
         throw Refused("this image encrypts its whole data disk, whose size cannot change");
+    if (without_root(boot))
+        throw Refused("this image has no root access (a Google Play image), which growing its filesystem needs");
     const std::uint64_t size = disk.size();
     if (new_size > kUserdataMaxBytes)
         throw Refused("the storage cannot be larger than " + bytes_text(kUserdataMaxBytes));
@@ -240,7 +313,10 @@ std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const 
     if (target <= size)
         throw Refused("storage can only grow: " + bytes_text(target) + " is not larger than " + bytes_text(size));
     const std::uint64_t available = available_bytes(instance);
-    const std::uint64_t need = (target - size) + options.margin;
+    // what the guest can still write: the growth and the disk's
+    // unallocated part (sparse)
+    const std::uint64_t allocated = disk.allocated();
+    const std::uint64_t need = (target > allocated ? target - allocated : 0) + options.margin;
     if (available < need)
         throw NoSpace("not enough free space: growing to " + bytes_text(target) + " needs " + bytes_text(need) +
                       " free (" + bytes_text(options.margin) + " of it kept free), " + bytes_text(available) +
@@ -265,8 +341,10 @@ std::uint64_t grow_impl(const fs::path &instance, std::uint64_t new_size, const 
     }
     g.to_bytes = target;
     g.requested_at = static_cast<std::int64_t>(std::time(nullptr));
+    // the tries start anew; fs_bytes and resized stay (cancel_size())
     g.attempts = 0;
     g.error.clear();
+    g.reason.clear();
     try {
         // the record first: a disk that grew always has one
         write_record(instance, g);
@@ -293,8 +371,10 @@ void retry_impl(const fs::path &instance)
     std::optional<UserdataGrow> g = read_userdata_grow(instance);
     if (!g)
         throw Refused("no grow of the storage is pending");
+    // fs_bytes and resized stay (cancel_size())
     g->attempts = 0;
     g->error.clear();
+    g->reason.clear();
     write_record(instance, *g);
 }
 
@@ -310,20 +390,18 @@ void cancel_impl(const fs::path &instance, bool restore)
         const fs::path backup = g->backup.empty() ? fs::path() : instance / g->backup;
         if (backup.empty() || !fs::is_regular_file(backup, ec))
             throw Refused("there is no copy of the storage from before the grow");
+        // the clone locked as well: it is the disk once renamed
+        LockedDisk restored(backup);
+        const std::string was = disk.identity();
         fs::rename(backup, disk_path, ec);
         if (ec)
             throw Error("cannot restore " + disk_path.string() + ": " + ec.message());
+        keep_overlay_record(instance, was, restored.identity());
         remove_quietly(instance / kUserdataGrowName);
         return;
     }
-    // the size the filesystem can have used: before any try the one it had,
-    // after tries the one measured last (never less than it had)
-    std::uint64_t keep = 0;
-    if (g->attempts == 0)
-        keep = g->from_bytes;
-    else if (g->fs_bytes > 0)
-        keep = std::max(g->from_bytes, round_up_mib(g->fs_bytes));
-    if (keep > 0 && keep < disk.size())
+    const std::uint64_t keep = g->cancel_size(disk.size());
+    if (keep < disk.size())
         disk.resize(keep);
     if (!g->backup.empty())
         remove_quietly(instance / g->backup);
@@ -331,6 +409,15 @@ void cancel_impl(const fs::path &instance, bool restore)
 }
 
 } // namespace
+
+std::uint64_t UserdataGrow::cancel_size(std::uint64_t size) const
+{
+    // the filesystem is unmeasured since a resize2fs started: it may fill
+    // the disk
+    if (resized && fs_bytes == 0)
+        return size;
+    return std::min(size, std::max(from_bytes, round_up_mib(fs_bytes)));
+}
 
 std::optional<UserdataGrow> read_userdata_grow(const fs::path &instance)
 {
@@ -349,7 +436,11 @@ std::optional<UserdataGrow> read_userdata_grow(const fs::path &instance)
         g.requested_at = v.get_int("requested_at", 0);
         g.attempts = static_cast<int>(std::clamp<std::int64_t>(v.get_int("attempts", 0), 0, 1000));
         g.fs_bytes = uint_member(v, "fs_bytes");
+        // a record from before the member: any try may have resized
+        const json::Value *resized = v.find("resized");
+        g.resized = resized ? v.get_bool("resized") : (g.attempts > 0 || g.fs_bytes > 0);
         g.error = v.get_string("error");
+        g.reason = v.get_string("reason");
         if (g.backup.find('/') != std::string::npos || g.backup == "." || g.backup == "..")
             throw Error(file.string() + ": backup is not a file name");
         return g;

@@ -55,12 +55,29 @@ struct UserdataGrow {
     std::uint64_t to_bytes = 0;      // the disk's size the filesystem grows to
     std::string backup;              // the clone's name in the instance; empty: none
     std::int64_t requested_at = 0;   // seconds since the epoch
-    int attempts = 0;                // the runtime's tries so far
-    std::uint64_t fs_bytes = 0;      // the filesystem's size after the last try; 0: not measured
+    int attempts = 0;                // the runtime's tries so far (a retry or a new grow: 0)
+    std::uint64_t fs_bytes = 0;      // the filesystem's size the runtime measured last; 0: not
+                                     // measured since its last resize2fs started
+    bool resized = false;            // a resize2fs of the runtime started under this record (kept
+                                     // by a retry and a new grow)
     std::string error;               // the last try's failure
+    std::string reason;              // its kind (kUserdataReason*); empty: none or unknown
 
     bool failed() const { return attempts >= kUserdataGrowAttempts; }
+    // The disk's size a cancel (without restore) leaves for a disk of size:
+    // what the filesystem can have used (from_bytes while no resize2fs
+    // started, else the measured fs_bytes, at least from_bytes; size while
+    // the filesystem is unmeasured since a resize2fs started)
+    std::uint64_t cancel_size(std::uint64_t size) const;
 };
+
+// The kinds of a try's failure the runtime records (reason)
+inline constexpr const char *kUserdataReasonNoSu = "no_su";              // the image has no su
+inline constexpr const char *kUserdataReasonNoRoot = "no_root";          // su gave no root
+inline constexpr const char *kUserdataReasonNoAnswer = "no_answer";      // the guest did not answer
+inline constexpr const char *kUserdataReasonUnsupported = "unsupported"; // /data cannot grow there
+inline constexpr const char *kUserdataReasonInterrupted = "interrupted"; // the run ended in resize2fs
+inline constexpr const char *kUserdataReasonResize = "resize_failed";    // resize2fs failed
 
 struct UserdataState {
     bool exists = false;             // userdata.img exists (the first prepare makes it)
@@ -69,8 +86,11 @@ struct UserdataState {
     std::optional<UserdataGrow> grow;
     bool backup = false;             // the record's clone exists
     bool fixed = false;              // the image cannot grow it (whole-disk encryption)
+    bool no_root = false;            // the image has no root access for the runtime's resize2fs
+                                     // (a Google Play image, a user build without su)
     std::uint64_t available = 0;     // the volume's free bytes
-    std::uint64_t max_size = 0;      // the largest size grow_userdata() accepts now
+    std::uint64_t max_size = 0;      // the largest size grow_userdata() accepts now: the disk's
+                                     // allocated bytes plus the free space less the margin
 };
 
 UserdataState userdata_state(const std::filesystem::path &instance);
@@ -87,9 +107,11 @@ struct GrowOptions {
 // Grows <instance>/userdata.img to new_size rounded up to a whole MiB and
 // records the filesystem's grow for the runtime; returns the new size.
 // Refused (Refused) when the disk does not exist, the size is not larger
-// or over kUserdataMaxBytes, or the image encrypts the whole disk; Busy
-// while a run holds the disk; NoSpace when the volume would keep less
-// than the margin free. The first grow of a record clones the disk
+// or over kUserdataMaxBytes, or the image encrypts the whole disk or has
+// no root access (no_root); Busy while a run holds the disk; NoSpace when
+// the volume would keep less than the margin free once the guest wrote the
+// whole disk (the growth and the disk's unallocated part, the file being
+// sparse). The first grow of a record clones the disk
 // (clonefile, FICLONE) into kUserdataBackupName; where that is impossible
 // it fails unless options.no_backup. A grow while one is pending keeps the
 // record's from_bytes and clone, raises to_bytes and starts its tries
@@ -102,11 +124,11 @@ std::uint64_t grow_userdata(const std::filesystem::path &instance, std::uint64_t
 void retry_userdata_grow(const std::filesystem::path &instance);
 
 // Drops the pending grow. restore: the clone replaces the disk (the data
-// goes back to the time of the grow; Refused without a clone). Otherwise
-// the disk shrinks back to the size the filesystem can have used (from_bytes
-// before any try; after tries the measured filesystem size, at least
-// from_bytes; unmeasured: unchanged) and the clone is deleted. No record:
-// nothing. Busy while a run holds the disk.
+// goes back to the time of the grow; Refused without a clone), and the
+// runtime's record of the guest's overlays for the disk (guest-cutout)
+// names the restored file. Otherwise the disk shrinks back to the size the
+// filesystem can have used (UserdataGrow::cancel_size()) and the clone is
+// deleted. No record: nothing. Busy while a run holds the disk.
 void cancel_userdata_grow(const std::filesystem::path &instance, bool restore);
 
 // Deletes the record and the clone (a data reset; prepare calls it).

@@ -305,12 +305,17 @@ boot (runtime/README.md, Growing the userdata filesystem). The disk:
   current one, at most 1 TiB (`Refused`, `VAN_IMG_ERR_ARGUMENT`); an
   instance whose boot.json has the kernel feature `dm_crypt` (API 28's
   full-disk encryption, whose footer fixes the size of /data) is refused,
-  as is an instance without a userdata disk;
+  as is an image without root access for the runtime's `resize2fs` (a
+  package tag naming `playstore`: the Play Store images are user builds
+  without su; `no_root`) and an instance without a userdata disk;
 - sparse: `ftruncate()` adds no allocated bytes;
 - with free space: the volume must keep `kUserdataGrowMargin` (2 GiB) free
-  after the growth (`NoSpace`, `VAN_IMG_ERR_NO_SPACE`); `userdata_state()`
-  gives the largest size accepted now (`max_size`: the size plus the free
-  space less the margin, whole MiB, at most 1 TiB);
+  once the guest wrote the whole disk, so the growth and the disk's
+  unallocated part count (`NoSpace`, `VAN_IMG_ERR_NO_SPACE`);
+  `userdata_state()` gives the largest size accepted now (`max_size`: the
+  allocated bytes plus the free space less the margin, whole MiB, at most
+  1 TiB, never below the size). Blocks the clone shares with the disk and
+  the guest overwrites later are not counted;
 - with a clone: the first grow of a record clones the disk
   (`clonefile()`, `FICLONE`) to `userdata.img.before-grow`, the state to go
   back to until the filesystem grew; where the file system cannot clone,
@@ -330,17 +335,24 @@ deletes it with the clone once the filesystem fills the disk.
 | `backup` | string | the clone's file name in the instance; empty: none |
 | `requested_at` | int | seconds since the epoch of the last grow |
 | `attempts` | int | the runtime's tries (`kUserdataGrowAttempts`, 3, then it gives up) |
-| `fs_bytes` | int | the filesystem's size the runtime measured at its last try; 0: none |
-| `error` | string | the last try's failure |
+| `fs_bytes` | int | the filesystem's size the runtime measured last; 0: not measured since its last `resize2fs` started |
+| `resized` | bool | a `resize2fs` of the runtime started under this record; never cleared (a record without it: true after any try) |
+| `error` | string | the last try's failure (English) |
+| `reason` | string | its kind: `no_su`, `no_root`, `no_answer`, `unsupported`, `interrupted` (the run ended in `resize2fs`), `resize_failed`; empty: none |
 
-A grow while one is pending raises `to_bytes`, keeps `from_bytes` and the
-clone and starts the tries anew. `retry_userdata_grow()` starts them anew.
+A grow while one is pending raises `to_bytes`, keeps `from_bytes`, the
+clone, `fs_bytes` and `resized` and starts the tries anew (`attempts` 0, no
+error). `retry_userdata_grow()` starts them anew the same way.
 `cancel_userdata_grow(restore)` drops the record: with `restore` the clone
-replaces the disk (what the guest wrote since is lost); otherwise the disk
-shrinks to what the filesystem can have used (`from_bytes` before any try;
-after tries the measured `fs_bytes` rounded up to a MiB, never below
-`from_bytes`; unmeasured: unchanged) and the clone is deleted. Both take
-the disk's lock.
+replaces the disk (what the guest wrote since is lost) and the runtime's
+record of the guest's overlays (`guest-cutout`, runtime/README.md), where it
+named the replaced file, names the restored one; otherwise the disk shrinks
+to what the filesystem can have used (`UserdataGrow::cancel_size()`,
+`grow_cancel_size`: `from_bytes` while no `resize2fs` started; then the
+measured `fs_bytes` rounded up to a MiB, never below `from_bytes`;
+unchanged while the filesystem is unmeasured since a `resize2fs` started)
+and the clone is deleted. Grow, retry and cancel take the disk's lock
+(`Busy` while a run holds it).
 
 ### boot.json
 

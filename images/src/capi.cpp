@@ -702,6 +702,7 @@ int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, v
         out->allocated = s.allocated;
         out->backup = s.backup;
         out->fixed = s.fixed;
+        out->no_root = s.no_root;
         out->available = s.available;
         out->max_size = s.max_size;
         out->margin = kUserdataGrowMargin;
@@ -713,8 +714,11 @@ int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, v
             out->grow_from = s.grow->from_bytes;
             out->grow_to = s.grow->to_bytes;
             out->grow_fs_bytes = s.grow->fs_bytes;
+            out->grow_resized = s.grow->resized;
+            out->grow_cancel_size = s.grow->cancel_size(s.size);
             out->grow_requested_at = s.grow->requested_at;
             std::snprintf(out->grow_error, sizeof out->grow_error, "%s", s.grow->error.c_str());
+            std::snprintf(out->grow_reason, sizeof out->grow_reason, "%s", s.grow->reason.c_str());
         }
     });
 }

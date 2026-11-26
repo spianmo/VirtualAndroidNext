@@ -854,6 +854,7 @@ int cmd_userdata(const Args &a)
         o.set("size", static_cast<std::int64_t>(u.size));
         o.set("allocated", static_cast<std::int64_t>(u.allocated));
         o.set("fixed", u.fixed);
+        o.set("no_root", u.no_root);
         o.set("available", static_cast<std::int64_t>(u.available));
         o.set("max_size", static_cast<std::int64_t>(u.max_size));
         o.set("backup", u.backup);
@@ -864,7 +865,10 @@ int cmd_userdata(const Args &a)
             g.set("attempts", u.grow->attempts);
             g.set("failed", u.grow->failed());
             g.set("fs_bytes", static_cast<std::int64_t>(u.grow->fs_bytes));
+            g.set("resized", u.grow->resized);
+            g.set("cancel_size", static_cast<std::int64_t>(u.grow->cancel_size(u.size)));
             g.set("error", u.grow->error);
+            g.set("reason", u.grow->reason);
             o.set("grow", std::move(g));
         } else {
             o.set("grow", nullptr);
@@ -879,12 +883,15 @@ int cmd_userdata(const Args &a)
     std::printf("userdata: %llu bytes, %llu allocated; at most %llu bytes now (%llu free)%s\n",
                 static_cast<unsigned long long>(u.size), static_cast<unsigned long long>(u.allocated),
                 static_cast<unsigned long long>(u.max_size), static_cast<unsigned long long>(u.available),
-                u.fixed ? "; the image's encryption fixes its size" : "");
+                u.fixed     ? "; the image's encryption fixes its size"
+                : u.no_root ? "; the image has no root access to grow its filesystem"
+                            : "");
     if (u.grow)
-        std::printf("grow: %llu -> %llu bytes, %d of %d tries%s%s%s%s\n",
+        std::printf("grow: %llu -> %llu bytes, %d of %d tries%s%s; a cancel leaves %llu bytes%s%s\n",
                     static_cast<unsigned long long>(u.grow->from_bytes),
                     static_cast<unsigned long long>(u.grow->to_bytes), u.grow->attempts, kUserdataGrowAttempts,
                     u.grow->failed() ? ", given up" : "", u.backup ? ", clone kept" : "",
+                    static_cast<unsigned long long>(u.grow->cancel_size(u.size)),
                     u.grow->error.empty() ? "" : "; last error: ", u.grow->error.c_str());
     return 0;
 }

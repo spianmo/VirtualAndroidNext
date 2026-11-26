@@ -307,18 +307,26 @@ typedef struct van_img_userdata_info {
     bool grow_failed;         /* ... and the runtime gave up after its tries */
     bool backup;              /* the copy from before the grow exists */
     bool fixed;               /* the image cannot grow it (whole-disk encryption) */
+    bool no_root;             /* the image has no root access for the runtime's resize2fs
+                                 (a Google Play image): it cannot grow either */
+    bool grow_resized;        /* a resize2fs of the runtime started for the pending grow */
     int32_t grow_attempts;    /* the runtime's tries of the pending grow */
     int32_t grow_max_attempts;
     uint64_t size;            /* userdata.img's length */
     uint64_t allocated;       /* its allocated bytes (sparse) */
     uint64_t grow_from;       /* the size before the pending grow */
     uint64_t grow_to;         /* the size the filesystem grows to */
-    uint64_t grow_fs_bytes;   /* the filesystem's size after the last try; 0: not measured */
+    uint64_t grow_fs_bytes;   /* the filesystem's size the runtime measured last; 0: not measured */
+    uint64_t grow_cancel_size;/* the size van_img_userdata_grow_cancel(restore false) leaves */
     int64_t grow_requested_at;/* seconds since the epoch */
     uint64_t available;       /* the volume's free bytes */
-    uint64_t max_size;        /* the largest size van_img_userdata_grow() accepts now */
-    uint64_t margin;          /* the free space a grow leaves on the volume */
-    char grow_error[256];     /* the runtime's last failure; "" without one */
+    uint64_t max_size;        /* the largest size van_img_userdata_grow() accepts now: the
+                                 allocated bytes plus the free space less the margin */
+    uint64_t margin;          /* the free space a grow leaves on the volume once the guest
+                                 wrote the whole disk */
+    char grow_error[256];     /* the runtime's last failure (English); "" without one */
+    char grow_reason[32];     /* its kind: "no_su", "no_root", "no_answer", "unsupported",
+                                 "interrupted", "resize_failed"; "" without one */
 } van_img_userdata_info;
 
 int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, van_img_error *err);
@@ -328,16 +336,18 @@ int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, v
 
 /* Grows userdata.img to new_size rounded up to a whole MiB (*out_size, may
  * be NULL) and records the filesystem's grow. VAN_IMG_ERR_ARGUMENT: no
- * disk yet, not larger, over 1 TiB, or the image encrypts the whole disk;
- * VAN_IMG_ERR_BUSY: a run holds the disk; VAN_IMG_ERR_NO_SPACE: the volume
- * would keep less than the margin free. */
+ * disk yet, not larger, over 1 TiB, or the image encrypts the whole disk
+ * or has no root access; VAN_IMG_ERR_BUSY: a run holds the disk;
+ * VAN_IMG_ERR_NO_SPACE: the volume would keep less than the margin free
+ * once the guest wrote the whole disk. */
 int van_img_userdata_grow(const char *instance_dir, uint64_t new_size, uint32_t flags, uint64_t *out_size,
                           van_img_error *err);
 /* The pending grow's tries start anew */
 int van_img_userdata_grow_retry(const char *instance_dir, van_img_error *err);
 /* Drops the pending grow: restore puts the copy from before the grow back
  * (what the guest wrote since is lost); otherwise the disk shrinks back to
- * what the filesystem can have used and the copy is deleted */
+ * what the filesystem can have used (grow_cancel_size) and the copy is
+ * deleted */
 int van_img_userdata_grow_cancel(const char *instance_dir, bool restore, van_img_error *err);
 
 #ifdef __cplusplus

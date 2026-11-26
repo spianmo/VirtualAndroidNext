@@ -215,7 +215,8 @@ def main() -> int:
           f"grow: {r.stdout!r}")
     u = json.loads(run(v + ["userdata", str(out), "--json"] + common, env=env).stdout or "{}")
     g = u.get("grow") or {}
-    check(g.get("from_bytes") == 64 << 20 and g.get("to_bytes") == 100 << 20 and g.get("attempts") == 0,
+    check(g.get("from_bytes") == 64 << 20 and g.get("to_bytes") == 100 << 20 and g.get("attempts") == 0
+          and g.get("resized") is False and g.get("cancel_size") == 64 << 20 and u.get("no_root") is False,
           f"userdata --json after the grow: {u}")
     r = run(v + ["grow", str(out), "--retry"] + common, env=env)
     run(v + ["grow", str(out), "--retry", "--cancel"] + common, expect=2, env=env)
