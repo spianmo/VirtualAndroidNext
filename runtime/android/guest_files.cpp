@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 
+#include "apk_profile.h"
 #include "guest_adb.h"
 #include "van/devices/virtio/vsock.h"
 #include "van/runtime/runtime.h"
@@ -1103,14 +1104,20 @@ bool host_mtime(int fd, uint32_t* mtime, uint64_t* size)
     return true;
 }
 
-// The host file's bytes to a guest path over an open sync session
-bool send_file(Op& op, Sync& s, int fd, uint64_t size, uint32_t mtime, const std::string& guest, std::string* why)
+// Bytes to a guest path over an open sync session: `next` fills a buffer
+// (0 at the end, -1 with the reason); `counted`: they are the operation's
+// copy (its progress, of `size`), else they go without a report (a small
+// file after the counted one)
+bool send_stream(Op& op, Sync& s, const std::function<ssize_t(char*, size_t, std::string*)>& next, uint64_t size,
+                 bool counted, uint32_t mtime, const std::string& guest, std::string* why)
 {
     Connection& c = s.connection();
-    op.phase = Phase::Copy;
-    op.total = size;
-    op.done = 0;
-    op.report();
+    if (counted) {
+        op.phase = Phase::Copy;
+        op.total = size;
+        op.done = 0;
+        op.report();
+    }
     // the file's mode as adb's host sends it (a regular file, 0644)
     // a FAIL the guest sent early (it could not create the file) is the
     // reason, also when the stream then closed under a write
@@ -1126,11 +1133,11 @@ bool send_file(Op& op, Sync& s, int fd, uint64_t size, uint32_t mtime, const std
     if (!c.write(sync::request(sync::kSend, send), why)) return refused(why);
     std::string buf(4 * sync::kDataMax, '\0');
     for (;;) {
-        const ssize_t n = ::read(fd, buf.data(), buf.size());
-        if (n < 0) return fail(std::string("reading the host file: ") + std::strerror(errno), why);
+        const ssize_t n = next(buf.data(), buf.size(), why);
+        if (n < 0) return false;
         if (n == 0) break;
         if (!c.write(sync::data(std::string_view(buf.data(), static_cast<size_t>(n))), why)) return refused(why);
-        op.done += static_cast<uint64_t>(n);
+        if (counted) op.done += static_cast<uint64_t>(n);
         if (!c.poll(why)) return refused(why);
         if (!c.in().empty()) break;
     }
@@ -1148,7 +1155,109 @@ bool send_file(Op& op, Sync& s, int fd, uint64_t size, uint32_t mtime, const std
     }
 }
 
+// The host file's bytes to a guest path over an open sync session
+bool send_file(Op& op, Sync& s, int fd, uint64_t size, uint32_t mtime, const std::string& guest, std::string* why)
+{
+    const auto next = [fd](char* buf, size_t len, std::string* reason) -> ssize_t {
+        const ssize_t n = ::read(fd, buf, len);
+        if (n < 0 && reason) *reason = std::string("reading the host file: ") + std::strerror(errno);
+        return n < 0 ? -1 : n;
+    };
+    return send_stream(op, s, next, size, true, mtime, guest, why);
+}
+
+// Bytes in memory (an install's .dm) to a guest path, without a report
+bool send_bytes(Op& op, Sync& s, std::string_view bytes, uint32_t mtime, const std::string& guest, std::string* why)
+{
+    size_t at = 0;
+    const auto next = [&](char* buf, size_t len, std::string*) -> ssize_t {
+        const size_t n = std::min(len, bytes.size() - at);
+        std::memcpy(buf, bytes.data() + at, n);
+        at += n;
+        return static_cast<ssize_t>(n);
+    };
+    return send_stream(op, s, next, bytes.size(), false, mtime, guest, why);
+}
+
+// The guest's API level (ro.build.version.sdk), 0 when it cannot be told
+int guest_api(Op& op)
+{
+    std::string out, why;
+    if (!run(op, "getprop ro.build.version.sdk", &out, &why)) return 0;
+    out = trimmed(out);
+    if (out.empty() || out.size() > 4 || !std::all_of(out.begin(), out.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+        return 0;
+    return std::atoi(out.c_str());
+}
+
+// What a .dm holds, for the log
+std::string dm_summary(const profile::DexMetadata& dm)
+{
+    char b[256];
+    std::snprintf(b, sizeof(b), "profile %03d: %u dex files, %u hot, %u startup, %u post-startup methods, %u classes",
+                  dm.version, dm.dexes, dm.hot, dm.startup, dm.post_startup, dm.classes);
+    return b;
+}
+
+// An install session of an APK and its .dm (the guest's copies): pm
+// install-create -r -t, install-write of base.apk and base.dm, then
+// install-commit, whose shell removes the .dm's copy (the APK's stays for
+// a plain install after a refused .dm). False when the guest did not
+// answer (why); else *committed says whether it reached the commit, and
+// *status and *out are pm's answer (the commit's, or the step that failed:
+// its session abandoned).
+bool install_session(Op& op, const std::string& apk, uint64_t apk_size, const std::string& dm, uint64_t dm_size,
+                     const std::string& filter, bool* committed, int* status, std::string* out, std::string* why)
+{
+    *committed = false;
+    if (!shell(op, "pm install-create -r -t " + filter, op.idle, status, out, why)) return false;
+    const uint64_t id = parse_session(*out);
+    if (*status != 0 || !id) {
+        if (*status == 0) *status = 1;
+        return true;
+    }
+    const std::string sid = std::to_string(id);
+    auto abandon = [&] {
+        const bool was = op.cleanup;
+        op.cleanup = true;
+        std::string ignored;
+        run(op, "pm install-abandon " + sid, nullptr, &ignored, milliseconds(5000));
+        op.cleanup = was;
+    };
+    const struct {
+        const char* name;
+        const std::string& path;
+        uint64_t size;
+    } parts[] = {{"base.apk", apk, apk_size}, {"base.dm", dm, dm_size}};
+    for (const auto& p : parts) {
+        // the APK's bytes go into the session's file: pm install's bound
+        if (!shell(op, "pm install-write -S " + std::to_string(p.size) + " " + sid + " " + p.name + " " + quote(p.path),
+                   op.install, status, out, why)) {
+            abandon();
+            return false;
+        }
+        if (*status != 0) {
+            abandon();
+            return true;
+        }
+    }
+    *committed = true;
+    return shell(op, "pm install-commit " + sid + "; rc=$?; rm -f -- " + quote(dm) + "; (exit $rc)", op.install,
+                 status, out, why);
+}
+
 }  // namespace
+
+uint64_t parse_session(std::string_view out)
+{
+    const size_t open = out.find("session [");
+    if (open == std::string_view::npos) return 0;
+    uint64_t id = 0;
+    size_t at = open + 9;
+    for (; at < out.size() && out[at] >= '0' && out[at] <= '9' && id < (1ull << 40); at++)
+        id = id * 10 + static_cast<uint64_t>(out[at] - '0');
+    return at > open + 9 && at < out.size() && out[at] == ']' ? id : 0;
+}
 
 void run_started(dv::VirtioVsock* vsock, uint32_t port, Runtime* rt)
 {
@@ -1490,15 +1599,40 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     }
     const auto t0 = Clock::now();
     static std::atomic<unsigned> serial{0};
-    const std::string tmp = "/data/local/tmp/van-install-" + std::to_string(::getpid()) + "-" +
-                            std::to_string(serial.fetch_add(1)) + ".apk";
+    const std::string stem = "/data/local/tmp/van-install-" + std::to_string(::getpid()) + "-" +
+                             std::to_string(serial.fetch_add(1));
+    const std::string tmp = stem + ".apk", tmp_dm = stem + ".dm";
     std::string why;
     std::string before;
     bool ok = run(op, "pm list packages -f", &before, &why);
-    // the copy in /data/local/tmp, which the installer reads
+    // a host APK's baseline profile as the .dm of the guest's ART version
+    profile::DexMetadata dm;
+    if (ok && fd >= 0) {
+        if (const int api = guest_api(op)) {
+            const profile::Reader read = [fd](uint64_t offset, void* buf, size_t len) {
+                size_t got = 0;
+                while (got < len) {
+                    const ssize_t n =
+                        ::pread(fd, static_cast<char*>(buf) + got, len - got, static_cast<off_t>(offset + got));
+                    if (n <= 0) return false;
+                    got += static_cast<size_t>(n);
+                }
+                return true;
+            };
+            dm = profile::make_dm(read, size, api);
+        } else {
+            dm.reason = "the guest's API level is not known";
+        }
+    } else if (ok) {
+        dm.reason = "the APK is the guest's file";
+    }
+    bool with_dm = !dm.dm.empty();
+    r.profile = with_dm ? dm_summary(dm) : dm.reason;
+    // the copies in /data/local/tmp, which the installer reads
     if (ok && fd >= 0) {
         Sync s(op);
-        ok = s.open(&why) && send_file(op, s, fd, size, mtime, tmp, &why);
+        ok = s.open(&why) && send_file(op, s, fd, size, mtime, tmp, &why) &&
+             (!with_dm || send_bytes(op, s, dm.dm, mtime, tmp_dm, &why));
     } else if (ok) {
         op.phase = Phase::Copy;
         op.report();
@@ -1509,11 +1643,15 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     }
     if (fd >= 0) ::close(fd);
     const double copied = seconds_since(t0);
-    if (!ok) {
-        r.message = why;
+    const std::string copies = quote(tmp) + " " + quote(tmp_dm);
+    auto remove_copies = [&] {
         op.cleanup = true;
         std::string ignored;
-        run(op, "rm -f -- " + quote(tmp), nullptr, &ignored, milliseconds(5000));
+        run(op, "rm -f -- " + copies, nullptr, &ignored, milliseconds(5000));
+    };
+    if (!ok) {
+        r.message = why;
+        remove_copies();
         return done(false);
     }
     op.phase = Phase::Install;
@@ -1523,23 +1661,42 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     std::string out;
     const auto t1 = Clock::now();
     const std::string filter = (flags & kInstallVerify) ? "--dexopt-compiler-filter verify " : "";
-    ok = shell(op, "pm install -r -t " + filter + quote(tmp) + "; rc=$?; rm -f -- " + quote(tmp) + "; (exit $rc)",
-               op.install, &status, &out, &why);
+    bool installed = false;  // pm's answer is in status and out
+    if (with_dm) {
+        bool committed = false;
+        ok = install_session(op, tmp, size, tmp_dm, dm.dm.size(), filter, &committed, &status, &out, &why);
+        const std::string code = install_code(out);
+        if (ok && committed && code != "INSTALL_FAILED_BAD_DEX_METADATA") {
+            installed = true;
+            remove_copies();
+            op.cleanup = false;
+        } else if (ok) {
+            // a session that failed before its commit, or a refused .dm:
+            // the plain install, as without a profile
+            const std::string words = code.empty() ? trimmed(plain_message(out)) : code;
+            r.profile = "the guest refused the .dm: " + (words.empty() ? "exit status " + std::to_string(status) : words);
+            if (op.rt) op.rt->log("android: files: %s; installing without it", r.profile.c_str());
+            with_dm = false;
+        }
+    }
+    if (ok && !installed)
+        ok = shell(op, "pm install -r -t " + filter + quote(tmp) + "; rc=$?; rm -f -- " + copies + "; (exit $rc)",
+                   op.install, &status, &out, &why);
     const double installing = seconds_since(t1);
     if (!ok) {
         r.message = why;
-        op.cleanup = true;
-        std::string ignored;
-        run(op, "rm -f -- " + quote(tmp), nullptr, &ignored, milliseconds(5000));
+        remove_copies();
         return done(false);
     }
+    r.dm = with_dm;
     r.message = plain_message(out);
     r.code = install_code(out);
     const bool success = status == 0 && out.find("Success") != std::string::npos;
     if (op.rt)
-        op.rt->log("android: files: install of a %.1f MiB APK%s: copied in %.1f s, pm install %.1f s: %s", mib(size),
-                   (flags & kInstallVerify) ? " (verify filter)" : "", copied, installing,
-                   success ? "Success" : (r.code.empty() ? "failed" : r.code.c_str()));
+        op.rt->log("android: files: install of a %.1f MiB APK%s %s (%s): copied in %.1f s, pm install %.1f s: %s",
+                   mib(size), (flags & kInstallVerify) ? " (verify filter)" : "",
+                   with_dm ? "with a .dm of its baseline profile" : "without a .dm", r.profile.c_str(), copied,
+                   installing, success ? "Success" : (r.code.empty() ? "failed" : r.code.c_str()));
     if (!success) {
         if (r.message.empty()) r.message = "pm install ended with status " + std::to_string(status);
         return done(false);
@@ -1559,6 +1716,9 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
         // installd's time limit ends it)
         std::string dump;
         if (run(op, "pm art dump " + quote(r.package), &dump, &why)) r.dexopt = parse_dexopt(dump);
+        if (op.rt)
+            op.rt->log("android: files: installed %s %s: dexopt %s", r.package.c_str(), r.version.c_str(),
+                       r.dexopt.empty() ? "unknown" : r.dexopt.c_str());
     }
     return done(true);
 }

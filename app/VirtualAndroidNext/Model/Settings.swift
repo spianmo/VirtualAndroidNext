@@ -718,6 +718,11 @@ struct LaunchOptions: Equatable, Sendable {
     /// nil: none
     var incomingCall: String?
     var incomingCallDelay: Double = 60
+    /// -VANOpenURL <file>: a file opened as another app's open-in hands it
+    /// over (relative: below Documents); -VANOpenURLInstall YES: Install
+    /// answered at once (ApkInbox)
+    var openURL: URL?
+    var openURLInstall = false
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -762,10 +767,20 @@ struct LaunchOptions: Equatable, Sendable {
         if defaults.object(forKey: "VANIncomingCallDelay") != nil {
             o.incomingCallDelay = min(max(defaults.double(forKey: "VANIncomingCallDelay"), 0), 3600)
         }
+        if let path = named("VANOpenURL") {
+            o.openURL = openURL(path)
+        }
+        o.openURLInstall = defaults.bool(forKey: "VANOpenURLInstall")
         return o
 #else
         return LaunchOptions()
 #endif
+    }
+
+    /// -VANOpenURL's value: an absolute path, or one below Documents
+    static func openURL(_ value: String,
+                        documents: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]) -> URL {
+        value.hasPrefix("/") ? URL(fileURLWithPath: value) : documents.appendingPathComponent(value)
     }
 
     /// -VANRepositoryURL's value: a URL (https or file), or a relative path,

@@ -1310,6 +1310,28 @@
         }
       }
     },
+    "Android did not start within %lld minutes." : {
+      "comment" : "Open in: the bound of the wait",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未在 %lld 分钟内启动。"
+          }
+        }
+      }
+    },
+    "Android did not start: %@" : {
+      "comment" : "Open in: the session's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 未能启动：%@"
+          }
+        }
+      }
+    },
     "Android did not stop. Close the app and open it again before the next start." : {
       "comment" : "Android failed; the runtime's reason follows",
       "localizations" : {
@@ -1604,6 +1626,17 @@
         }
       }
     },
+    "Android stopped before the app was installed." : {
+      "comment" : "Open in",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用安装完成前 Android 已停止。"
+          }
+        }
+      }
+    },
     "Android stopped while its storage was growing." : {
       "comment" : "Storage sheet: why the grow failed",
       "localizations" : {
@@ -1849,6 +1882,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 运行时可安装应用。"
+          }
+        }
+      }
+    },
+    "Apps opened in VirtualAndroid from other apps are installed on the device whose Android runs, else on the Device tab’s device. The file is deleted from VirtualAndroid afterwards." : {
+      "comment" : "Open in: the sheet's footnote",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从其他应用用 VirtualAndroid 打开的应用会安装到正在运行 Android 的设备上；若没有运行中的设备，则安装到“设备”标签页中的设备。安装后，VirtualAndroid 会删除该文件。"
           }
         }
       }
@@ -2711,6 +2755,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在复制到 Android…"
+          }
+        }
+      }
+    },
+    "Copying to Android…" : {
+      "comment" : "Open in: a state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在拷贝到 Android…"
+          }
+        }
+      }
+    },
+    "Copying to Android… %@" : {
+      "comment" : "Open in: a state; the share copied",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在拷贝到 Android… %@"
           }
         }
       }
@@ -3765,6 +3831,28 @@
         }
       }
     },
+    "Install All" : {
+      "comment" : "Open in: installs every file asked about",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部安装"
+          }
+        }
+      }
+    },
+    "Install Android Apps" : {
+      "comment" : "Open in: the sheet's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "安装 Android 应用"
+          }
+        }
+      }
+    },
     "Install failed." : {
       "comment" : "Install error; the library's reason follows",
       "localizations" : {
@@ -3772,6 +3860,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安装失败。"
+          }
+        }
+      }
+    },
+    "Install “%@” on %@?" : {
+      "comment" : "Open in: the question; the app, the device",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要在 %2$@ 上安装“%1$@”吗？"
           }
         }
       }
@@ -3824,6 +3923,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在 Android 中安装…"
+          }
+        }
+      }
+    },
+    "Installing…" : {
+      "comment" : "Open in: a state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在安装…"
           }
         }
       }
@@ -4138,6 +4248,17 @@
         }
       }
     },
+    "No Android device is installed. Install an image on the Images tab first." : {
+      "comment" : "Open in: no device",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安装 Android 设备。请先在“镜像”标签页安装一个镜像。"
+          }
+        }
+      }
+    },
     "No Face ID or Touch ID on this %@" : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -4370,6 +4491,17 @@
         }
       }
     },
+    "Not installed: %@" : {
+      "comment" : "Open in: a failure; the reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未安装：%@"
+          }
+        }
+      }
+    },
     "Not on Wi-Fi: Personal Hotspot is not supported; join a Wi-Fi network to use it" : {
       "comment" : "Developer section: the status with only Personal Hotspot's network",
       "localizations" : {
@@ -4587,6 +4719,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开"
+          }
+        }
+      }
+    },
+    "Open Android" : {
+      "comment" : "Open in: shows Android's screen",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Android"
           }
         }
       }
@@ -5019,6 +5162,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在重新启动…"
+          }
+        }
+      }
+    },
+    "Receiving the file…" : {
+      "comment" : "Open in: a state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在接收文件…"
           }
         }
       }
@@ -5810,6 +5964,17 @@
         }
       }
     },
+    "Starting Android…" : {
+      "comment" : "Open in: a state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在启动 Android…"
+          }
+        }
+      }
+    },
     "Starting…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6428,6 +6593,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法读取此文件。"
+          }
+        }
+      }
+    },
+    "The file could not be received: %@" : {
+      "comment" : "Open in: the system's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法接收此文件：%@"
           }
         }
       }
@@ -7579,6 +7755,17 @@
         }
       }
     },
+    "Waiting for other transfers…" : {
+      "comment" : "Open in: a state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在等待其他传输…"
+          }
+        }
+      }
+    },
     "Waiting for the transfers before it…" : {
       "comment" : "File browser: transfers",
       "localizations" : {
@@ -7586,6 +7773,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在等待前面的传输…"
+          }
+        }
+      }
+    },
+    "Waiting for your answer" : {
+      "comment" : "Open in: a state",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待你的选择"
           }
         }
       }
@@ -8039,6 +8237,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "vCPU 数"
+          }
+        }
+      }
+    },
+    "version %@" : {
+      "comment" : "Open in: an APK's versionName",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版本 %@"
           }
         }
       }

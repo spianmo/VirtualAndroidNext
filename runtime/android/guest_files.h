@@ -151,6 +151,9 @@ std::vector<std::pair<std::string, std::string>> parse_packages(std::string_view
 // `before` (an install's)
 std::vector<std::string> changed_packages(const std::vector<std::pair<std::string, std::string>>& before,
                                           const std::vector<std::pair<std::string, std::string>>& after);
+// pm install-create's session ("Success: created install session [N]"),
+// else 0
+uint64_t parse_session(std::string_view out);
 // pm's text without a Java stack trace's frames (an exception's message
 // stays)
 std::string plain_message(std::string_view out);
@@ -239,7 +242,12 @@ bool pull(const std::string& guest, const std::string& host, const Progress& pro
 
 // The install of an APK: the host's file, pushed to /data/local/tmp, or
 // the guest's file, copied there in the guest; pm install -r -t; the
-// copy removed either way
+// copy removed either way. A host APK with a usable baseline profile
+// (apk_profile.h) goes with the .dm made of it, pushed beside it, through
+// an install session (pm install-create -r -t, install-write of base.apk
+// and base.dm, install-commit); a session that fails before its commit,
+// or a commit that refuses the .dm (INSTALL_FAILED_BAD_DEX_METADATA), is
+// installed again without it
 inline constexpr uint32_t kInstallVerify = 1;  // --dexopt-compiler-filter verify (README: big APKs)
 
 struct InstallResult {
@@ -248,6 +256,8 @@ struct InstallResult {
     std::string message;  // pm's text ("Success", "Failure [...]") or the runtime's reason
     std::string code;     // INSTALL_FAILED_... when pm gave one
     std::string dexopt;   // its primary ABI's dexopt status (pm art dump: verify, speed-profile, run-from-apk...)
+    std::string profile;  // the .dm it went with ("015: ..."), or why none (apk_profile.h)
+    bool dm = false;      // it was installed with the .dm
 };
 bool install(const std::string& host, const std::string& guest, uint32_t flags, const Progress& progress,
              InstallResult* result);

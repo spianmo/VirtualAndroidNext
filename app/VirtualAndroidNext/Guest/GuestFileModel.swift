@@ -326,11 +326,26 @@ enum GuestInstallText {
 
 /// An APK's zip archive, read as far as the install needs it
 enum ApkArchive {
-    /// The uncompressed bytes of its dex code (the classes*.dex entries of
-    /// its zip directory; UInt64.max when their sizes add up past it), nil
+    /// What its zip directory says for the install
+    struct Contents: Equatable, Sendable {
+        /// The uncompressed bytes of its dex code (the classes*.dex
+        /// entries; UInt64.max when their sizes add up past it)
+        var dexBytes: UInt64
+        /// It has the Android Gradle plugin's baseline profile
+        /// (assets/dexopt/baseline.prof), of which the runtime makes the
+        /// install's .dm (runtime/README.md, The guest's files)
+        var baselineProfile: Bool
+    }
+
+    /// The uncompressed bytes of its dex code (Contents.dexBytes), nil
     /// when the file is no zip archive or its records point outside it.
     /// It reads the file: call it off the main actor.
-    static func dexBytes(_ url: URL) -> UInt64? {
+    static func dexBytes(_ url: URL) -> UInt64? { contents(url)?.dexBytes }
+
+    /// Its dex code's size and whether it has a baseline profile, nil when
+    /// the file is no zip archive or its records point outside it. It reads
+    /// the file: call it off the main actor.
+    static func contents(_ url: URL) -> Contents? {
         guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? h.close() }
         guard let size = try? h.seekToEnd(), size >= 22 else { return nil }
@@ -359,7 +374,7 @@ enum ApkArchive {
               (try? h.seek(toOffset: dirOffset)) != nil, let dirData = try? h.read(upToCount: Int(dirSize)),
               dirData.count == Int(dirSize) else { return nil }
         let dir = [UInt8](dirData)
-        var at = 0, total: UInt64 = 0
+        var at = 0, total: UInt64 = 0, profile = false
         for _ in 0..<count {
             guard at + 46 <= dir.count, le32(dir, at) == 0x0201_4b50 else { return nil }
             var usize = UInt64(le32(dir, at + 24))
@@ -380,18 +395,26 @@ enum ApkArchive {
                 let (sum, over) = total.addingReportingOverflow(usize)
                 total = over ? .max : sum
             }
+            if name == "assets/dexopt/baseline.prof" { profile = true }
             at += 46 + nameLen + extraLen + commentLen
         }
-        return total
+        return Contents(dexBytes: total, baselineProfile: profile)
     }
 
     /// Whether an install takes the verify compiler filter (van/vm.h
     /// VAN_VM_INSTALL_VERIFY): an iPhone's or iPad's install of an APK with
     /// at least 16 MiB of dex code (a guest file's, whose code is not read:
     /// at least 64 MiB in all), whose compile could run past installd's
-    /// time limit on the emulated CPU; never in the Simulator or on a Mac
-    static func installVerified(dexBytes: UInt64?, apkBytes: UInt64, device: Bool) -> Bool {
+    /// time limit on the emulated CPU, and of any host APK with a baseline
+    /// profile, whose .dm would make the install's dexopt a speed-profile
+    /// compile that was never measured on an iPhone (it stays verify, as
+    /// without a profile, and the .dm waits for the guest's background
+    /// dexopt: runtime/README.md, The guest's files); never in the
+    /// Simulator or on a Mac
+    static func installVerified(dexBytes: UInt64?, apkBytes: UInt64, baselineProfile: Bool = false,
+                                device: Bool) -> Bool {
         guard device else { return false }
+        if baselineProfile { return true }
         if let dexBytes { return dexBytes >= 16 << 20 }
         return apkBytes >= 64 << 20
     }

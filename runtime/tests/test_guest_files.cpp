@@ -21,7 +21,14 @@
 // kept going by its heartbeat, one that leaves something), free space, the
 // writes outside the storage refused; an install (the copy in
 // /data/local/tmp removed by the command's own rm, the package found by its
-// new path, its version), a refused one with pm's code;
+// new path, its version), a refused one with pm's code; an install with
+// the .dm of the APK's baseline profile (a synthetic APK: an install
+// session with base.apk and base.dm, profile 015 for API 37 and 010 for
+// API 30, the verify filter on the session, both copies removed; a .dm
+// the commit refuses and a failed write of it (the session abandoned) or
+// of the session's creation installed again without it; another failure
+// of the commit the install's; no profile, a guest file and an unknown
+// API level without a session);
 // a cancel from the progress, a stop of the run and a silent guest each
 // ending an operation within its bound; no run: refused at once. The
 // lanes, with the fake serving each connection on its own: listings, a
@@ -54,6 +61,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "apk_profile.h"
 #include "check.h"
 #include "fake_guest.h"
 #include "guest_adb.h"
@@ -65,6 +73,7 @@
 
 using namespace van::runtime::android;
 namespace fs = van::runtime::android::files;
+namespace prof = van::runtime::android::profile;
 namespace dv = van::devices::virtio;
 namespace vs = van::devices::virtio::vsock;
 using van_test::GuestVsock;
@@ -616,6 +625,51 @@ private:
             run_tail(tail);
             return rc(ok ? 0 : 1, pm_install);
         }
+        if (w.size() == 2 && w[0] == "getprop" && w[1] == "ro.build.version.sdk") {
+            return sdk.empty() ? rc(1) : rc(0, sdk + "\n");
+        }
+        if (w.size() >= 4 && w[0] == "pm" && w[1] == "install-create") {
+            // pm install-create -r -t [--dexopt-compiler-filter F]
+            if (!create_reply.empty()) return rc(1, create_reply);
+            session_filter = "speed-profile";
+            for (size_t i = 4; i + 1 < w.size(); i++)
+                if (w[i] == "--dexopt-compiler-filter") session_filter = w[i + 1];
+            session_parts.clear();
+            session = 1000 + ++installs_;
+            return rc(0, "Success: created install session [" + std::to_string(session) + "]\n");
+        }
+        if (w.size() == 7 && w[0] == "pm" && w[1] == "install-write" && w[2] == "-S") {
+            // pm install-write -S SIZE ID NAME PATH
+            const Node* n = find(w[6], true);
+            if (w[4] != std::to_string(session)) return rc(1, "java.lang.SecurityException: no session\n");
+            if (!n || std::to_string(n->data.size()) != w[3]) return rc(1, "Error: failed to write; bad size\n");
+            if (w[5] == fail_write) return rc(1, "Error: failed to write; " + w[5] + "\n");
+            session_parts[w[5]] = n->data;
+            return rc(0, "Success: streamed " + w[3] + " bytes\n");
+        }
+        if (w.size() >= 3 && w[0] == "pm" && w[1] == "install-commit") {
+            // pm install-commit ID; rc=$?; rm -f -- DM; (exit $rc)
+            std::vector<std::string> tail;
+            const auto semi = std::find(w.begin(), w.end(), ";");
+            if (semi != w.end()) tail.assign(semi + 1, w.end());
+            const bool open = w[2] == std::to_string(session) && session_parts.count("base.apk");
+            const bool ok = open && commit_reply.find("Success") != std::string::npos;
+            if (ok) {
+                committed_dm = session_parts.count("base.dm") ? session_parts["base.dm"] : std::string();
+                filter = session_filter;
+                if (!package_after.empty())
+                    packages_[package_after] = "/data/app/~~Zm9v" + std::to_string(++installs_) + "==/" + package_after +
+                                               "-YmF6==/base.apk";
+            }
+            session = 0;
+            run_tail(tail);
+            return rc(ok ? 0 : 1, open ? commit_reply : std::string("Failure [no session]\n"));
+        }
+        if (w.size() == 3 && w[0] == "pm" && w[1] == "install-abandon") {
+            abandoned.push_back(w[2]);
+            session = 0;
+            return rc(0, "Success\n");
+        }
         if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package") {
             return rc(0, "    versionName=2.5.1\n");
         }
@@ -663,7 +717,7 @@ private:
             return 0;
         }
         if (w[0] == "rm" && w.size() >= 4 && w[1] == "-f" && w[2] == "--") {
-            files.erase(w[3]);
+            for (size_t i = 3; i < w.size() && w[i] != "2>/dev/null"; i++) files.erase(w[i]);
             return 0;
         }
         if (w[0] == "mv") {
@@ -746,6 +800,16 @@ public:
     std::string installed_from;
     std::string filter;  // the last install's compiler filter
     uint32_t send_mode_ = 0;
+    // install sessions (pm install-create, -write, -commit, -abandon)
+    std::string sdk = "37";                    // getprop ro.build.version.sdk (empty: fails)
+    std::string create_reply;                  // non-empty: install-create fails with it
+    std::string fail_write;                    // the part whose install-write fails
+    std::string commit_reply = "Success\n";    // install-commit's answer
+    std::string committed_dm;                  // the last committed session's base.dm
+    std::vector<std::string> abandoned;        // the sessions abandoned
+    uint64_t session = 0;                      // the open session
+    std::string session_filter;
+    std::map<std::string, std::string> session_parts;
 
 private:
     std::map<std::string, std::string> packages_;
@@ -1262,6 +1326,204 @@ TEST(operations_over_the_guest_vsock)
     fs::run_stopping();
     ::unlink(host.c_str());
     ::unlink(back.c_str());
+}
+
+namespace {
+
+// A zip archive of stored entries (PKWARE's APPNOTE)
+std::string stored_zip(const std::vector<std::pair<std::string, std::string>>& entries)
+{
+    auto p16 = [](std::string& s, uint32_t v) {
+        s.push_back(static_cast<char>(v & 0xff));
+        s.push_back(static_cast<char>((v >> 8) & 0xff));
+    };
+    auto p32 = [&](std::string& s, uint32_t v) {
+        p16(s, v & 0xffff);
+        p16(s, v >> 16);
+    };
+    std::string z, dir;
+    for (const auto& [name, data] : entries) {
+        const uint32_t crc = prof::crc32(data), at = static_cast<uint32_t>(z.size());
+        const auto size = static_cast<uint32_t>(data.size());
+        p32(z, 0x04034b50);
+        for (uint32_t v : {10u, 0u, 0u, 0u, 0x21u}) p16(z, v);
+        p32(z, crc);
+        p32(z, size);
+        p32(z, size);
+        p16(z, static_cast<uint32_t>(name.size()));
+        p16(z, 0);
+        z += name + data;
+        p32(dir, 0x02014b50);
+        for (uint32_t v : {10u, 10u, 0u, 0u, 0u, 0x21u}) p16(dir, v);
+        p32(dir, crc);
+        p32(dir, size);
+        p32(dir, size);
+        for (uint32_t v : {static_cast<uint32_t>(name.size()), 0u, 0u, 0u, 0u}) p16(dir, v);
+        p32(dir, 0);
+        p32(dir, at);
+        dir += name;
+    }
+    const auto dir_at = static_cast<uint32_t>(z.size());
+    z += dir;
+    p32(z, 0x06054b50);
+    for (uint32_t v : {0u, 0u, static_cast<uint32_t>(entries.size()), static_cast<uint32_t>(entries.size())}) p16(z, v);
+    p32(z, static_cast<uint32_t>(dir.size()));
+    p32(z, dir_at);
+    p16(z, 0);
+    return z;
+}
+
+// An APK of a classes.dex (12 types, 20 methods) with a baseline profile
+// of version 010 for it (its checksum and method ids), or without one
+std::string apk_with_profile(bool with_profile)
+{
+    std::string dex("dex\n039\0", 8);
+    dex.resize(0x70, '\0');
+    dex[0x40] = 12;
+    dex[0x58] = 20;
+    dex += "code";
+    std::vector<std::pair<std::string, std::string>> e = {{"AndroidManifest.xml", "manifest"}, {"classes.dex", dex}};
+    if (with_profile) {
+        prof::Profile p;
+        prof::DexProfile d;
+        d.key = "classes.dex";
+        d.checksum = prof::crc32(dex);
+        d.method_ids = 20;
+        d.classes = {2, 5};
+        d.flags.assign(20, 0);
+        d.flags[1] = prof::kHot | prof::kStartup;
+        d.flags[7] = prof::kStartup | prof::kPostStartup;
+        p.dexes.push_back(d);
+        e.emplace_back(prof::kBaselineEntry, prof::write(p, prof::kVersionP));
+    }
+    return stored_zip(e);
+}
+
+// The .dm's primary.prof (its version and first bytes)
+std::string primary_prof(const std::string& dm)
+{
+    const prof::Reader read = [&dm](uint64_t offset, void* buf, size_t len) {
+        if (offset > dm.size() || len > dm.size() - offset) return false;
+        std::memcpy(buf, dm.data() + offset, len);
+        return true;
+    };
+    std::vector<prof::ZipEntry> entries;
+    std::string why, out;
+    if (!prof::zip_directory(read, dm.size(), &entries, &why) || entries.size() != 1 ||
+        entries[0].name != "primary.prof" || !prof::zip_read(read, dm.size(), entries[0], SIZE_MAX, &out, &why))
+        return "<bad>";
+    return out;
+}
+
+bool no_copies_left(const FakeAdbd& adbd)
+{
+    for (const auto& [path, node] : adbd.files)
+        if (path.rfind("/data/local/tmp/van-install-", 0) == 0) return false;
+    return true;
+}
+
+}  // namespace
+
+// Installs with a .dm of the APK's baseline profile: an install session
+// with base.apk and base.dm (015 for API 37, 010 for API 30), the copies
+// removed, the result's profile and dm; with the verify filter; a .dm the
+// guest refuses at the commit and a session whose .dm write fails (its
+// session abandoned) installed again without it; an APK without a
+// profile, a guest file and a guest whose API level is unknown installed
+// as before, without a session
+TEST(install_with_the_baseline_profile)
+{
+    fs::Bounds bounds;
+    bounds.idle = std::chrono::milliseconds(3000);
+    bounds.install = std::chrono::milliseconds(5000);
+    fs::set_bounds(bounds);
+    Rig rig;
+    FakeAdbd adbd;
+    REQUIRE(rig.g.probe());
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+    adbd.package_after = "dev.example.profiled";
+    const std::string host = temp_path("profiled.apk");
+    const std::string plain = temp_path("plain.apk");
+    REQUIRE(write_file(host, apk_with_profile(true)));
+    REQUIRE(write_file(plain, apk_with_profile(false)));
+    const fs::Progress none = [](fs::Phase, uint64_t, uint64_t) { return true; };
+    auto sessions = [&] {
+        return std::count_if(adbd.commands.begin(), adbd.commands.end(),
+                             [](const std::string& c) { return c.rfind("pm install-create", 0) == 0; });
+    };
+    fs::InstallResult r;
+    bool ok = false;
+
+    // API 37: profile 015 in base.dm
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
+    if (!ok) std::fprintf(stderr, "install: %s\n", r.message.c_str());
+    CHECK(ok && r.dm && r.message == "Success" && r.package == "dev.example.profiled");
+    CHECK(r.profile.rfind("profile 015: 1 dex files, 1 hot, 2 startup, 1 post-startup methods, 2 classes", 0) == 0);
+    CHECK(primary_prof(adbd.committed_dm).compare(0, 8, std::string("pro\0" "015\0", 8)) == 0);
+    CHECK(adbd.filter == "speed-profile" && r.dexopt == "speed-profile");
+    CHECK(sessions() == 1 && adbd.abandoned.empty() && no_copies_left(adbd));
+    bool streamed_apk = false, streamed_dm = false;
+    for (const auto& c : adbd.commands) {
+        streamed_apk |= c.rfind("pm install-write -S ", 0) == 0 && c.find(" base.apk '/data/local/tmp/van-install-") != std::string::npos;
+        streamed_dm |= c.rfind("pm install-write -S ", 0) == 0 && c.find(" base.dm '/data/local/tmp/van-install-") != std::string::npos &&
+                       c.find(".dm'") != std::string::npos;
+    }
+    CHECK(streamed_apk && streamed_dm);
+
+    // API 30: profile 010; the verify filter on the session
+    adbd.sdk = "30";
+    adbd.committed_dm.clear();
+    play(rig, adbd, [&] { ok = fs::install(host, "", fs::kInstallVerify, none, &r); });
+    CHECK(ok && r.dm && r.profile.rfind("profile 010", 0) == 0);
+    CHECK(primary_prof(adbd.committed_dm).compare(0, 8, std::string("pro\0" "010\0", 8)) == 0);
+    CHECK(adbd.filter == "verify" && r.dexopt == "verify" && no_copies_left(adbd));
+    adbd.sdk = "37";
+
+    // the commit refuses the .dm: installed again without it
+    adbd.commit_reply = "Failure [INSTALL_FAILED_BAD_DEX_METADATA: Invalid dex metadata file]\n";
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
+    CHECK(ok && !r.dm && r.message == "Success" && r.code.empty());
+    CHECK(r.profile == "the guest refused the .dm: INSTALL_FAILED_BAD_DEX_METADATA");
+    CHECK(adbd.installed_from.rfind("/data/local/tmp/van-install-", 0) == 0 && no_copies_left(adbd));
+    adbd.commit_reply = "Success\n";
+    // a commit's other failure is the install's
+    adbd.commit_reply = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]\n";
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
+    CHECK(!ok && r.code == "INSTALL_FAILED_VERSION_DOWNGRADE" && no_copies_left(adbd));
+    adbd.commit_reply = "Success\n";
+
+    // base.dm's write fails: the session abandoned, the plain install
+    adbd.fail_write = "base.dm";
+    const auto before = sessions();
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
+    CHECK(ok && !r.dm && r.profile.find("the guest refused the .dm: Error: failed to write") == 0);
+    CHECK(sessions() == before + 1 && adbd.abandoned.size() == 1u && no_copies_left(adbd));
+    adbd.fail_write.clear();
+    // install-create fails: the plain install
+    adbd.create_reply = "Error: java.lang.IllegalStateException: too many sessions\n";
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
+    CHECK(ok && !r.dm && r.profile.find("too many sessions") != std::string::npos && no_copies_left(adbd));
+    adbd.create_reply.clear();
+
+    // no profile, a guest file, an unknown API level: no session
+    const auto sessions_now = sessions();
+    play(rig, adbd, [&] { ok = fs::install(plain, "", 0, none, &r); });
+    CHECK(ok && !r.dm && r.profile == "no baseline profile");
+    adbd.add_file(kRoot + "/Download/profiled.apk", apk_with_profile(true));
+    play(rig, adbd, [&] { ok = fs::install("", "/sdcard/Download/profiled.apk", 0, none, &r); });
+    CHECK(ok && !r.dm && r.profile == "the APK is the guest's file");
+    adbd.sdk.clear();
+    play(rig, adbd, [&] { ok = fs::install(host, "", 0, none, &r); });
+    CHECK(ok && !r.dm && r.profile == "the guest's API level is not known");
+    CHECK(sessions() == sessions_now && no_copies_left(adbd));
+
+    CHECK(fs::parse_session("Success: created install session [1234567]\n") == 1234567u);
+    CHECK(fs::parse_session("Success: created install session []") == 0u);
+    CHECK(fs::parse_session("Error: no") == 0u);
+
+    fs::run_stopping();
+    ::unlink(host.c_str());
+    ::unlink(plain.c_str());
 }
 
 // The quick lane beside a transfer: listings (and a stat, the free space,

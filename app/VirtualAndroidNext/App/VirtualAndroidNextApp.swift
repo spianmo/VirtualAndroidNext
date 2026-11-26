@@ -11,6 +11,8 @@ struct VirtualAndroidNextApp: App {
     @StateObject private var model = AppModel.live(
         defaultSkin: UIDevice.current.userInterfaceIdiom == .phone ? AppSettings.fitSkin : AppSettings.defaultSkin)
     @StateObject private var guest = GuestSession()
+    // APK files opened from other apps (README.md, Open in)
+    @StateObject private var inbox = ApkInbox()
 
     init() {
 #if os(iOS) && DEBUG
@@ -29,6 +31,7 @@ struct VirtualAndroidNextApp: App {
                 .environmentObject(model)
                 .environmentObject(model.downloads)
                 .environmentObject(guest)
+                .environmentObject(inbox)
         }
     }
 }
@@ -57,6 +60,7 @@ struct RootView: View {
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var guest: GuestSession
+    @EnvironmentObject private var inbox: ApkInbox
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: AppTab = .library
     @State private var showGuest = false
@@ -85,6 +89,9 @@ struct RootView: View {
             await model.start(opened: opened)
         }
         .onAppear {
+            // APK files from other apps go to the device whose Android runs,
+            // else the Device tab's
+            inbox.device = AppApkDevice(model: model, session: guest)
             // a tap of one of Android's notifications: Android's screen, and
             // the notification opened in Android
             GuestNotificationTaps.shared.onOpen = { key in
@@ -101,7 +108,11 @@ struct RootView: View {
             switch phase {
             case .active: guest.scenePhase(.active)
             case .inactive: guest.scenePhase(.inactive)
-            default: guest.scenePhase(.background)
+            default:
+                guest.scenePhase(.background)
+                // iOS's copies of APKs no launch took (Open in); the debug
+                // launch's file may still wait for the images' list
+                inbox.sweepSystemInbox(keeping: model.launchOptions.openURL.map { [$0] } ?? [])
             }
         }
         // the "Fit this screen" display's size, before the first start
@@ -109,6 +120,20 @@ struct RootView: View {
         // a computer's question for ADB over the network, presented over
         // whatever is on screen
         .adbApprovalPresenter(guest.adbNetwork)
+        // an APK another app opened in this one (Files, Safari, Mail, the
+        // share sheet): asked about over whatever is on screen
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            inbox.receive(url)
+        }
+        .apkInstallPresenter(inbox) {
+            tab = .device
+            if guest.isActive { showGuest = true }
+        }
+        // the question names the device the files go to (a file opened
+        // at a cold start may come before the installed images are listed)
+        .onChange(of: model.vmImage?.dir) { _, _ in inbox.deviceChanged() }
+        .onChange(of: guest.isActive) { _, _ in inbox.deviceChanged() }
         .fullScreenCover(isPresented: $showGuest) {
             GuestScreen().environmentObject(guest).environmentObject(model)
         }
@@ -154,6 +179,17 @@ struct RootView: View {
             return
         }
         autoStart()
+        openLaunchFile()
+    }
+
+    /// -VANOpenURL <file> (Debug): the file as another app's open-in hands
+    /// it over (a path relative to Documents, or absolute; a file in
+    /// Documents/Inbox is moved, as iOS's copies are); -VANOpenURLInstall
+    /// YES answers Install at once
+    private func openLaunchFile() {
+        if let url = model.launchOptions.openURL {
+            inbox.receive(url, install: model.launchOptions.openURLInstall)
+        }
     }
 
     private func autoStart() {

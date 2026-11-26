@@ -1,6 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Android app" : {
+      "comment" : "The APK document type's name and the type's description (Files, the share sheet)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android app"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 应用"
+          }
+        }
+      }
+    },
     "CFBundleDisplayName" : {
       "comment" : "The app's name on the Home Screen",
       "extractionState" : "manual",

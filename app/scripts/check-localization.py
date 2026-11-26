@@ -13,7 +13,9 @@ catalogs  every key of the String Catalogs (Support/Localizable.xcstrings,
           specifiers.
 infoplist InfoPlist.xcstrings has exactly the localizable keys of
           Support/Info.plist (NS...UsageDescription, CFBundleDisplayName,
-          CFBundleName), each with an English value equal to the plist's
+          CFBundleName, and each document type's CFBundleTypeName and
+          imported type's UTTypeDescription, keyed by their own text),
+          each with an English value equal to the plist's
           (a value naming a build setting, $(...), is not compared): the
           catalog's English is what iOS shows, so a usage string changed in
           one place alone fails.
@@ -219,6 +221,14 @@ def check_infoplist(plist: Path, catalog: Path) -> list[str]:
         return [f"{catalog}: cannot read: {e}"]
     problems = []
     wanted = {k: v for k, v in info.items() if PLIST_LOCALIZED.match(k) and isinstance(v, str)}
+    # a document type's name and an imported type's description: iOS looks
+    # them up with their own text as the key
+    for array, field in (("CFBundleDocumentTypes", "CFBundleTypeName"), ("UTImportedTypeDeclarations", "UTTypeDescription")):
+        entries = info.get(array)
+        for t in entries if isinstance(entries, list) else []:
+            text = t.get(field) if isinstance(t, dict) else None
+            if isinstance(text, str) and text:
+                wanted[text] = text
     for key in sorted(wanted):
         if key not in strings:
             problems.append(f"{catalog.name}: {key!r} of Info.plist is not in the catalog")
