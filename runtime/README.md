@@ -25,7 +25,7 @@ the fault hook).
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, the instance's lock, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
 | `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
@@ -216,6 +216,25 @@ the kernel's host (`KernelServices::prefault_ram()`: Darwin wires and
 unwires them, Linux `MADV_POPULATE_WRITE`, without changing them or
 counting them twice), while the kernel boots (`van-rt: working set: read
 ahead ...`). A file of another format, RAM size or host page is ignored.
+
+## The instance's lock
+
+A start holds its instance's lock, `flock(2)` of `<instance>/instance.lock`
+(exclusive, never waiting; images/README.md, Snapshots), while its runs use
+the instance's disks: `van_vm_start()` takes it after planning the start
+and fails while another holder has it (`the instance <dir> is in use (its
+snapshot is being taken or restored, or another guest runs it)`), and the
+boot thread lets go of it after the last run, before it reports `STOPPED`
+or `FAILED` (an embedder may prepare the instance as soon as it reads
+them), once no vCPU of the runs is left (a run whose vCPU never stopped
+keeps it for the process, as it keeps `kernel.log` open). `van-run` holds it
+while it runs, and its kernel process holds it too: the spawn puts a copy of
+the lock's descriptor on descriptor 10, which stays across the kernel's exec
+at a guest reboot, so the instance stays locked until both have exited, also
+when `van-run` itself is killed (`src/instance_lock_spawn.h`). So the
+images library's prepare and snapshots refuse to write, take or restore an
+instance's storage while its guest runs (`src/instance.h`,
+`lock_instance()`; `runtime-config`).
 
 ## Interrupts (`van,uml-intc`)
 

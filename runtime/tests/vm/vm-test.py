@@ -58,7 +58,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
-               [--display-change | --files | --grow]
+               [--display-change | --files | --grow | --snapshots]
 
 runtime-vm-darwin-display (--display-change) checks instead the display
 across starts of one process: the instance prepared at 720x1280 boots
@@ -110,6 +110,18 @@ it grows the disk (the record and the clone kept); the start after it
 in the same process boots, the runtime logs "/data grew" (no failed
 try), df /data is larger than before and at least 90% of 4 GiB, the
 marker reads back, and the record and the clone are gone.
+
+runtime-vm-darwin-snapshots (--snapshots) checks a cold snapshot of the
+instance's storage (images/README.md, Snapshots) across starts of one
+process: the instance boots and a marker file with a random token is
+written to the shared storage and synced; while the guest runs, vanimg
+snapshot create and restore refuse (exit 4, "in use": the runtime holds
+the instance's lock); stopped, a snapshot is taken (its manifest lists the
+four files; on APFS they are clones that share every block: no bytes of
+its own); the instance boots with the marker, the marker is deleted and
+the guest stopped (on APFS the snapshot now holds blocks of its own); the
+snapshot is restored and the instance boots with the marker back, its
+token unchanged; the snapshot is deleted.
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -1200,6 +1212,119 @@ def check_lanes(probe: Probe, host: str, folder: str) -> None:
     os.remove(src)
 
 
+def snapshots_check(args, data: str) -> int:
+    """runtime-vm-darwin-snapshots: a cold snapshot of the instance's
+    storage restored (module docstring)"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    marker = "/storage/emulated/0/Download/van-snapshot-marker.txt"
+    token = os.urandom(8).hex()
+
+    def vanimg(*a: str, expect: int = 0) -> subprocess.CompletedProcess:
+        r = subprocess.run([args.vanimg, *a], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
+        if r.returncode != expect:
+            raise Failure(f"vanimg {' '.join(a[:2])}: exit {r.returncode}, not {expect}: "
+                          f"{(r.stderr or r.stdout).strip()[-500:]}")
+        return r
+
+    def prepare(reset: bool) -> None:
+        vanimg("prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim", "--hw-timeout-multiplier",
+               "20", "--selinux", "enforcing", *(["--reset-data"] if reset else []))
+
+    def usage(sid: str) -> tuple[int, int]:
+        f = vanimg("snapshot", "usage", vm, sid).stdout.split()
+        return int(f[1]), int(f[3])
+
+    prepare(True)
+    # an earlier run's snapshots (--reset-data keeps them)
+    for old in json.loads(vanimg("snapshot", "list", vm, "--json").stdout):
+        vanimg("snapshot", "delete", vm, old["id"])
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+
+    def boot(what: str) -> None:
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout, t0)
+        guest.boot(600)
+        log(f"{what}: booted in {time.monotonic() - t0:.0f} s")
+
+    def stop(what: str) -> None:
+        reply = probe.call("stop 60000", timeout=90)
+        if probe.info()["state"] != "0":
+            raise Failure(f"{what}: not stopped: {reply}")
+
+    def marker_text() -> str:
+        return guest.sh(f"cat {marker} 2>/dev/null; true").strip()
+
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        boot("first boot")
+        # the shared storage is mounted a while after the boot completed
+        guest.wait("the marker written to the shared storage",
+                   lambda: guest.sh(f"echo {token} > {marker} && sync && cat {marker} 2>/dev/null; true").strip()
+                   == token, 180, 3)
+        # the guest runs: the runtime holds the instance's lock
+        r = vanimg("snapshot", "create", vm, expect=4)
+        if "in use" not in r.stderr:
+            raise Failure(f"snapshot create while the guest runs: {r.stderr.strip()!r}")
+        vanimg("snapshot", "restore", vm, "20990101-000000-000-0000", expect=4)
+        log("while the guest runs: snapshot create and restore refused (in use)")
+        stop("first boot")
+
+        r = vanimg("snapshot", "create", vm, "--name", "with the marker")
+        sid = r.stdout.split()[1]
+        snaps = json.loads(vanimg("snapshot", "list", vm, "--json").stdout)
+        if len(snaps) != 1 or snaps[0]["id"] != sid or \
+                snaps[0]["files"] != ["userdata.img", "cache.img", "metadata.img", "instance.json"]:
+            raise Failure(f"snapshot list: {snaps}")
+        allocated, own = usage(sid)
+        log(f"snapshot {sid}: {snaps[0]['size']} bytes, {allocated} allocated, {own} its own, "
+            f"{'cloned' if snaps[0]['cloned'] else 'copied'}")
+        if snaps[0]["cloned"] and own != 0:
+            raise Failure(f"a fresh clone holds {own} bytes of its own")
+
+        prepare(False)
+        boot("after the snapshot")
+        guest.wait("the marker after the snapshot", lambda: marker_text() == token, 180, 3)
+        # (the shared storage's FUSE daemon may still be settling: removed
+        # again until it is gone)
+        guest.wait("the marker removed",
+                   lambda: guest.sh(f"rm -f {marker}; sync; ls {marker} 2>/dev/null; true").strip() == "", 120, 3)
+        stop("marker removed")
+        allocated, own = usage(sid)
+        log(f"snapshot {sid} after the device wrote: {own} bytes its own")
+        if snaps[0]["cloned"] and own <= 0:
+            raise Failure("the snapshot shares every block although the device wrote")
+
+        r = vanimg("snapshot", "restore", vm, sid)
+        log(r.stdout.strip())
+        prepare(False)
+        boot("after the restore")
+        guest.wait("the marker back after the restore", lambda: marker_text() == token, 180, 3)
+        log("after the restore: the marker is back with its token")
+        stop("after the restore")
+        vanimg("snapshot", "delete", vm, sid)
+        if json.loads(vanimg("snapshot", "list", vm, "--json").stdout):
+            raise Failure("the snapshot is still listed after its deletion")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        if probe.p.poll() is not None:
+            log(f"the probe ended with status {probe.p.returncode}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
 def files_check(args, data: str) -> int:
     """runtime-vm-darwin-files: the guest's files of van/vm.h (module
     docstring)"""
@@ -1621,6 +1746,7 @@ def main() -> int:
     ap.add_argument("--files", action="store_true", help="runtime-vm-darwin-files' checks")
     ap.add_argument("--grow", action="store_true", help="runtime-vm-darwin-grow's checks")
     ap.add_argument("--pause", type=float, default=0, help="runtime-vm-darwin-pause's checks, paused this long (s)")
+    ap.add_argument("--snapshots", action="store_true", help="runtime-vm-darwin-snapshots' checks")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -1638,6 +1764,8 @@ def main() -> int:
         return grow_check(args, data)
     if args.pause:
         return pause_check(args, data)
+    if args.snapshots:
+        return snapshots_check(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],

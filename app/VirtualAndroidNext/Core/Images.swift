@@ -688,3 +688,155 @@ enum ImageStore {
         van_img_license_accepted(store.path, licenseID, textSHA1)
     }
 }
+
+/// A snapshot of a virtual device's storage (images/README.md, Snapshots):
+/// its disks and serial number as its guest left them at a stop
+struct DeviceSnapshot: Identifiable, Hashable, Sendable {
+    /// "20261126-093012-345-1a2b", its directory's name
+    var id: String
+    var name: String
+    var created: Date
+    var storeID: String
+    var revision: Int
+    var creator: String
+    /// Every file a clone: it shares its blocks with the device's files
+    /// until either is written
+    var cloned: Bool
+    /// The files' lengths
+    var size: UInt64
+    /// The files' allocated bytes when it was taken
+    var allocated: UInt64
+    var files: [String]
+
+    init(id: String, name: String, created: Date, storeID: String = "", revision: Int = 0, creator: String = "",
+         cloned: Bool = true, size: UInt64 = 0, allocated: UInt64 = 0, files: [String] = []) {
+        self.id = id
+        self.name = name
+        self.created = created
+        self.storeID = storeID
+        self.revision = revision
+        self.creator = creator
+        self.cloned = cloned
+        self.size = size
+        self.allocated = allocated
+        self.files = files
+    }
+
+    init(_ i: van_img_snapshot_info, files: [String]) {
+        id = cString(i.id)
+        name = cString(i.name)
+        created = Date(timeIntervalSince1970: TimeInterval(i.created))
+        storeID = cString(i.store_id)
+        revision = Int(i.revision)
+        creator = cString(i.creator)
+        cloned = i.cloned
+        size = i.size
+        allocated = i.allocated
+        self.files = files
+    }
+}
+
+/// The space a snapshot takes now
+struct SnapshotUsage: Equatable, Sendable {
+    var allocated: UInt64
+    /// Bytes only the snapshot holds (what deleting it frees); nil where the
+    /// system cannot tell
+    var own: UInt64?
+}
+
+/// Why a snapshot operation failed, as the app tells it
+enum SnapshotFailure: Equatable, Sendable {
+    /// The device's guest runs (the instance's lock is held)
+    case inUse
+    /// The snapshot is of another image or revision
+    case otherImage
+    /// The volume is full
+    case diskFull
+    case cancelled
+    /// Anything else: the library's message
+    case other(String)
+
+    init(_ e: Error) {
+        guard let e = e as? ImagesError else {
+            self = .other(e.localizedDescription)
+            return
+        }
+        switch e.code {
+        case Int32(VAN_IMG_ERR_BUSY): self = .inUse
+        case Int32(VAN_IMG_ERR_OTHER_IMAGE): self = .otherImage
+        case Int32(VAN_IMG_ERR_NO_SPACE): self = .diskFull
+        case Int32(VAN_IMG_ERR_CANCELLED): self = .cancelled
+        default: self = .other(e.message)
+        }
+    }
+}
+
+/// The snapshots of an instance directory (van_img_snapshot*). Every call
+/// may take long (a copy where the volume cannot clone): call them off the
+/// main actor.
+enum Snapshots {
+    /// Newest first; none for an instance without any (or not made yet)
+    static func list(instance: URL) throws -> [DeviceSnapshot] {
+        var err = van_img_error()
+        guard let l = van_img_snapshots_open(instance.path, &err) else { throw ImagesError(err) }
+        defer { van_img_snapshots_free(l) }
+        var out: [DeviceSnapshot] = []
+        for i in 0..<van_img_snapshots_count(l) {
+            var info = van_img_snapshot_info()
+            guard van_img_snapshots_get(l, i, &info) else { continue }
+            var files: [String] = []
+            for j in 0..<info.file_count {
+                var name: UnsafePointer<CChar>?
+                if van_img_snapshots_file(l, i, j, &name, nil) { files.append(cString(name)) }
+            }
+            out.append(DeviceSnapshot(info, files: files))
+        }
+        return out
+    }
+
+    /// Takes a snapshot of the stopped instance; returns its id
+    static func create(instance: URL, name: String, creator: String,
+                       progress: ImagesProgress? = nil) throws -> String {
+        var err = van_img_error()
+        var id = [CChar](repeating: 0, count: Int(VAN_IMG_SNAPSHOT_ID_SIZE))
+        let rc = withProgress(progress) { fn, ctx in
+            van_img_snapshot_create(instance.path, name, creator, fn, ctx, &id, id.count, &err)
+        }
+        try check(rc, err)
+        return cString(id)
+    }
+
+    static func restore(instance: URL, id: String, progress: ImagesProgress? = nil) throws {
+        var err = van_img_error()
+        let rc = withProgress(progress) { fn, ctx in
+            van_img_snapshot_restore(instance.path, id, fn, ctx, &err)
+        }
+        try check(rc, err)
+    }
+
+    /// The restore's checks that need no lock (the snapshot there, of the
+    /// instance's image and revision, not damaged), for a caller to make
+    /// before it stops the guest
+    static func checkRestore(instance: URL, id: String) throws {
+        var err = van_img_error()
+        try check(van_img_snapshot_check(instance.path, id, &err), err)
+    }
+
+    static func rename(instance: URL, id: String, to name: String) throws {
+        var err = van_img_error()
+        try check(van_img_snapshot_rename(instance.path, id, name, &err), err)
+    }
+
+    static func delete(instance: URL, id: String) throws {
+        var err = van_img_error()
+        try check(van_img_snapshot_delete(instance.path, id, &err), err)
+    }
+
+    static func usage(instance: URL, id: String) throws -> SnapshotUsage {
+        var err = van_img_error()
+        var allocated: UInt64 = 0
+        var own: Int64 = -1
+        try check(van_img_snapshot_usage(instance.path, id, &allocated, &own, &err), err)
+        return SnapshotUsage(allocated: allocated, own: own >= 0 ? UInt64(own) : nil)
+    }
+}

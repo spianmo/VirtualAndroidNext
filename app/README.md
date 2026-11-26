@@ -126,7 +126,23 @@ lock holds the disk, rounded up to a whole MiB and measured with its
 pending grow, kept by a prepare, retry and cancel busy under the lock,
 then retried and cancelled, a Play Store image refused),
 `CatalogModelTests`' support reasons (each kind of the fixture's said in
-the app's words), `InstallPipelineTests`' device tests (a device's RAM in
+the app's words), `DeviceSnapshotsTests` (a device's snapshots through
+`DeviceSnapshots` on the synthetic image: taken with the date as the
+default name, listed with their manifest's image and files, the row's
+summary, a fresh clone with nothing of its own and an older one with the
+blocks the device wrote over, renamed and a control character refused,
+restored with the userdata's marker back and kept, the device's usage
+without its snapshots, the log lines; the instance's lock refusing take,
+restore and the start's prepare, another revision refused, each in the
+app's words; Erase keeping them and a restore bringing the data back, the
+image's deletion taking them; the free-space rule; the launch arguments
+and their actions; with Android running, a stand-in session holding the
+instance's lock as the runtime does: take and restore stop it once and
+wait for the stop, a guest of another device is left alone, one that does
+not stop fails the take in the app's words, and too little free space,
+another revision and a damaged snapshot are refused before the stop, with
+Android still running; the listing's free space and the low-space
+warning), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends;
 a prepare without profiles: the library's English as the session log's
@@ -525,7 +541,8 @@ guest), development-signed with both kernel entitlements (Signing).
   changes while a guest runs and the frames that came in the background,
   each pause and resume of the guest (Background),
   the host peripherals' plan, the first vibrations and each bridge's
-  state at the end (Host bridges); `screen.png` with `-VANReadbackPeriod`),
+  state at the end (Host bridges); `screen.png` with `-VANReadbackPeriod`;
+  `snapshots.log`: the device's snapshot operations, kept across starts),
   which `tools/dev/ios-device pull-logs` copies.
 
 The developer path to a booting app, with a Mac that has the image
@@ -1280,8 +1297,9 @@ Application Support/VirtualAndroidNext/
     downloads/             <store-id>-r<rev>.zip / .resume / .job.json while a job exists;
                            nothing else (other files are deleted at launch)
   instances/<store-id>-r<rev>/   boot inputs of the image's virtual device (prepare),
-                           its working set, its data; excluded from backup unless
-                           the device's Backup switch is on
+                           its working set, its data, its lock (instance.lock) and its
+                           snapshots (snapshots/); excluded from backup unless the
+                           device's Backup switch is on
 Caches/VirtualAndroidNext/catalog/   index files of the last successful fetch + catalog.json
 Documents/logs/<store-id>-r<rev>/    the guest's logs (The guest on the iPhone); excluded
                            from backup
@@ -1433,7 +1451,11 @@ is cards (`UI/Device/`, one file each):
   did not grow" after the runtime gave up; before the first start the
   size it will have, without Resize, as for an image whose encryption
   fixes the size or that has no root access for the grow, a Play Store
-  image, unless a grow is pending), and Boot plan (below). Notes under it: an
+  image, unless a grow is pending), Snapshots with Manage (`SnapshotsRow`: None, or
+  how many and the newest one's date, and "Little free space: Android's
+  writes can fail" when little is left, below; the Snapshots sheet,
+  below) and
+  Boot plan (below). Notes under it: an
   unsupported image's reason, a launch option prepare refuses, a failed
   start (the session's message under the app's line), and that changes
   apply at the next start while Android runs.
@@ -1485,18 +1507,21 @@ is cards (`UI/Device/`, one file each):
 - Backup (`BackupCard`): the device's data in this iPhone's iCloud and
   computer backups (off by default; Data).
 - Erase (`EraseCard`): after a confirmation, the device's data made anew
-  (prepare with `reset_data`: userdata, cache, metadata; the serial number
-  and the image stay); not while Android runs, while it is prepared, or
-  before its data exists.
+  (prepare with `reset_data`: userdata, cache, metadata; the serial number,
+  the image and the device's snapshots stay, which the confirmation says
+  when it has any, with their count); not while Android runs, while it is
+  prepared, while a snapshot of it is taken or restored, or before its
+  data exists.
 - Without an installed image a card points to the Images tab (the
   Installed tab shows the same card); a build without the guest's
   frameworks says it cannot run Android.
 
 The floating bar at the bottom (`StartBar`) holds Start (prepare with the
 current settings, the data kept, then the boot; The guest on the iPhone),
-disabled while nothing can boot (with its reason above it unless a card
-gives it); while Android runs Show Android and Stop; after a failure Start
-and Show Android (the reason and the log bundle).
+disabled while nothing can boot or a snapshot of the device is taken or
+restored (with its reason above it unless a card gives it); while Android
+runs Show Android and Stop; after a failure Start and Show Android (the
+reason and the log bundle).
 
 The System sheet (`SystemSheet`) sets the device's vCPUs (1 to the host's
 cores, at most 8, with the runtime's default marked) and guest RAM (2 to
@@ -1567,8 +1592,61 @@ the grow while no resize ran, and the copy from before the grow is
 deleted); the sheet says that the copy is kept until the resize applies
 or is cancelled and takes more space as Android changes its data. Retry
 and cancel are off while Android runs; the library's errors show in the
-sheet in the app's language (`StorageResize.message`). Not on the Device
-tab: snapshots.
+sheet in the app's language (`StorageResize.message`).
+
+The Snapshots sheet (`SnapshotsSheet`, `Model/DeviceSnapshots.swift`)
+holds cold snapshots of the device's storage (images/README.md,
+Snapshots: its userdata, cache and metadata disks and its serial number,
+as Android left them at a stop; restored, Android starts from them as
+after a stop):
+
+- Take asks for a name, the date and time by default. First the free
+  space is checked: a volume that clones (APFS, every iPhone) needs 512
+  MiB free beside the snapshot, which takes no space when taken; one that
+  copies needs the device's data besides. Then, while Android runs this
+  device, Take stops it and waits for it, up to 60 s: Stop's power cut,
+  which the question says (what apps have not saved yet is lost, from the
+  device and from the snapshot; to keep it, power Android off from its own
+  power menu first, Hold the power key). A refusal of the space leaves
+  Android running. Its progress shows in the sheet.
+- The list, newest first: each snapshot's name, date and size, the size
+  of its files with the part only it holds (`van_img_snapshot_usage`:
+  shares its space with the device while that part is none; it grows as
+  the device writes over what the snapshot holds); Edit opens Restore…,
+  Rename… and Delete….
+- Restore asks first (the device's current storage is replaced by the
+  snapshot's, its apps and data as they are now are lost; Android is
+  stopped first when it runs; take a snapshot first to keep them), checks
+  the snapshot (of this image and revision, not damaged:
+  `van_img_snapshot_check`; a refusal leaves Android running), then
+  stops Android if it runs and restores (progress in the sheet); the
+  next Start prepares and boots the restored storage. Rename takes a new
+  name (not blank); Delete asks first. Rename and Delete work while
+  Android runs.
+- One operation at a time, off the main actor; Done and the swipe that
+  closes the sheet wait for it. A failure shows its title (Cannot take,
+  restore, rename or delete the snapshot) and the reason in plain words:
+  Android using the device's storage (the instance's lock: a running or
+  preparing guest), a snapshot of another revision of the image, not
+  enough free space (the space needed and free), a cancel; anything else
+  with the images library's message.
+- The footnotes say what a snapshot holds (the storage at a stop, not
+  what was running: open apps and memory), that it shares its space with
+  the device (on a volume that clones), what the snapshots hold of their
+  own and the free space, with what that means: the device's changes after
+  a snapshot need new space, and once the storage is full Android's writes
+  fail; in red, and the Snapshots row too, when less than 512 MiB is free
+  while a snapshot shares blocks with the device (its data can then be
+  damaged: delete a snapshot or other data), and that snapshots are kept with
+  the device's data: Back up device data includes them (they are in its
+  instance directory), Erase device keeps them, and deleting the Android
+  image deletes them.
+- Every operation and failure is a line of the device's
+  `Documents/logs/<image>/snapshots.log` (the free space before and
+  after, the snapshot's own bytes, a restore's userdata.img file number
+  before and after; in the log bundle).
+- The device's usage (Storage, the Erase card's size, Settings' storage)
+  counts a snapshot by the part only it holds, not its shared blocks.
 
 Identifiers the UI tests use: `device.start`, `device.show`,
 `device.stop`, `device.guestState`, `device.image`, `device.imagePicker`,
@@ -1585,10 +1663,14 @@ network, vibration, autoFingerprint, bluetooth>` (the switches; `.state` their s
 choices in GuestKeyboardChoice's order: the iOS keyboard, the Android
 keyboard), `device.feature.<battery, fingerprint, clipboard,
 timezone, cellular>`,
+`device.snapshots`, `device.manageSnapshots`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,
 `device.engineUnavailable`; the sheets' `system.*`, `resolution.<skin>`,
-`resolution.save`/`.cancel`, `about.*`; `installed.empty`,
+`resolution.save`/`.cancel`, `about.*`, `snapshots.<take, take.name,
+take.confirm, takeState, progress, none, row.<n>, menu.<n>, restore,
+restore.confirm, rename, rename.name, rename.confirm, delete,
+delete.confirm, done>`; `installed.empty`,
 `installed.openImages`.
 
 ### Look and UI components
@@ -2092,6 +2174,8 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAppearance dark` | the app in dark (or `light`) mode whatever the system's: the UI tests' dark screenshots, as the Simulator's own appearance switch does not reach the app on every runtime |
 | `-VANPanelIdleSeconds S` | the guest screen's panel collapses after S seconds without a touch on it (default 4; 0: never by itself) |
 | `-VANSafeAreaValue YES` | the guest screen's accessibility value (`guest.screen`) is its safe area, `safe area <x> <y> <width> <height>` in its points (the UI tests read it); without it, none |
+| `-VANSnapshotTake <name>`, `-VANSnapshotRestore <name>`, `-VANSnapshotDelete <name>` | at launch, before `-VANAutoStart`'s start, on the Device tab's device, in this order: a snapshot taken with that name, the newest snapshot of that name restored, every snapshot of that name deleted (`DeviceSnapshots.runLaunchActions`; their lines in `snapshots.log`) |
+| `-VANSnapshotWhileRunning YES` | the snapshot actions once Android runs after `-VANAutoStart`'s start (up to 10 minutes), with the session: take and restore stop Android first, as the Snapshots sheet's do (a power cut) |
 | `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |

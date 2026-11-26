@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * C API of the images component (for Swift): catalog of Google's SDK system
- * images, per-API profiles, verify + install, boot inputs and the ext4
- * formatter. The library does no networking: the caller downloads the index
+ * images, per-API profiles, verify + install, boot inputs, snapshots of an
+ * instance's storage and the ext4 formatter. The library does no networking: the caller downloads the index
  * files and archives (URLSession on iOS) and hands over bytes or paths.
  *
  * Conventions:
@@ -28,17 +28,22 @@ extern "C" {
 
 /* 4: van_img_profile_default
  * 6: the userdata disk's growth (van_img_userdata_get, van_img_userdata_grow,
- *    _grow_retry, _grow_cancel; VAN_IMG_ERR_BUSY, VAN_IMG_ERR_NO_SPACE) */
-#define VAN_IMG_API_VERSION 6
+ *    _grow_retry, _grow_cancel; VAN_IMG_ERR_BUSY, VAN_IMG_ERR_NO_SPACE)
+ * 7: snapshots of an instance's storage (van_img_snapshots_*, van_img_snapshot_*;
+ *    VAN_IMG_ERR_OTHER_IMAGE) */
+#define VAN_IMG_API_VERSION 7
 
 enum {
     VAN_IMG_OK = 0,
     VAN_IMG_ERR_FAILED = 1,     /* I/O, format or verification failure */
     VAN_IMG_ERR_CANCELLED = 2,  /* a progress callback returned false */
-    VAN_IMG_ERR_ARGUMENT = 3,   /* invalid argument, or a request the instance refuses */
+    VAN_IMG_ERR_ARGUMENT = 3,   /* invalid argument, or a request the instance refuses
+                                   (a snapshot id that does not exist) */
     VAN_IMG_ERR_SPACE = 4,      /* the output buffer is too small (checked before any work) */
-    VAN_IMG_ERR_BUSY = 5,       /* the disk is in use: a run holds it (Android is running) */
-    VAN_IMG_ERR_NO_SPACE = 6    /* the volume has too little free space */
+    VAN_IMG_ERR_BUSY = 5,       /* in use: a run holds the disk or the instance's lock
+                                   (Android is running), or another snapshot operation */
+    VAN_IMG_ERR_NO_SPACE = 6,   /* the volume has too little free space, or none left */
+    VAN_IMG_ERR_OTHER_IMAGE = 7 /* the snapshot is of another image or revision than the instance */
 };
 
 typedef struct van_img_error {
@@ -290,6 +295,78 @@ typedef struct van_img_prepare_args {
  * NULL). The length is checked before any work. */
 int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progress, void *ctx,
                     char *boot_json, size_t boot_json_len, van_img_error *err);
+
+/* ---- Snapshots of an instance's storage ----------------------------------- */
+
+/* images/README.md, "Snapshots": the instance's writable disks and serial
+ * number (userdata.img, cache.img, metadata.img, instance.json), taken while
+ * its guest is stopped, as clones (APFS) in <instance>/snapshots/<id>/.
+ * Create and restore refuse while the instance is in use
+ * (VAN_IMG_ERR_BUSY: the lock <instance>/instance.lock is held, by the
+ * runtime while a guest runs; van_img_prepare refuses then too); restore
+ * refuses a snapshot of another image or revision (VAN_IMG_ERR_OTHER_IMAGE).
+ * Rename and delete work while the guest runs. */
+
+typedef struct van_img_snapshots van_img_snapshots;
+
+typedef struct van_img_snapshot_info {
+    const char *id;            /* "20261126-093012-345-1a2b" (UTC time, ms) */
+    const char *name;
+    const char *store_id;      /* the image's ("android-37.0_default_arm64-v8a") */
+    const char *package_path;
+    const char *serial;        /* the instance's serial number when taken */
+    const char *creator;       /* the creator text given to _create */
+    int64_t created;           /* seconds since the epoch */
+    int revision;
+    bool cloned;               /* every file a clone: it shares its blocks with the
+                                * device's files until either is written */
+    uint64_t size;             /* the files' lengths */
+    uint64_t allocated;        /* the files' allocated bytes when taken (sparse files) */
+    size_t file_count;
+} van_img_snapshot_info;
+
+/* The instance's snapshots, newest first (none: an empty list). The strings
+ * stay valid until the list is freed. */
+van_img_snapshots *van_img_snapshots_open(const char *instance_dir, van_img_error *err);
+void van_img_snapshots_free(van_img_snapshots *list);
+size_t van_img_snapshots_count(const van_img_snapshots *list);
+bool van_img_snapshots_get(const van_img_snapshots *list, size_t i, van_img_snapshot_info *out);
+/* File j of snapshot i: its name and length. */
+bool van_img_snapshots_file(const van_img_snapshots *list, size_t i, size_t j, const char **name,
+                            uint64_t *size);
+/* Snapshot directories whose manifest cannot be read (left out of the list). */
+size_t van_img_snapshots_problem_count(const van_img_snapshots *list);
+const char *van_img_snapshots_problem(const van_img_snapshots *list, size_t i);
+
+/* The size of a buffer for a snapshot's id: at most 64 characters and the
+ * NUL */
+#define VAN_IMG_SNAPSHOT_ID_SIZE 65
+
+/* Takes a snapshot of the stopped instance; name NULL or "": the id;
+ * creator: who takes it (the application and its version). Progress stage
+ * "snapshot". Writes the new id to id_out (checked before any work:
+ * VAN_IMG_SNAPSHOT_ID_SIZE bytes suffice). A full volume:
+ * VAN_IMG_ERR_NO_SPACE. */
+int van_img_snapshot_create(const char *instance_dir, const char *name, const char *creator,
+                            van_img_progress_fn progress, void *ctx, char *id_out, size_t id_out_len,
+                            van_img_error *err);
+/* Replaces the instance's files with the snapshot's, atomically; progress
+ * stage "restore" (a cancel leaves the instance unchanged). */
+int van_img_snapshot_restore(const char *instance_dir, const char *id, van_img_progress_fn progress,
+                             void *ctx, van_img_error *err);
+/* The checks of _restore that need no lock, for a caller to make before it
+ * stops the guest: VAN_IMG_ERR_ARGUMENT (no such snapshot),
+ * VAN_IMG_ERR_OTHER_IMAGE, VAN_IMG_ERR_FAILED (damaged: a file missing or
+ * of another length than the manifest's). */
+int van_img_snapshot_check(const char *instance_dir, const char *id, van_img_error *err);
+/* A name of 1 to 200 bytes of UTF-8 without control characters. */
+int van_img_snapshot_rename(const char *instance_dir, const char *id, const char *name, van_img_error *err);
+int van_img_snapshot_delete(const char *instance_dir, const char *id, van_img_error *err);
+/* The space the snapshot's files take now: allocated bytes, and the bytes no
+ * other file shares (what deleting it frees; -1 where the system cannot
+ * tell). */
+int van_img_snapshot_usage(const char *instance_dir, const char *id, uint64_t *allocated,
+                           int64_t *private_bytes, van_img_error *err);
 
 /* Empty ext4 in a sparse file of size_bytes (at least 16 MiB). */
 int van_img_mkext4(const char *path, uint64_t size_bytes, const char *label, van_img_error *err);

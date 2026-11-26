@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // POSIX file helpers: positioned I/O, sparse writes (all-zero blocks become
-// holes), whole-file read/write and an atomic replace.
+// holes), whole-file read/write and an atomic replace. A failed system call
+// throws SysError with its errno.
 #pragma once
 
 #include <cstddef>
@@ -13,6 +14,16 @@
 #include "van/images/common.hpp"
 
 namespace van::images::io {
+
+// A system call's failure: the message and its errno (code())
+class SysError : public Error {
+public:
+    SysError(const std::string &message, int code) : Error(message), code_(code) {}
+    int code() const { return code_; }
+
+private:
+    int code_;
+};
 
 class File {
 public:

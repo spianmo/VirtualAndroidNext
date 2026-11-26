@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The application state the screens observe: catalog, selection, filters,
-// installed images, storage, settings (each device's own among them) and
-// the prepared boot plan. Long work
+// installed images, storage, settings (each device's own among them), the
+// prepared boot plan and the devices' snapshots (DeviceSnapshots, whose
+// changes it passes on). Long work
 // (fetching, installing, preparing, measuring) runs off the main actor; a
 // result that a newer request superseded is dropped.
+import Combine
 import Foundation
 
 enum CatalogState: Equatable {
@@ -58,6 +60,9 @@ final class AppModel: ObservableObject {
     /// The launch arguments of this run (Debug builds)
     let arguments: LaunchOptions
     let downloads: DownloadManager
+    /// The devices' snapshots (the Device tab's Snapshots row and sheet)
+    let snapshots: DeviceSnapshots
+    private var snapshotsChanges: AnyCancellable?
     private let catalogService: CatalogService
     private(set) var loadedCatalog: LoadedCatalog?
     private var started = false
@@ -109,10 +114,16 @@ final class AppModel: ObservableObject {
         settings = loaded
         catalogService = CatalogService(cacheDir: paths.cache, profiles: profiles)
         downloads = DownloadManager(paths: paths, profiles: profiles)
+        snapshots = DeviceSnapshots(paths: paths)
         alert = createError
         downloads.onInstalled = { [weak self] _ in
             self?.refreshInstalled()
         }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        snapshots.creator = "VirtualAndroidNext \(version) (\(build))"
+        snapshots.onChange = { [weak self] in self?.refreshStorage() }
+        snapshotsChanges = snapshots.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     /// The app's own model: data in Application Support (or -VANDataRoot in
@@ -302,11 +313,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Deletes an installed image and the virtual device made from it.
+    /// Deletes an installed image and the virtual device made from it (its
+    /// snapshots with it).
     func delete(_ image: InstalledImage) {
         do {
             try ImageStore.remove(store: paths.store, dir: image.dir)
             try? FileManager.default.removeItem(at: paths.instance(for: image))
+            snapshots.forget(image)
         } catch {
             alert = String(localized: "Cannot delete \(image.storeID): \(error.localizedDescription)",
                            comment: "Alert; the image and the system's reason")
@@ -365,7 +378,7 @@ final class AppModel: ObservableObject {
     }
 
     /// The device made anew: its userdata, cache and metadata (prepare with
-    /// reset_data; the serial number stays)
+    /// reset_data; the serial number and the device's snapshots stay)
     func erase(_ image: InstalledImage) async {
         await prepareBootPlan(for: image, resetData: true)
     }

@@ -3,7 +3,9 @@
 // Boot inputs of one instance: <out>/initrd.img, cmdline.txt, bootconfig.txt,
 // userdata.img, cache.img, metadata.img, instance.json and boot.json.
 // Instance data (userdata, cache, metadata, the serial number) is kept across
-// runs unless reset_data is set (the serial number is always kept).
+// runs unless reset_data is set (the serial number is always kept). Prepare
+// holds the instance's lock (snapshot.hpp) and first completes a snapshot
+// restore a crash interrupted.
 #include "van/images/prepare.hpp"
 
 #include <algorithm>
@@ -19,10 +21,12 @@
 #include "errors.hpp"
 #include "fileio.hpp"
 #include "json.hpp"
+#include "snapshot_swap.hpp"
 #include "van/images/ext4.hpp"
 #include "van/images/hash.hpp"
 #include "van/images/install.hpp"
 #include "van/images/profile.hpp"
+#include "van/images/snapshot.hpp"
 #include "van/images/userdata.hpp"
 #include "xml.hpp"
 
@@ -224,6 +228,14 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     fs::create_directories(out_dir, ec);
     if (ec)
         throw Error("cannot create " + out_dir.string() + ": " + ec.message());
+    // the instance's lock while its files are written (snapshot.hpp: not
+    // while a guest runs it or a snapshot is taken or restored); a snapshot
+    // restore a crash interrupted is completed before they are read
+    std::optional<InstanceLock> lock = InstanceLock::try_lock(out_dir);
+    if (!lock)
+        throw InUse("cannot prepare: the instance " + out_dir.filename().string() +
+                    " is in use (its guest runs, or a snapshot is taken or restored)");
+    snapshot_detail::recover_locked(out_dir);
 
     PrepareResult r;
     r.out_dir = out_dir;

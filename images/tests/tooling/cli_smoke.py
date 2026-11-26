@@ -3,10 +3,12 @@
 """vanimg end to end on the synthetic fixtures, offline: catalog and fetch
 through a file:// mirror (curl), including recovery from bad partial
 downloads, list, show, licence gate, install (verified and --unverified), the
-store commands, prepare, mkext4, userdata and grow."""
+store commands, prepare, mkext4, userdata and grow, and snapshots of the prepared
+instance."""
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -224,6 +226,39 @@ def main() -> int:
     check((out / "userdata.img").stat().st_size == 64 << 20 and not (out / "userdata-grow.json").exists(),
           "grow --cancel")
     run(v + ["grow", str(out), "--retry"] + common, expect=1, env=env)
+    # snapshots of the prepared instance (its guest stopped)
+    r = run(v + ["snapshot", "create", str(out), "--name", "Smoke 一", "--quiet"] + common, env=env)
+    check(r.stdout.startswith("snapshot ") and "(Smoke 一): 4 files" in r.stdout, f"snapshot create: {r.stdout!r}")
+    sid = r.stdout.split()[1] if r.stdout.startswith("snapshot ") else "none"
+    r = run(v + ["snapshot", "list", str(out), "--json"] + common, env=env)
+    snaps = json.loads(r.stdout) if r.returncode == 0 else []
+    check(len(snaps) == 1 and snaps[0]["id"] == sid and snaps[0]["name"] == "Smoke 一" and
+          snaps[0]["files"] == ["userdata.img", "cache.img", "metadata.img", "instance.json"] and
+          snaps[0]["creator"] == "vanimg" and snaps[0]["revision"] == boot["image"]["revision"],
+          f"snapshot list: {snaps}")
+    manifest = json.loads((out / "snapshots" / sid / "manifest.json").read_text()) \
+        if (out / "snapshots" / sid / "manifest.json").exists() else {}
+    check(manifest.get("format") == 1 and manifest.get("image", {}).get("store_id") == boot["image"]["store_id"],
+          f"snapshot manifest: {manifest}")
+    run(v + ["snapshot", "rename", str(out), sid, "Renamed"] + common, env=env)
+    r = run(v + ["snapshot", "list", str(out)] + common, env=env)
+    check(sid in r.stdout and "Renamed" in r.stdout, f"snapshot list after rename: {r.stdout!r}")
+    r = run(v + ["snapshot", "usage", str(out), sid] + common, env=env)
+    check(r.stdout.startswith("allocated "), f"snapshot usage: {r.stdout!r}")
+    with open(out / "instance.lock", "a+") as lock:
+        # the instance in use (the runtime's lock): create and restore refuse
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        r = run(v + ["snapshot", "create", str(out)] + common, expect=4, env=env)
+        check("in use" in r.stderr, f"snapshot create in use: {r.stderr!r}")
+        run(v + ["snapshot", "restore", str(out), sid] + common, expect=4, env=env)
+        run(v + ["prepare", str(inst2), "--out", str(out)] + common, expect=4, env=env)
+    r = run(v + ["snapshot", "restore", str(out), sid, "--quiet"] + common, env=env)
+    check(r.stdout.strip() == f"restored {sid}", f"snapshot restore: {r.stdout!r}")
+    run(v + ["snapshot", "restore", str(out), "20990101-000000-000-0000"] + common, expect=1, env=env)
+    run(v + ["snapshot", "create"] + common, expect=2, env=env)
+    run(v + ["snapshot", "restore", str(out)] + common, expect=2, env=env)
+    run(v + ["snapshot", "delete", str(out), sid] + common, env=env)
+    check(not (out / "snapshots" / sid).exists(), "snapshot delete")
 
     f = scratch / "fs.img"
     r = run(v + ["mkext4", str(f), "48M", "--label", "x"] + common, env=env)

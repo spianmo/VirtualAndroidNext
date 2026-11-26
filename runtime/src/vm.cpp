@@ -209,8 +209,18 @@ void end_pause(van_vm* vm)
 
 // ---- the boot thread ----
 
-void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
+void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
 {
+    // the instance's lock, before the last state is reported (an embedder
+    // prepares the instance again once it reads STOPPED), once no vCPU of
+    // the runs is left: a run whose vCPU still runs may still write the
+    // disks, so the process keeps it then, as it keeps the kernel's log
+    const auto release_instance = [&instance_lock] {
+        if (instance_lock >= 0 && !van_kernel_host_running()) {
+            ::close(instance_lock);
+            instance_lock = -1;
+        }
+    };
     const std::string cmdline = plan.cmdline();
     for (uint32_t run = 1;; run++) {
         {
@@ -252,6 +262,7 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
             set_state(vm, VAN_VM_REBOOTING, run);
             continue;
         }
+        release_instance();
         if (rc < 0) {
             // a run that could not stop keeps its device runtime: its host
             // peripherals are called off here (a stopped run's were), within
@@ -263,6 +274,7 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan)
         }
         break;
     }
+    release_instance();
     {
         std::lock_guard lock(vm->mu);
         if (vm->stop_requested.load() && vm->state != VAN_VM_STOPPED && vm->state != VAN_VM_FAILED)
@@ -481,6 +493,14 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         vm->error = why;
         return -1;
     }
+    // the instance's lock for the runs of this start (images/README.md,
+    // Snapshots: they refuse while it is held)
+    const int instance_lock = van::runtime::lock_instance(plan.vm, &why);
+    if (instance_lock < 0) {
+        set_error(error, error_size, why);
+        vm->error = why;
+        return -1;
+    }
     van::runtime::empty_logs(plan.logs);
     if (!ram_note.empty()) std::ofstream(plan.logs + "/runtime.log", std::ios::app) << ram_note;
     // the host's peripherals of every run of this start, and its keyboard
@@ -505,7 +525,7 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     // runs, starts with the fault signals unblocked, as a fault with them
     // blocked would end the process unreported (Linux) or hang (Darwin)
     van::runtime::set_host_thread_faults(true);
-    vm->boot = van::runtime::start_host_thread([vm, plan] { boot_loop(vm, plan); });
+    vm->boot = van::runtime::start_host_thread([vm, plan, instance_lock] { boot_loop(vm, plan, instance_lock); });
     return 0;
 }
 

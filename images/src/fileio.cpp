@@ -20,7 +20,8 @@ namespace {
 
 [[noreturn]] void sys_fail(const std::string &what, const fs::path &p)
 {
-    throw Error(what + " " + p.string() + ": " + std::strerror(errno));
+    const int e = errno;
+    throw SysError(what + " " + p.string() + ": " + std::strerror(e), e);
 }
 
 constexpr std::size_t kBlock = 4096;
@@ -206,7 +207,7 @@ void write_file_atomic(const fs::path &p, std::string_view data)
     std::error_code ec;
     fs::rename(tmp, p, ec);
     if (ec)
-        throw Error("cannot rename " + tmp.string() + ": " + ec.message());
+        throw SysError("cannot rename " + tmp.string() + ": " + ec.message(), ec.value());
 }
 
 std::uint32_t copy_file_sparse(const fs::path &from, const fs::path &to, const Progress &progress,

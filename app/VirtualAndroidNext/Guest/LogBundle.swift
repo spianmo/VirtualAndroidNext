@@ -12,7 +12,7 @@ import Foundation
 enum LogBundle {
     /// The files a bundle takes from the log directory, when they exist
     static let logFiles = ["console.log", "logcat.log", "runtime.log", "kernel.log", "vanrt.conf", "command.txt",
-                           "session.log", "screen.png"]
+                           "session.log", "snapshots.log", "screen.png"]
 
     struct Versions: Sendable {
         var app: String
