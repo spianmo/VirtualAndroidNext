@@ -1759,6 +1759,15 @@ bool balanced_off(Runtime& rt)
     Process& p = proc();
     p.pushes_open.store(false);
     audio::host_audio().detach();
+    if (p.bridges.have && (p.bridges.host.audio & (1u << audio::kOut))) {
+        const audio::OutStats o = audio::host_audio().out_stats();
+        rt.log("android: host speaker: %llu frames read, %llu short; fill %.1f ms (mean, last stream), %.1f ms at "
+               "most; %llu frames of silence skipped, %llu cut (resync); %llu frames dropped, %llu repeated (0.1 %%)",
+               static_cast<unsigned long long>(o.frames), static_cast<unsigned long long>(o.short_frames),
+               o.fill_us / 1000.0, o.max_fill_us / 1000.0, static_cast<unsigned long long>(o.silence_skipped),
+               static_cast<unsigned long long>(o.resync_frames), static_cast<unsigned long long>(o.dropped),
+               static_cast<unsigned long long>(o.repeated));
+    }
     // vibration: nothing more forwarded; a vibration not at its end stopped
     if (p.vib_mu.try_lock_for(kOffWait)) {
         if (p.vib_forwarding) {
