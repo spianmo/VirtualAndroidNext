@@ -5,7 +5,8 @@
 // records the host signal masks of the threads it would start, as the real
 // renderer starts threads in van_gfx_init() and van_gfx_teardown(), and the
 // displays van_gfx_set_display() set (refused when refuse_set_display, and
-// while open_pipes, the guest connections van_gfx_get_info() reports).
+// while open_pipes, the guest connections van_gfx_get_info() reports), and
+// the host decoders' pictures van_gfx_update_color_buffer() took.
 #pragma once
 
 #include "van/gfx/van_gfx.h"
@@ -27,6 +28,12 @@ struct FakeGfxState {
     uint32_t open_pipes = 0;  // van_gfx_get_info()'s opengles_pipes
     FakeGfxMask init_caller, init_thread;          // van_gfx_init() and a thread it starts
     FakeGfxMask teardown_caller, teardown_thread;  // van_gfx_teardown() and a thread it starts
+    // van_gfx_update_color_buffer(): calls, the last one's arguments, an
+    // FNV-1a of its pixels and its caller's mask
+    int updates = 0;
+    uint32_t update_handle = 0, update_width = 0, update_height = 0;
+    uint64_t update_sum = 0;
+    FakeGfxMask update_caller;
 };
 
 // The library's state (dlsym "van_fake_gfx_state").

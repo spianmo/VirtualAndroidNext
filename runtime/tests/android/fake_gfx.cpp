@@ -99,4 +99,20 @@ __attribute__((visibility("default"))) int van_gfx_set_display(uint32_t width, u
     return 0;
 }
 
+__attribute__((visibility("default"))) int van_gfx_update_color_buffer(uint32_t handle, uint32_t width,
+                                                                       uint32_t height, const uint8_t* i420,
+                                                                       size_t size)
+{
+    if (!handle || !i420 || size < size_t{width} * height + 2 * (size_t{width / 2} * (height / 2))) return -1;
+    uint64_t sum = 1469598103934665603ull;
+    for (size_t i = 0; i < size; i++) sum = (sum ^ i420[i]) * 1099511628211ull;
+    g_state.update_handle = handle;
+    g_state.update_width = width;
+    g_state.update_height = height;
+    g_state.update_sum = sum;
+    g_state.update_caller = current_mask();
+    g_state.updates++;
+    return 0;
+}
+
 }  // extern "C"

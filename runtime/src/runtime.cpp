@@ -392,6 +392,12 @@ void Runtime::pause()
         n++;
     }
     log("runtime: paused: %u device loops hold (%s)", n, held.c_str());
+    for (auto& h : pause_handlers_) h(true);
+}
+
+void Runtime::add_pause_handler(std::function<void(bool paused)> handler)
+{
+    if (handler) pause_handlers_.push_back(std::move(handler));
 }
 
 uint64_t Runtime::loop_runs() const
@@ -405,6 +411,7 @@ uint64_t Runtime::loop_runs() const
 void Runtime::resume()
 {
     if (!paused_.exchange(false, std::memory_order_acq_rel)) return;
+    for (auto& h : pause_handlers_) h(false);
     for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
         if (loop) loop->resume();
     log("runtime: resumed: the device loops run");
@@ -748,9 +755,11 @@ void Runtime::stop()
     stopped_ = true;
     // held loops run again: the stop's work (the extensions' offs among
     // it) runs as for a guest that runs
-    if (paused_.exchange(false, std::memory_order_acq_rel))
+    if (paused_.exchange(false, std::memory_order_acq_rel)) {
+        for (auto& h : pause_handlers_) h(false);
         for (auto* loop : {virtio_loop_.get(), device_loop_.get(), sound_loop_.get()})
             if (loop) loop->resume();
+    }
     for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) {
         if ((*it)->stop) (*it)->stop(*this);
     }

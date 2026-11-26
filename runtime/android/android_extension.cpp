@@ -176,6 +176,7 @@
 #include "guest_notifications.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
+#include "host_codecs.h"
 #include "userdata_grow.h"
 #include "host_audio.h"
 #include "json.h"
@@ -293,6 +294,9 @@ struct Gfx {
     VanGfxTeardownFn teardown = nullptr;
     VanGfxWritePngFn write_png = nullptr;
     VanGfxSetDisplayFn set_display = nullptr;  // null: a renderer that keeps its display
+    // null: a renderer without host decoders' pictures (their colour
+    // buffers stay as they are)
+    VanGfxUpdateColorBufferFn update_color_buffer = nullptr;
     bool up = false;
     bool down = false;  // torn down: the process cannot have another
 };
@@ -426,6 +430,10 @@ struct State {
     unsigned screenshot_period_s = 30;
     bool sim = false;  // the modem's virtual SIM (ext.android.sim)
     VanServicesHost services_host{};  // the services copy it
+    // the host video decoders (host_codecs.h): what boot.json asks for,
+    // and the run's from its start to its stop
+    van::runtime::android::HostCodecsPlan codecs_plan;
+    std::unique_ptr<van::runtime::android::HostCodecs> codecs;
 
     std::mutex mu;
     std::condition_variable cv;
@@ -2070,6 +2078,8 @@ bool start_renderer(State& s, std::string* error)
         return false;
     }
     x.set_display = reinterpret_cast<VanGfxSetDisplayFn>(dlsym(x.handle, "van_gfx_set_display"));
+    x.update_color_buffer =
+        reinterpret_cast<VanGfxUpdateColorBufferFn>(dlsym(x.handle, "van_gfx_update_color_buffer"));
     const auto& cfg = rt.config();
     VanGfxConfig c{};
     c.struct_size = sizeof(c);
@@ -2163,6 +2173,56 @@ void screenshot_loop(State* s)
     }
 }
 
+// ---- host video decoders ----
+
+// The media sub-device's host for the run, when boot.json switches the
+// guest's goldfish decoders on (android_init() checked the board has the
+// device); before the guest runs
+void start_host_codecs(Runtime& rt, VanGfxUpdateColorBufferFn update)
+{
+    const auto& plan = g->codecs_plan;
+    if (!plan.wanted()) return;
+    Runtime* r = &rt;
+    g->codecs = std::make_unique<van::runtime::android::HostCodecs>(
+        plan, [update] { return update; }, [r](const std::string& line) { r->log("%s", line.c_str()); });
+    rt.board().address_space()->set_media_host(&g->codecs->service());
+    std::string families = plan.h264 ? "H.264" : "";
+    if (plan.hevc) families += families.empty() ? "HEVC" : ", HEVC";
+    std::string hardware;
+#ifdef __APPLE__
+    namespace media = van::services::media;
+    if (plan.decoder == "videotoolbox") {
+        hardware = std::string(" (in hardware: H.264 ") + (media::videotoolbox_hardware(media::Codec::H264) ? "yes" : "no") +
+                   ", HEVC " + (media::videotoolbox_hardware(media::Codec::Hevc) ? "yes" : "no") + ")";
+    }
+#endif
+    rt.log("android: host video decoding of %s with %s%s, pictures to colour buffers %s", families.c_str(),
+           g->codecs->service().factory().name(), hardware.c_str(),
+           update ? "through the renderer" : "nowhere (no renderer with van_gfx_update_color_buffer)");
+    if (plan.decoder == "none") {
+        rt.log("android: warning: this host has no video decoder: the guest's c2.goldfish decoders give black "
+               "pictures");
+    }
+    // the decoders' host sessions go while the guest is paused (an iOS
+    // application in the background loses them anyway)
+    van::runtime::android::HostCodecs* codecs = g->codecs.get();
+    rt.add_pause_handler([codecs, r](bool paused) {
+        if (!paused) return;
+        codecs->suspend();
+        r->log("android: host video decoding: the decoders' sessions released for the pause");
+    });
+}
+
+// Before the renderer goes: the device calls the service no more (at most
+// 2 s for the requests in progress), every decoder goes, the uploads end
+void stop_host_codecs(Runtime& rt)
+{
+    if (!g->codecs) return;
+    if (auto* as = rt.board().address_space()) as->set_media_host(nullptr);
+    rt.log("%s", g->codecs->report().c_str());
+    g->codecs.reset();
+}
+
 // ---- extension ----
 
 bool android_init(Runtime& rt, std::string* error)
@@ -2208,6 +2268,15 @@ bool android_init(Runtime& rt, std::string* error)
         }
     }
     const auto& cfg = rt.config();
+    if (!van::runtime::android::plan_host_codecs(cfg.androidboot, option(rt, "host_codecs"), g->codecs_plan,
+                                                 error)) {
+        return false;
+    }
+    if (g->codecs_plan.wanted() && !rt.board().address_space()) {
+        if (error) *error = "android: androidboot.qemu.hwcodec.* asks for host video decoding without a "
+                            "goldfish_address_space";
+        return false;
+    }
     if (cfg.display.width && cfg.display.height) {
         g->width = cfg.display.width;
         g->height = cfg.display.height;
@@ -2354,6 +2423,7 @@ bool android_start(Runtime& rt, std::string* error)
     if (p.bridges.have) audio::host_audio().attach(p.bridges.host.audio, audio_stream, &p);
     if (g->gfx_path.empty()) {
         rt.log("android: no renderer (ext.android.gfx); the guest's graphics pipes are refused");
+        start_host_codecs(rt, nullptr);
         start_guest_cutout(rt);
         return true;
     }
@@ -2398,6 +2468,7 @@ bool android_start(Runtime& rt, std::string* error)
         }
     }
     check_guest_vulkan(rt, p.renderer_vulkan);
+    start_host_codecs(rt, p.gfx.up ? p.gfx.update_color_buffer : nullptr);
     if (!g->screenshot.empty()) g->screenshot_thread = van::runtime::start_host_thread([] { screenshot_loop(g); });
     start_guest_cutout(rt);
     return true;
@@ -2410,6 +2481,7 @@ void android_stop(Runtime& rt)
     // first, while the board may still serve guest pipes: the host's
     // enables still on are called off, and nothing more reaches the host
     balanced_off(rt);
+    stop_host_codecs(rt);
     {
         std::lock_guard lock(g->mu);
         g->stopping = true;

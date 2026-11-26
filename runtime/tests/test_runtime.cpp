@@ -357,8 +357,11 @@ TEST(pause_holds_the_device_loops)
     if (!rt) std::fprintf(stderr, "%s\n", err.c_str());
     REQUIRE(rt);
     REQUIRE(rt->sound_loop());
+    std::vector<bool> heard;  // the pause handlers (an extension's): true at a pause, false at its end
+    rt->add_pause_handler([&](bool paused) { heard.push_back(paused); });
     rt->pause();  // before start(): nothing to hold
     CHECK(!rt->paused());
+    CHECK(heard.empty());
     REQUIRE(rt->start(&err));
     dev::EventLoop* loops[] = {&rt->virtio_loop(), &rt->loop(), rt->sound_loop()};
     std::atomic<int> ran{0}, fired{0};
@@ -377,8 +380,10 @@ TEST(pause_holds_the_device_loops)
     CHECK_EQ(ran.load(), 3);
     CHECK_EQ(fired.load(), 0);
     CHECK_EQ(rt->loop_runs(), runs0);
+    CHECK(heard == std::vector<bool>{true});
     rt->resume();
     CHECK(!rt->paused());
+    CHECK((heard == std::vector<bool>{true, false}));
     for (int i = 0; i < 500 && (ran.load() < 6 || fired.load() < 3); i++)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     CHECK_EQ(ran.load(), 6);
@@ -397,7 +402,9 @@ TEST(pause_holds_the_device_loops)
     rt->pause();
     rt->stop();
     CHECK(!rt->paused());
+    CHECK((heard == std::vector<bool>{true, false, true, false}));
     rt->resume();
+    CHECK_EQ(heard.size(), 4u);
 }
 
 TEST(board_on_fake_ram)

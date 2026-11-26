@@ -314,7 +314,11 @@ copied.
 
 `Extension {name, init, start, stop}`: the build links a list
 (`van_runtime_extensions()`, weak and empty in the runtime), the option
-file's `extensions` enables them by name. `van_runtime_test_extension`
+file's `extensions` enables them by name. An extension's `init` or
+`start` may add pause handlers (`Runtime::add_pause_handler()`): each
+hears `true` at a pause, after the device loops hold, and `false` at its
+end (a resume, before they run again, or the stop of a paused run), on
+the pausing thread; they must not wait for the guest or a loop. `van_runtime_test_extension`
 (`tests/extension/`) is the board boot test's: pipe services `echo` and
 `k4ctl` on the goldfish pipe and on vsock port 5000 (host actions and
 observations, among them device memory: a pattern both ways, a host
@@ -486,6 +490,7 @@ shared slots) and the renderer's own memory in the area
 | `gfx_log` | `error`, `warning` (default), `info` or `debug` |
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
+| `host_codecs` | the decoder of the host video decoding that boot.json's androidboot properties switch on (Host video decoding, below): `auto` (default: VideoToolbox on Apple hosts, none elsewhere), `synthetic` (the protocol's stand-in, for boots on hosts without a decoder) or, on Apple hosts, `videotoolbox` |
 | `sim` | `on`: the modem's virtual SIM (devices/README.md, `AtModem`: "Virtual Network", 310 260, registered at home; mobile data on eth0 through `net.backend`; calls simulated or handed to the host: Host bridges, calls; SMS are taken and dropped); `off` (default): no SIM card, "No service" (an emergency number's call still goes to the host) |
 
 The renderer is created and torn down on host threads
@@ -561,6 +566,50 @@ completion, passes the host's clipboard to every run
 (`clipboard_to_guest()`; `clipboard_delivered()`: the guest's monitor
 read it), and gives the host's peripherals (`Embedder::host` and the
 pushes: Host bridges).
+
+### Host video decoding
+
+boot.json's `androidboot.qemu.hwcodec.avcdec` and `hevcdec` at `2`
+(prepare's `host_codecs` launch option: images/README.md) switch on the
+image's `c2.goldfish.h264.decoder` and `c2.goldfish.hevc.decoder`, which
+decode through goldfish_address_space's media sub-device
+(devices/README.md) on the host. A run with either property serves that
+sub-device (`android/host_codecs.h`): at `start`, before the guest runs,
+the board's device gets a `services::media::MediaCodecService`
+(services/README.md, Host media codecs) whose decoders are the host's
+(`host_codecs`: VideoToolbox on Apple hosts, hardware where
+`VTIsHardwareDecodeSupported`; none elsewhere: black pictures, with a
+warning in the log), limited to the families switched on. Requests run
+on the pinging vCPU; a picture for a host colour buffer (the guest's
+surface playback) goes to the renderer's `van_gfx_update_color_buffer()`
+(gfx/README.md) on the extension's upload thread, a host thread, and the
+request waits for it at most 1 s (then the colour buffer keeps its
+content; the picture stays with the thread until it is done). A pause
+(`van_vm_pause()`; iOS also takes the hardware sessions of an
+application in the background) releases the decoders' sessions; their
+pictures are black until the stream's next key frame. The stop detaches
+the service from the device (at most 2 s for the requests in progress)
+before the renderer goes, and the guest's reboot or a codec process's
+end drops its decoders with its handle. `androidboot.qemu.hwcodec.vpxdec`
+at `2` (host VP8/VP9, not served) fails `init`, as do the properties on a
+board without goldfish_address_space or an unknown `host_codecs`: the
+guest's decoders would find no host and its codec service would fault.
+Without the properties nothing changes (the guest's software decoders).
+
+The runtime log has `android: host video decoding of H.264, HEVC with
+VideoToolbox (in hardware: H.264 yes, HEVC yes), pictures to colour
+buffers through the renderer` at `start`, a line per decoder made and
+gone (`media: H.264 decoder N WxH, VideoToolbox, to colour buffers`;
+`... gone: P pictures, B blanks, E errors, R session resets, D dropped;
+...`), `android: host video decoding: the decoders' sessions released for
+the pause` at each pause and at the stop `android: host video decoding
+(<decoder>): N decoders (R refused), P pictures, B black, E errors, S
+session resets, Z pauses; C to colour buffers (L late, F failed), G to
+guest memory; Q requests, X bad`. `runtime-android-host-codecs` (unit)
+checks the plan, a run's service on the board's device (a picture into a
+colour buffer through the renderer on a host thread, the pause, the
+handle's close, the report), a run without the properties (the media
+sub-device refused) and host VP8/VP9 refused.
 
 ### Bluetooth
 
@@ -2138,6 +2187,10 @@ runtime deletes once /data grew) have a record on the host.
 The virtual SIM (Host bridges, cellular) is no guest change: Android
 keeps the SIM's subscription in its own data, as for a SIM card put in,
 and its data APN is the image's own (the stock emulator's network).
+Host video decoding (Android extension, Host video decoding) is no guest
+change either: its `androidboot.qemu.hwcodec.*` properties are boot
+inputs of prepare's launch option, in no guest data; a boot without them
+has the image's software decoders as before.
 
 | Change | When | Undone or kept | Approved | What it costs |
 |---|---|---|---|---|

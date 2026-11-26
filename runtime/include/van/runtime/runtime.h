@@ -147,6 +147,11 @@ public:
     void pause();
     void resume();
     bool paused() const { return paused_.load(std::memory_order_acquire); }
+    // Called with true at each pause (after the loops hold) and false at
+    // each resume (before they run), on the thread that pauses or resumes;
+    // from an extension's init() or start(), for this run. It must not
+    // wait for the guest or a device loop.
+    void add_pause_handler(std::function<void(bool paused)> handler);
     // The device loops' tasks and timer callbacks run so far (the virtio
     // queues', the models', the sound card's): it does not move while
     // paused. Any thread (under current_lock(), shared).
@@ -253,6 +258,7 @@ private:
     bool started_ = false;
     bool stopped_ = false;
     std::atomic<bool> paused_{false};
+    std::vector<std::function<void(bool)>> pause_handlers_;
 };
 
 // The signal mask of a host thread (start_host_thread(), the loops, the
