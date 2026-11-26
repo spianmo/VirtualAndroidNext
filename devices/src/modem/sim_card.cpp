@@ -110,9 +110,10 @@ SimCard::SimCard()
     // TS 31.102 4.2.12: display condition 0 (in the home network the
     // name, not the network's), the name in the GSM default alphabet
     // (8-bit, its ASCII letters), padded with FF to 16 bytes
-    std::vector<uint8_t> spn{0x00};
-    spn.insert(spn.end(), kServiceProvider.begin(), kServiceProvider.end());
-    spn.resize(17, 0xff);
+    static_assert(kServiceProvider.size() <= 16);
+    std::vector<uint8_t> spn(17, 0xff);
+    spn[0] = 0x00;
+    std::copy(kServiceProvider.begin(), kServiceProvider.end(), spn.begin() + 1);
     files_.push_back({kEfSpn, Structure::Transparent, 0, std::move(spn)});
     std::vector<uint8_t> msisdn = dialling_record(kMsisdn, kMsisdnAlpha);
     const size_t record_len = msisdn.size();
