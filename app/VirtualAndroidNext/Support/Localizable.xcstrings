@@ -133,6 +133,28 @@
         }
       }
     },
+    "%@ of %@ used · did not grow" : {
+      "comment" : "Device tab: the userdata disk's use; the runtime gave up growing it",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ / %2$@ 已用 · 未能增大"
+          }
+        }
+      }
+    },
+    "%@ of %@ used · grows at the next start" : {
+      "comment" : "Device tab: the userdata disk's use; its filesystem grows at the next start",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ / %2$@ 已用 · 下次启动时增大"
+          }
+        }
+      }
+    },
     "%@ s" : {
       "comment" : "Seconds with one decimal",
       "extractionState" : "manual",
@@ -1162,6 +1184,27 @@
         }
       }
     },
+    "Android is running on this device: stop it first." : {
+      "comment" : "Storage sheet: the disk is in use",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在此设备上运行：请先停止。"
+          }
+        }
+      }
+    },
+    "Android is running. Stop it to resize its storage." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 正在运行。请先停止，再调整其存储空间大小。"
+          }
+        }
+      }
+    },
     "Android keyboard" : {
       "comment" : "The keyboard choice: Android's own keyboard, shown inside the Android screen",
       "localizations" : {
@@ -1278,6 +1321,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Android 的声音和其他 App 的声音一样，从此 %@ 播放。关闭后，Android 的声音不会播放。"
+          }
+        }
+      }
+    },
+    "Android's storage did not grow to %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的存储空间未能增大到 %@。"
           }
         }
       }
@@ -1799,6 +1852,28 @@
         }
       }
     },
+    "Cannot resize the storage: %@" : {
+      "comment" : "Storage sheet; the images library's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法调整存储空间大小：%@"
+          }
+        }
+      }
+    },
+    "Cannot try the resize again: %@" : {
+      "comment" : "Alert; the images library's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法再次尝试调整大小：%@"
+          }
+        }
+      }
+    },
     "Catalog cache" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2034,6 +2109,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "创建"
+          }
+        }
+      }
+    },
+    "Current size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前大小"
           }
         }
       }
@@ -2709,6 +2794,16 @@
         }
       }
     },
+    "Growing to %@ did not work at the last start; the next start tries again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次启动时未能增大到 %@；下次启动时会再试。"
+          }
+        }
+      }
+    },
     "Guest page size" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3233,6 +3328,16 @@
         }
       }
     },
+    "New size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新大小"
+          }
+        }
+      }
+    },
     "No Face ID or Touch ID on this %@" : {
       "comment" : "Device features; the host device's model",
       "localizations" : {
@@ -3364,6 +3469,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无：使用镜像自身的属性。"
+          }
+        }
+      }
+    },
+    "Not enough free space: %@" : {
+      "comment" : "Storage sheet; the images library's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用空间不足：%@"
           }
         }
       }
@@ -4024,6 +4140,26 @@
         }
       }
     },
+    "Resize" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整大小"
+          }
+        }
+      }
+    },
+    "Resize storage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整存储空间大小"
+          }
+        }
+      }
+    },
     "Resolution" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4666,6 +4802,16 @@
         }
       }
     },
+    "Stop Android" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止 Android"
+          }
+        }
+      }
+    },
     "Stop Android?" : {
       "comment" : "The question before Stop",
       "extractionState" : "manual",
@@ -4740,6 +4886,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "存储空间"
+          }
+        }
+      }
+    },
+    "Storage can only grow. The larger size applies at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储空间只能增大。更大的容量将在下次启动时生效。"
           }
         }
       }
@@ -5234,12 +5390,22 @@
         }
       }
     },
-    "The size of a device's userdata disk when its data is made: at its first start, or after Erase on the Device tab. A device's storage does not grow afterwards." : {
+    "The size of a device's userdata disk when its data is made: at its first start, or after Erase on the Device tab. Afterwards Resize on the Device tab's Storage row grows it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "创建设备数据时（首次启动或在“设备”标签页抹掉之后）userdata 磁盘的大小。此后设备的存储空间不会再增大。"
+            "value" : "创建设备数据时（首次启动或在“设备”标签页抹掉之后）userdata 磁盘的大小。此后可用“设备”标签页“存储空间”一行的“调整大小”将其增大。"
+          }
+        }
+      }
+    },
+    "The storage grows to %@ at the next start." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储空间将在下次启动时增大到 %@。"
           }
         }
       }
@@ -5273,6 +5439,16 @@
         }
       }
     },
+    "This %@ has too little free space to grow the storage: %@ of it stays free." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 %1$@ 的可用空间太少，无法增大存储空间：其中 %2$@ 需保持空闲。"
+          }
+        }
+      }
+    },
     "This %@ leaves the app about %@ now. The runtime keeps %@ of it for the renderer, the engine and the host, so Android starts with at most %@." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5299,6 +5475,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 %@ 目前留给 App 的内存太少，无法启动 Android。"
+          }
+        }
+      }
+    },
+    "This Android version encrypts its whole storage, whose size cannot change." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Android 版本加密整个存储空间，其大小无法更改。"
           }
         }
       }
@@ -5603,6 +5789,16 @@
         }
       }
     },
+    "Try again at the next start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下次启动时重试"
+          }
+        }
+      }
+    },
     "URL" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5630,6 +5826,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未校验"
+          }
+        }
+      }
+    },
+    "Up to %@: this %@ has %@ free, of which %@ stays free." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最多 %1$@：此 %2$@ 有 %3$@ 可用空间，其中 %4$@ 保持空闲。"
           }
         }
       }

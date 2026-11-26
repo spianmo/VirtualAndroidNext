@@ -20,7 +20,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `CMakeLists.txt` | registers `scripts/test.sh` with CTest (macOS hosts only); the app is not built by CMake |
 | `Config/Signing.xcconfig` | bundle id and team defaults; includes the ignored `Signing.local.xcconfig` (template: `Signing.local.xcconfig.example`) |
 | `VirtualAndroidNext/Core/` | Swift wrapper of the images C API (`Images.swift`) and the boot.json reader (`BootPlan.swift`, format 2) |
-| `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings (each device's `DeviceSettings`), the Device features card's model (`DeviceFeatures`), storage usage; Foundation only |
+| `VirtualAndroidNext/Model/` | app state (`AppModel`), catalog fetch and cache, downloads and installs, settings (each device's `DeviceSettings`), the Device features card's model (`DeviceFeatures`), storage usage and the Storage sheet's model (`StorageResize`); Foundation only |
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
@@ -116,6 +116,11 @@ settings and their lenient decoding (a broken entry alone dropped), an
 old settings.json, the backup exclusion, a device's storage usage, binary
 sizes, the Device features rows' switches and their state lines, the
 switches of a device saved before Speaker, Motion and Vibration),
+`StorageResizeTests` (the Storage sheet's maximum and steps, the row's
+state of a pending, retried and failed grow, the refusals, and the grow
+through the model on a prepared synthetic instance: refused while a run's
+lock holds the disk, rounded up to a whole MiB and measured with its
+pending grow, kept by a prepare, retried and cancelled through the C API),
 `CatalogModelTests`' support reasons (each kind of the fixture's said in
 the app's words), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
@@ -1285,8 +1290,11 @@ is cards (`UI/Device/`, one file each):
   (Change picks another when several are installed; not while Android
   runs), Android's state, CPU and memory with Edit (the System sheet),
   Resolution with Change (the Resolution sheet), Storage (the userdata
-  disk's written part of its size, as a bar; before the first start the
-  size it will have), and Boot plan (below). Notes under it: an
+  disk's written part of its size, as a bar, with Resize: the Storage
+  sheet; "· grows at the next start" while a grow waits for Android, "·
+  did not grow" after the runtime gave up; before the first start the
+  size it will have, without Resize, as for an image whose encryption
+  fixes the size), and Boot plan (below). Notes under it: an
   unsupported image's reason, a launch option prepare refuses, a failed
   start (the session's message under the app's line), and that changes
   apply at the next start while Android runs.
@@ -1379,14 +1387,38 @@ the setting, and a failed prepare adds it to the library's message. One
 prepare runs per instance at a time; asking again while it runs shows
 that run's progress.
 
-Not on the Device tab: snapshots, and a storage size that grows (the
-images library makes a device's userdata once; Settings sets the size of
-new device data).
+The Storage sheet (`StorageSheet`, `Model/StorageResize.swift`) grows the
+device's storage, the userdata disk (images/README.md, Growing the
+userdata disk; runtime/README.md, Growing the userdata filesystem): the
+chosen size big over "Current size" or "New size", a tick slider from 1
+GiB up to the largest size this iPhone's free space allows
+(`StorageResize.maximum`: the images library's maximum, its free space
+less the 2 GiB it keeps free, at most 256 GiB, whole GiB; the sizes up
+to the current one hatched, not choosable; steps of 1, 2, 4 or 8 GiB so
+that there are at most 64, the current size and the maximum among
+them), the disk's use ("X of Y used", a bar) with the note "Storage can
+only grow. The larger size applies at the next start.", and Cancel and
+Save. Save grows the disk at once (`AppModel.growStorage`, the images
+library's `van_img_userdata_grow`; on a volume that cannot clone files
+without the copy from before the grow), which needs Android stopped: while
+it runs the slider and Save are off and the sheet offers Stop Android (a
+run holds the disk; the library says so if one still does). Android's
+filesystem grows at the next start; the Device tab measures the storage
+every 5 s while it runs until the grow applied (at most 3 minutes). A
+grow that waits says so ("The storage grows to X at the next start."), a
+failed try gives the runtime's reason and that the next start tries
+again, and after the runtime's 3 tries the sheet offers "Try again at
+the next start" (`van_img_userdata_grow_retry`). Not on the Device tab:
+snapshots.
 
 Identifiers the UI tests use: `device.start`, `device.show`,
 `device.stop`, `device.guestState`, `device.image`, `device.imagePicker`,
 `device.systemSummary`, `device.editSystem`, `device.resolution`,
-`device.changeResolution`, `device.storage`, `device.details`,
+`device.changeResolution`, `device.storage`, `device.resizeStorage` (the
+Storage sheet: `storage.size`, `storage.slider`, `storage.usage`,
+`storage.save`, `storage.cancel`, `storage.stop`, `storage.pending`,
+`storage.retrying`, `storage.failed`, `storage.retry`, `storage.noSpace`,
+`storage.error`), `device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
 network, vibration, autoFingerprint>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.keyboard` (its

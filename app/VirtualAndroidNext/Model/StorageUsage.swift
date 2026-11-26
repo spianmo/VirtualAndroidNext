@@ -13,6 +13,10 @@ struct InstanceUsage: Equatable, Sendable {
     /// prepare made it
     var userdataSize: UInt64?
     var userdataAllocated: UInt64?
+    /// The images library's view of the disk: its pending grow, the
+    /// largest size it may grow to now (StorageResize); nil when it cannot
+    /// be read
+    var userdata: Images.UserdataInfo?
 
     /// The part of the userdata disk in use, 0...1; nil without one
     var userdataFraction: Double? {
@@ -29,6 +33,7 @@ struct InstanceUsage: Equatable, Sendable {
             u.userdataSize = UInt64(size)
             u.userdataAllocated = UInt64(v.totalFileAllocatedSize ?? v.fileAllocatedSize ?? 0)
         }
+        u.userdata = try? Images.userdataInfo(instance: dir)
         return u
     }
 }

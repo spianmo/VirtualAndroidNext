@@ -10,7 +10,7 @@ import SwiftUI
 
 /// The sheets of the Device tab
 enum DeviceSheet: String, Identifiable {
-    case system, resolution, about
+    case system, resolution, storage, about
 
     var id: String { rawValue }
 }
@@ -74,6 +74,16 @@ struct DeviceView: View {
             .floatingBar {
                 StartBar(image: model.vmImage, openGuest: openGuest)
             }
+            // a start that grows the device's storage: measured until the
+            // grow applied (AppModel.watchStorageGrow); a stop measured once
+            .task(id: guest.phase) {
+                guard let image = model.vmImage else { return }
+                switch guest.phase {
+                case .running: await model.watchStorageGrow(image)
+                case .stopped, .failed: model.refreshStorage()
+                default: break
+                }
+            }
             .navigationDestination(for: BootPlanRoute.self) { route in
                 if let image = model.installed.first(where: { $0.id == route.image }) {
                     BootPlanView(image: image)
@@ -85,6 +95,8 @@ struct DeviceView: View {
                     if let image = model.vmImage { SystemSheet(image: image) }
                 case .resolution:
                     ResolutionSheet()
+                case .storage:
+                    if let image = model.vmImage { StorageSheet(image: image) }
                 case .about:
                     AboutSheet(image: model.vmImage)
                 }
