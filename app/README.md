@@ -1339,8 +1339,9 @@ to the run in progress.
   (`GuestNotificationImage`: a PNG or JPEG of at most 65535 bytes written
   to a file in the app's temporary directory, `android-notification-images`,
   which iOS moves into its store; iOS shows it on the right and larger
-  when the notification is expanded; the left icon is always this app's:
-  iOS has no other); a missing, oversized or unreadable image, or one
+  when the notification is expanded; the left icon is this app's, a
+  communication notification's the sender's avatar or the group's icon,
+  below); a missing, oversized or unreadable image, or one
   iOS refuses (the request is sent again without it), leaves the copy
   without one; the same key replaced (its identifier
   `van.notification.<key>`), the same content (its image's id with it)
