@@ -1596,7 +1596,8 @@ exists), a 1 kHz tone at a quarter of full scale to the microphone at the
 stream's rate in real time, the speaker drained, each half second of it
 logged with its RMS, the share of its power at 1 kHz, its silent runs
 and its 20 ms windows of the tone, the network (its uplink is the option
-`wifi.backend = slirp`, which the boot test passes as libvan_vm does), the
+`wifi.backend = slirp`, which the boot test passes with `--wifi on`, its
+default, as libvan_vm does for `van_vm_host.network = 1`), the
 virtual SIM (`ext.android.sim = on` with `net.backend = slirp`, which the
 boot test passes with `--sim on`, its default, as libvan_vm does for
 `van_vm_host.cellular = 1`),
@@ -1716,7 +1717,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   its microphone tone: the capture is the tone (RMS of at least 1000, at
   least 1 s of it in 20 ms windows), an input thread on the built-in
   microphone is out of standby, and no HAL fallback;
-- wifi: the guest's Wi-Fi joins the access point (`wifi: station ...
+- wifi (with `--wifi on`, the default; `--wifi off` boots without the
+  access point's uplink, as the app's Wi-Fi network switch off, and
+  leaves this stage and webview-net out of the default stages): the
+  guest's Wi-Fi joins the access point (`wifi: station ...
   joined the access point`), `wlan0` has 10.0.2.16/24 and `cmd wifi
   status` the connection to "AndroidWifi"; `localhost.` (absolute, so
   not the guest's hosts file) resolves through 10.0.2.3 to 10.0.2.2 (the
@@ -1879,11 +1883,19 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   the SIM loaded (310260; its operator name the carrier configuration's,
   T-Mobile US's, which overrides the SIM's) on "Virtual Network" 310260
   over LTE, voice and data in service (`dumpsys telephony.registry`);
-  the guest's Wi-Fi off (`svc wifi disable`): within 90 s a cellular
-  network the default with 10.0.2.15/24 on eth0, `localhost.` through its
-  DNS the host's 10.0.2.2, 100 KiB over HTTP from the host's loopback
-  through 10.0.2.2 whole, example.com by name when the host reaches it;
-  the Wi-Fi on again and joined; a dial (`am start` of a CALL) answered by
+  the guest's Wi-Fi off (`svc wifi disable`; with `--wifi off` it finds
+  no network and is left on): within 90 s a cellular network the default
+  with 10.0.2.15/24 on eth0, `localhost.` through its DNS the host's
+  10.0.2.2, 100 KiB over HTTP from the host's loopback through 10.0.2.2
+  whole, example.com by name when the host reaches it;
+  cellular-validated: the runtime wrote the guest's `captive_portal_mode`
+  0 on the fresh data (Guest settings: for the Wi-Fi's uplink, or for
+  the virtual SIM's mobile data alone with `--wifi off`), the guest's
+  mode is 0 and the cellular network `VALIDATED` (within 30 s) whether
+  or not the host reaches Google (the stage reports the host's answers
+  from Google's probe addresses, the runtime's setting line and
+  NetworkMonitor's validation lines); with `--wifi on` the Wi-Fi on again
+  and joined; a dial (`am start` of a CALL) answered by
   the modem (a simulated call) and, after the end call key, no call left
   (`mCallState=0`), an SMS (ISms through the shell) taken (SEND_SMS
   with error code 0); the radio HAL the same pid as at the stage's start,
@@ -2000,7 +2012,9 @@ of the setting; the BLE probe's: too few devices, none connectable, a
 failed step, a step not reached, no result; the host's side: a write not
 whole, a refused database, no runtime lines; the LE counts: too few
 notifications, none; a Bluetooth connection left on at the run's end;
-the cellular stage's: a dial refused or not answered; the calls': a
+the cellular stage's: a dial refused or not answered, a cellular network
+not or only partially validated, a captive portal mode other than 0, no
+runtime write of it on the fresh data; the calls': a
 call missing, a rejected call, a cancelled hand-off or the emergency
 call active, no alerting or no answer in the radio log, a hand-off
 missing, an emergency number as an ordinary one, 112 as a plain DIAL,

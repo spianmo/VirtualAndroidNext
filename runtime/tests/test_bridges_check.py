@@ -53,10 +53,12 @@ cellular stage (and no SIM, another network, out of service, no address
 on eth0, the Wi-Fi the default, no cellular network, an unresolved name, a
 cut body, a failed external fetch, no refused dial, a call left, a failed
 ISms call, an SMS error, the radio HAL started again, the phone's ANR and
-crash, a radio HAL tombstone) and its default-network check; the calls
-stage's six calls in Telecom's records, the radio log and at the
-synthetic host (and a call missing, one active that must not be, no
-alerting, an incoming call never active, 112 as a plain, refused or
+crash, a radio HAL tombstone), cellular-validated (and a cellular network
+only partially validated, none, a captive portal mode not 0, no runtime
+write of it on the fresh data) and its default-network and validated
+checks; the calls stage's six calls in Telecom's records, the radio log
+and at the synthetic host (and a call missing, one active that must not
+be, no alerting, an incoming call never active, 112 as a plain, refused or
 unanswered dial, no emergency form at the modem, one hand-off, one not
 cancelled, the guest's end not at the host, no incoming call or unknown
 caller, a number in the runtime log, no plan, the HAL started again or
@@ -1439,6 +1441,36 @@ def main() -> int:
         expect("cellular: a radio HAL tombstone", 1, cell_but("--crash", write(d, "cell-tomb.txt", (
             "11-26 10:46:00.000  2  2 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.radio-service.ranchu\n"))),
                "tombstones of the radio HAL x1")
+        # cellular-validated: the cellular network VALIDATED, the guest's
+        # captive portal mode 0, the runtime's write of it on fresh data
+        # (also with the Wi-Fi's network off: the virtual SIM's alone)
+        cell_line = cell_conn.rstrip("\n").replace("}}", "}} nc{[ Transports: CELLULAR Capabilities: "
+                                                     "INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&{caps}NOT_ROAMING ]}", 1)
+        cell_v = write(d, "cell-conn-v.txt", cell_line.replace("{caps}", "VALIDATED&") + "\n")
+        cell_p = write(d, "cell-conn-p.txt", cell_line.replace("{caps}", "PARTIAL_CONNECTIVITY&") + "\n")
+        written = write(d, "cell-runtime.log", "van-rt: android: modem: virtual SIM on network 310260\n"
+                        "van-rt: android: guest setting captive_portal_mode = 0 (the guest's data had none)\n")
+        valid = ["--validated", cell_v, "--captive-mode", mode0, "--runtime", written]
+        expect("cellular-validated", 0, cell + valid, "cellular-validated: the cellular network VALIDATED")
+        expect("cellular-validated: the runtime's write", 0, cell + valid, "wrote captive_portal_mode 0")
+        expect("cellular-validated: partial", 1, cell_but("--connectivity", conn_c) + [
+               "--validated", cell_p, "--captive-mode", mode0, "--runtime", written],
+               "the cellular network is not VALIDATED (PARTIAL_CONNECTIVITY)")
+        expect("cellular-validated: no cellular network", 1, cell + ["--validated", validated],
+               "cellular-validated: no connected cellular network")
+        for name, text in (("null", "null\n"), ("prompt", "1\n"), ("none", "")):
+            expect(f"cellular-validated: captive_portal_mode {name}", 1,
+                   cell + ["--validated", cell_v, "--captive-mode", write(d, f"cell-captive-{name}.txt", text)],
+                   "captive_portal_mode is")
+        for name, text in (("none", "van-rt: android: modem: virtual SIM on network 310260\n"),
+                           ("kept", "van-rt: android: guest setting captive_portal_mode: the guest's data has 0, kept\n")):
+            expect(f"cellular-validated: the runtime's write {name}", 1,
+                   cell + ["--validated", cell_v, "--runtime", write(d, f"cell-runtime-{name}.log", text)],
+                   "did not write captive_portal_mode 0 on the fresh data")
+        expect("validated --cellular", 0, ["validated", "--cellular", cell_v])
+        expect("validated --cellular: partial", 1, ["validated", "--cellular", cell_p])
+        expect("validated --cellular: the Wi-Fi's", 1, ["validated", "--cellular", validated])
+        expect("validated: the cellular's is not the Wi-Fi's", 1, ["validated", cell_v])
 
         try:
             from PIL import Image
