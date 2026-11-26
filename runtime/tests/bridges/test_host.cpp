@@ -82,7 +82,10 @@
 //              asks ("notification open <key>: passed|refused"); both
 //              watched for VAN_BRIDGES_STOP_WAIT seconds. Every
 //              notification() call a line "notification: <json>" with its
-//              kind (posted, removed, synced, opened, state) and fields
+//              kind (posted, removed, synced, opened, state) and fields,
+//              a post's image as its size, id, kind (vm.h's number) and
+//              format and sides (guest_notifications.h, image_info():
+//              png, jpeg, or "bad" with 0 x 0)
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -114,6 +117,7 @@
 #include <vector>
 
 #include "android_host.h"
+#include "guest_notifications.h"
 #include "host_audio.h"
 #include "van/kernel_host.h"
 #include "van/runtime/runtime.h"
@@ -789,7 +793,21 @@ void notification(void*, const van_vm_notification* n)
                        json(n->detail) + ",\"flags\":" + std::to_string(n->flags) + ",\"reason\":" +
                        std::to_string(n->reason) + ",\"count\":" + std::to_string(n->count) + ",\"state\":" +
                        std::to_string(n->state) + ",\"time\":" + std::to_string(n->post_time_ms) + ",\"size\":" +
-                       std::to_string(n->size) + "}";
+                       std::to_string(n->size);
+    std::string format = "none";
+    uint32_t w = 0, h = 0;
+    if (n->image && n->image_size) {
+        const auto info = android::image_info(
+            std::string_view(reinterpret_cast<const char*>(n->image), static_cast<size_t>(n->image_size)));
+        format = !info ? "bad" : info->format == android::ImageInfo::Format::png ? "png" : "jpeg";
+        if (info) {
+            w = info->width;
+            h = info->height;
+        }
+    }
+    line += ",\"image_size\":" + std::to_string(n->image ? n->image_size : 0) + ",\"image_id\":" +
+            json(n->image_id) + ",\"image_kind\":" + std::to_string(n->image_kind) + ",\"image_format\":\"" +
+            format + "\",\"image_width\":" + std::to_string(w) + ",\"image_height\":" + std::to_string(h) + "}";
     {
         std::lock_guard lock(state().mu);
         state().lines.push_back(std::move(line));

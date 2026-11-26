@@ -5,7 +5,12 @@
 // lengths written out by hand here; split byte by byte, joined, a length
 // of 0 or past 256 KiB and a field past its frame refused, a field cut at
 // a UTF-8 character's start); the helper's messages (each kind, missing
-// fields and numbers refused, a later protocol's extra fields ignored);
+// fields and numbers refused, a later protocol's extra fields ignored, a
+// post's image id and kind, an image refused without a hex id or with
+// bytes that are no PNG or JPEG); images' formats and sizes (a PNG's IHDR,
+// a JPEG's frame header past other segments and fill bytes; truncated,
+// zero, oversized or other bytes none); the channel's image cache (the
+// least recently used dropped past 32);
 // the guest's state of the helper from the API 37 notification service's
 // dump lines (fresh data, allowed, its access turned off in Settings,
 // uninstalled, other listeners beside it, other users, the short form of
@@ -25,7 +30,9 @@
 // that gets no answer, the channel ending and the turn-off in Settings told
 // (never allowed again), a change to off removing the helper at once, a
 // helper of another protocol not read, untouched doing nothing, a stop
-// within its bound. The adb service stream (ServiceSession, its messages:
+// within its bound, posts with their image (sent once, then named; one
+// the channel was not sent: the post without it, told once; a new
+// connection's cache empty). The adb service stream (ServiceSession, its messages:
 // the OPEN of the service, writes held until the stream opened and one
 // WRTE at a time, cut at the device's payload; refused before it opened;
 // and guest_service_stream() both ways over a guest's vsock driver with a
@@ -532,6 +539,106 @@ TEST(helper_messages)
     CHECK(!parse_helper_message({"bye"}, &why) && why.find("unknown") != std::string::npos);
 }
 
+// A PNG's first bytes: its signature and IHDR (the rest does not matter here)
+std::string png_head(uint32_t w, uint32_t h, size_t pad = 0)
+{
+    return std::string("\x89PNG\r\n\x1a\n", 8) + be32(13) + "IHDR" + be32(w) + be32(h) +
+           std::string("\x08\x06\x00\x00\x00", 5) + be32(0) + std::string(pad, 'p');
+}
+
+// A JPEG's first bytes: SOI, an APP0 segment, a fill byte, SOF0
+std::string jpeg_head(uint32_t w, uint32_t h, uint8_t sof = 0xc0)
+{
+    std::string app0 = std::string("\xff\xe0", 2) + be16(16) + std::string("JFIF\0\x01\x01\0\0\x01\0\x01\0\0", 14);
+    std::string sof_seg = std::string("\xff", 1) + static_cast<char>(sof) + be16(17) + "\x08" + be16(h) + be16(w) +
+                          std::string(10, '\x01');
+    return std::string("\xff\xd8", 2) + app0 + "\xff" + sof_seg + std::string("\xff\xda", 2) + be16(2);
+}
+
+TEST(images_formats_and_sizes)
+{
+    auto i = image_info(png_head(144, 72));
+    REQUIRE(i);
+    CHECK(i->format == ImageInfo::Format::png && i->width == 144 && i->height == 72);
+    i = image_info(jpeg_head(480, 240));
+    REQUIRE(i);
+    CHECK(i->format == ImageInfo::Format::jpeg && i->width == 480 && i->height == 240);
+    i = image_info(jpeg_head(320, 640, 0xc2));  // progressive
+    CHECK(i && i->width == 320 && i->height == 640);
+    // a DHT before the frame header is skipped, not read as one
+    std::string dht = std::string("\xff\xd8\xff\xc4", 4) + be16(4) + "ab" + jpeg_head(96, 96).substr(2);
+    i = image_info(dht);
+    CHECK(i && i->width == 96 && i->height == 96);
+    // none
+    CHECK(!image_info(""));
+    CHECK(!image_info(png_head(144, 72).substr(0, 30)));
+    CHECK(!image_info(png_head(0, 72)));
+    CHECK(!image_info(png_head(5000, 72)));
+    CHECK(!image_info(jpeg_head(480, 240).substr(0, 24)));
+    CHECK(!image_info(std::string("\xff\xd8\xff\xda", 4) + be16(2)));  // a scan before any frame header
+    CHECK(!image_info("GIF89a....................................."));
+    CHECK(image_kind_from("large") == ImageKind::large && image_kind_from("sender") == ImageKind::sender &&
+          image_kind_from("app") == ImageKind::app && image_kind_from("picture") == ImageKind::picture);
+    CHECK(!image_kind_from("small") && !image_kind_from(""));
+}
+
+TEST(image_cache_keeps_the_recently_used)
+{
+    ImageCache c;
+    for (int i = 0; i < 32; i++) c.put("id" + std::to_string(i), "b" + std::to_string(i));
+    CHECK(c.size() == 32u);
+    REQUIRE(c.get("id0"));
+    CHECK(*c.get("id0") == "b0");
+    c.put("id32", "b32");  // id1, the least recently used, goes
+    CHECK(c.size() == 32u);
+    CHECK(c.get("id0") && !c.get("id1") && c.get("id32"));
+    c.put("id0", "new");  // put again: replaced, not doubled
+    CHECK(c.size() == 32u && *c.get("id0") == "new");
+    ImageCache small(2);
+    small.put("a", "1");
+    small.put("b", "2");
+    small.get("a");
+    small.put("c", "3");
+    CHECK(small.get("a") && !small.get("b") && small.get("c"));
+}
+
+TEST(helper_messages_with_images)
+{
+    using Kind = HelperMessage::Kind;
+    std::string why;
+    const std::string id = "0123456789abcdef0123456789abcdef";
+    auto m = parse_helper_message({"posted", "k", "p", "A", "T", "X", "1", "0", id, "large"}, &why);
+    REQUIRE(m);
+    CHECK(m->kind == Kind::Posted && m->image_id == id && m->image_kind == ImageKind::large);
+    m = parse_helper_message({"posted", "k", "p", "A", "T", "X", "1", "0", "", ""}, &why);
+    CHECK(m && m->image_id.empty() && m->image_kind == ImageKind::none);
+    // not an id, or another kind: the post without an image
+    m = parse_helper_message({"posted", "k", "p", "A", "T", "X", "1", "0", "XYZ", "app"}, &why);
+    CHECK(m && m->image_id.empty());
+    m = parse_helper_message({"posted", "k", "p", "A", "T", "X", "1", "0", id, "small"}, &why);
+    CHECK(m && m->image_id.empty() && m->image_kind == ImageKind::none);
+    // version 1's post: none
+    m = parse_helper_message({"posted", "k", "p", "A", "T", "X", "1", "0"}, &why);
+    CHECK(m && m->image_id.empty());
+    const std::string png = png_head(144, 144, 100);
+    m = parse_helper_message({"image", id, png}, &why);
+    REQUIRE(m);
+    CHECK(m->kind == Kind::Image && m->image_id == id && m->data == png);
+    CHECK(parse_helper_message({"image", id, jpeg_head(480, 240)}, &why));
+    CHECK(!parse_helper_message({"image", id}, &why));
+    CHECK(!parse_helper_message({"image", "short", png}, &why) && why == "image without its id");
+    CHECK(!parse_helper_message({"image", id, ""}, &why));
+    CHECK(!parse_helper_message({"image", id, "not an image at all, just text......"}, &why) &&
+          why.find("no PNG or JPEG") != std::string::npos);
+    CHECK(!parse_helper_message({"image", id, png_head(144, 144, kMaxImage)}, &why));
+    // an image's frame carries its bytes, NUL and high bytes too
+    FrameReader r;
+    r.feed(encode_frame({"image", id, png}));
+    std::vector<std::string> f;
+    REQUIRE(r.next(f));
+    CHECK(f.size() == 3u && f[2] == png);
+}
+
 // ---- the guest's state ----
 
 TEST(helper_state_from_the_dump)
@@ -635,7 +742,7 @@ TEST(helper_once_per_data)
     }
     // off: disallowed and uninstalled; Android's record goes with it
     r = g.boot(false);
-    CHECK(r.outcome == Outcome::Removed && r.detail == "1");
+    CHECK(r.outcome == Outcome::Removed && r.detail == std::to_string(kNotificationHelperVersion));
     CHECK(!g.version && !g.allowed.count(kFull) && !g.user_set.count(kFull));
     r = g.boot(false);
     CHECK(r.outcome == Outcome::Absent && g.commands.size() == 1u);
@@ -655,6 +762,17 @@ TEST(helper_versions_and_signers)
         g.user_set = {kFull};
         const auto r = g.boot(true);
         CHECK(r.outcome == Outcome::Installed && r.detail == "0" && g.version == kNotificationHelperVersion);
+        CHECK(!any_command(g.commands, "allow_listener"));
+    }
+    {
+        // version 1 (no images), allowed: updated to this one, still allowed
+        Guest g;
+        g.version = 1;
+        g.allowed = {kFull};
+        g.user_set = {kFull};
+        const auto r = g.boot(true);
+        CHECK(kNotificationHelperVersion == 2u);
+        CHECK(r.outcome == Outcome::Installed && r.detail == "1" && g.version == kNotificationHelperVersion);
         CHECK(!any_command(g.commands, "allow_listener"));
     }
     {
@@ -916,6 +1034,77 @@ TEST(worker_stop_while_connected)
     std::this_thread::sleep_for(ms(100));
     std::lock_guard lock(rig.mu);
     CHECK(rig.got.size() == n);
+}
+
+TEST(worker_posts_with_their_images)
+{
+    WorkerRig rig;
+    GuestNotifications w(rig.options(), NotificationMode::on);
+    w.ready();
+    REQUIRE(rig.wait([](const auto& g) { return WorkerRig::has_state(g, HelperLink::connected); }));
+    const std::string a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const std::string png = png_head(144, 144, 3000), jpeg = jpeg_head(480, 270);
+    auto post = [](const std::string& key, const std::string& id, const std::string& kind) {
+        return encode_frame({"posted", key, "com.example.chat", "Chat", "Ann", "Hi", "1795663562562", "0", id, kind});
+    };
+    auto posts = [](const std::vector<HostNotification>& g) {
+        std::vector<HostNotification> out;
+        for (const auto& n : g) {
+            if (n.kind == HostNotification::Kind::Posted && n.package == "com.example.chat") out.push_back(n);
+        }
+        return out;
+    };
+    {
+        std::lock_guard lock(rig.helper.mu);
+        rig.helper.to_host.push_back(encode_frame({"image", a, png}));
+        rig.helper.to_host.push_back(post("k1", a, "large"));
+        rig.helper.to_host.push_back(post("k2", a, "large"));  // named alone: the cache has it
+        rig.helper.to_host.push_back(encode_frame({"image", b, jpeg}));
+        rig.helper.to_host.push_back(post("k3", b, "picture"));
+        rig.helper.to_host.push_back(post("k4", "cccccccccccccccccccccccccccccccc", "app"));  // never sent
+        rig.helper.to_host.push_back(post("k5", "cccccccccccccccccccccccccccccccc", "app"));
+        rig.helper.to_host.push_back(post("k6", "", ""));
+    }
+    REQUIRE(rig.wait([&](const auto& g) { return posts(g).size() == 6; }));
+    {
+        std::lock_guard lock(rig.mu);
+        const auto p = posts(rig.got);
+        CHECK(p[0].image == png && p[0].image_id == a && p[0].image_kind == ImageKind::large);
+        CHECK(p[1].image == png && p[1].image_id == a);
+        CHECK(p[2].image == jpeg && p[2].image_kind == ImageKind::picture);
+        CHECK(p[3].image.empty() && p[3].image_id.empty() && p[3].image_kind == ImageKind::none);
+        CHECK(p[4].image.empty() && p[5].image.empty());
+        CHECK(std::count_if(rig.logs.begin(), rig.logs.end(), [](const std::string& l) {
+                  return l.find("image cccccccccccccccccccccccccccccccc of a post not received") != std::string::npos;
+              }) == 1);
+    }
+    {
+        std::lock_guard lock(rig.mu);
+        CHECK(std::count(rig.logs.begin(), rig.logs.end(),
+                         "android: notifications: image " + a + ": PNG 144x144, " + std::to_string(png.size()) +
+                             " bytes") == 1);
+        CHECK(std::count(rig.logs.begin(), rig.logs.end(),
+                         "android: notifications: image " + b + ": JPEG 480x270, " + std::to_string(jpeg.size()) +
+                             " bytes") == 1);
+    }
+    auto c = w.counts();
+    CHECK(c.images == 2 && c.imaged == 3 && c.unresolved == 2);
+    // a new connection: its cache is empty, the helper sends its images again
+    {
+        std::lock_guard lock(rig.helper.mu);
+        rig.helper.close = true;
+    }
+    REQUIRE(rig.wait([](const auto& g) { return WorkerRig::count(g, HostNotification::Kind::Synced) == 2; }));
+    {
+        std::lock_guard lock(rig.helper.mu);
+        rig.helper.to_host.push_back(post("k7", a, "large"));
+    }
+    REQUIRE(rig.wait([&](const auto& g) { return posts(g).size() == 7; }));
+    {
+        std::lock_guard lock(rig.mu);
+        CHECK(posts(rig.got).back().image.empty());
+    }
+    w.stop();
 }
 
 // ---- the adb service stream ----

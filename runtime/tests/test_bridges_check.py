@@ -59,6 +59,7 @@ directory).
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import os
 import struct
@@ -469,6 +470,11 @@ def notifications(d: Path) -> None:
         "van-run-bridges: notification: {broken",
         'van-run-bridges: notification: {"kind":"opened","key":"-1|android|19|null|1000","package":"","app":"",'
         '"title":"","text":"","detail":"sent","flags":0,"reason":0,"count":0,"state":0,"time":0,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"0|com.android.shell|2020|i|2000",'
+        '"package":"com.android.shell","app":"Shell","title":"I","text":"i","detail":"","flags":0,'
+        '"reason":0,"count":0,"state":0,"time":1,"size":120,"image_size":4021,'
+        '"image_id":"0123456789abcdef0123456789abcdef","image_kind":1,"image_format":"png","image_width":144,'
+        '"image_height":72}',
     ])
     log = write(d, "kernel.log", lines + "\n")
     expect("notification posted", 0, ["notification", log, "posted", "--key", "0|com.android.shell|2020|t|2000",
@@ -482,7 +488,30 @@ def notifications(d: Path) -> None:
     expect("notification opened", 0, ["notification", log, "opened", "--field", "detail=sent"])
     expect("notification state", 0, ["notification", log, "state", "--field", "state=2"])
     expect("notification bad field", 2, ["notification", log, "state", "--field", "state"])
-    expect("notification count", 0, ["notification-count", log], "4")
+    expect("notification count", 0, ["notification-count", log], "5")
+    image = ["notification", log, "posted", "--key", "0|com.android.shell|2020|i|2000"]
+    expect("notification image", 0, image + ["--field", "image_kind=1", "--field", "image_format=png",
+                                             "--field", "image_width=144", "--field", "image_height=72",
+                                             "--field", "image_size<=65535", "--field", "image_size>=1"])
+    expect("notification image too wide", 1, image + ["--field", "image_width<=96"], "image_width<=96")
+    expect("notification image not big enough", 1, image + ["--field", "image_size>=5000"])
+    expect("notification image no number", 2, image + ["--field", "image_size<=many"])
+    expect("notification range of a text", 1, image + ["--field", "title>=1"])
+    expect("notification value", 0, ["notification-value", log, "posted", "--key", "0|com.android.shell|2020|i|2000",
+                                      "--name", "image_id"], "0123456789abcdef0123456789abcdef")
+    expect("notification value absent", 1, ["notification-value", log, "posted", "--key",
+                                             "0|com.android.shell|2020|t|2000", "--name", "image_id"])
+    # the test's PNG: its signature, IHDR (200 x 100, its CRC), pixels and end
+    global failures
+    rc, out = run("png", "200", "100")
+    data = base64.b64decode(out.strip()) if rc == 0 else b""
+    ok = (data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (200, 100) and
+          zlib.crc32(data[12:29]) & 0xffffffff == struct.unpack(">I", data[29:33])[0] and
+          len(zlib.decompress(data[41:41 + struct.unpack(">I", data[33:37])[0]])) == 100 * (1 + 200 * 3) and
+          data.endswith(b"IEND\xaeB`\x82"))
+    print(("ok   " if ok else "FAIL ") + "png 200 x 100")
+    failures += 0 if ok else 1
+    expect("png too large", 2, ["png", "5000", "1"])
     allowed = write(d, "allowed.txt", listeners(FULL + ":com.example/com.example.L", FULL))
     expect("listener allowed", 0, ["listener", allowed, "--allowed", "yes", "--user-set", "yes"])
     expect("listener allowed, not wanted", 1, ["listener", allowed, "--allowed", "no", "--user-set", "yes"])

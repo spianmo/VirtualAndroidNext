@@ -14,9 +14,15 @@
 //
 // The protocol: frames of a 4-byte big-endian length (1..kMaxFrame) and
 // that many bytes of fields, each a 2-byte big-endian length and its UTF-8
-// bytes; the first field names the message.
+// bytes (an image's: its bytes); the first field names the message.
 //   helper -> host: hello <protocol> <version>; posted <key> <package>
-//   <app> <title> <text> <post time ms> <flags>; removed <key> <reason>;
+//   <app> <title> <text> <post time ms> <flags> [<image id> <image kind>]
+//   (helper version 2 on: the id of its image, "" for none, and where it
+//   comes from: large, sender, app or picture); image <id> <bytes> (a
+//   PNG or JPEG of at most kMaxImage bytes, before the first post that
+//   names it on the connection; later posts name the id alone: the
+//   helper remembers the last 16 ids it sent, the host keeps the last
+//   kImageCache it was sent or named, so it has each); removed <key> <reason>;
 //   synced <count> (the notifications Android showed at the connection
 //   were sent, each posted with kFlagHistory); ready <key> (a ticket is
 //   taken); opened <key> <result>.
@@ -60,10 +66,14 @@ inline constexpr const char* kNotificationOpenActivity = "org.virtualandroidnext
 inline constexpr const char* kNotificationSocket = "virtualandroidnext.notifications";
 // The helper's versionCode (its manifest's): a guest with an older one
 // gets this one; a newer one is kept
-inline constexpr unsigned kNotificationHelperVersion = 1;
+inline constexpr unsigned kNotificationHelperVersion = 2;
 inline constexpr const char* kNotificationProtocol = "1";
 inline constexpr size_t kMaxFrame = 262144;
 inline constexpr size_t kMaxField = 65535;
+// An image is one field; the images a channel keeps (the helper's
+// ImageRules: it remembers half as many as sent)
+inline constexpr size_t kMaxImage = kMaxField;
+inline constexpr size_t kImageCache = 32;
 // posted's flags
 inline constexpr uint32_t kFlagSilent = 1;     // Android shows it without alerting
 inline constexpr uint32_t kFlagHistory = 2;    // it was there when the host connected
@@ -72,6 +82,37 @@ inline constexpr uint32_t kFlagAlertOnce = 4;  // an update of it alerts once on
 // The helper's APK (helpers/notification_helper_apk.inc): its base64 and size
 std::string_view notification_helper_apk_base64();
 size_t notification_helper_apk_size();
+
+// Where a post's image comes from (van/vm.h, enum van_vm_notification_image)
+enum class ImageKind : uint32_t { none = 0, large = 1, sender = 2, app = 3, picture = 4 };
+// posted's name of it (large, sender, app, picture); nullopt for another
+std::optional<ImageKind> image_kind_from(std::string_view name);
+
+// An image's format and size from its bytes: a PNG's IHDR or a JPEG's
+// frame header (SOFn); nullopt for other bytes or a side of 0 or past 4096
+struct ImageInfo {
+    enum class Format { png, jpeg };
+    Format format = Format::png;
+    uint32_t width = 0, height = 0;
+};
+std::optional<ImageInfo> image_info(std::string_view bytes);
+
+// The images of one channel by id, the least recently put or got dropped
+// past max
+class ImageCache {
+public:
+    explicit ImageCache(size_t max = kImageCache) : max_(max) {}
+    void put(const std::string& id, std::string bytes);
+    // the id's bytes, now the most recently used; nullptr where not kept
+    const std::string* get(const std::string& id);
+    size_t size() const { return order_.size(); }
+
+private:
+    size_t max_;
+    std::deque<std::string> order_;  // ids, least recently used first
+    std::map<std::string, std::string> bytes_;
+    void touch(const std::string& id);
+};
 
 // ---- frames ----
 
@@ -98,7 +139,7 @@ private:
 
 // One message of the helper, checked
 struct HelperMessage {
-    enum class Kind { Hello, Posted, Removed, Synced, Ready, Opened };
+    enum class Kind { Hello, Posted, Removed, Synced, Ready, Opened, Image };
     Kind kind = Kind::Hello;
     std::string key;
     // Hello: protocol and version; Posted: package, app, title, text
@@ -110,10 +151,18 @@ struct HelperMessage {
     int32_t reason = 0;   // Removed
     uint32_t count = 0;   // Synced
     std::string result;   // Opened
+    // Posted (helper version 2 on): its image's id ("" none) and kind;
+    // Image: id and its bytes (a PNG or JPEG)
+    std::string image_id;
+    ImageKind image_kind = ImageKind::none;
+    std::string data;
 };
 // The frame's message; nullopt (with why) for an unknown one or one whose
-// fields are missing or not numbers where numbers belong (extra trailing
-// fields are a later protocol's and ignored)
+// fields are missing or not numbers where numbers belong, or an image
+// whose id is no hex id (16 to 64 digits) or whose bytes are no PNG or
+// JPEG of 1..kMaxImage bytes (extra trailing fields are a later protocol's
+// and ignored; a post's image fields that are not an id and a kind: the
+// post without an image)
 std::optional<HelperMessage> parse_helper_message(const std::vector<std::string>& fields, std::string* why);
 
 // ---- the helper in the guest ----
@@ -179,6 +228,10 @@ struct HostNotification {
     uint32_t count = 0;
     // State: van/vm.h's enum van_vm_notifications_state
     int32_t state = 0;
+    // Posted: its image's bytes ("" none), id and kind (the channel's
+    // cache resolves the post's id)
+    std::string image, image_id;
+    ImageKind image_kind = ImageKind::none;
 };
 
 // The mode a run applies (van/vm.h, enum van_vm_notifications)
@@ -201,7 +254,10 @@ enum class HelperLink {
 // (ensure_notification_helper(), each with tries), then while on and
 // allowed keeps the channel to the helper open (made again after it ends:
 // 1 s, doubling up to 30 s; the guest's state read again then, so a
-// turn-off in Android's Settings is told) and delivers its messages.
+// turn-off in Android's Settings is told) and delivers its messages, each
+// post with its image from the channel's ImageCache (one the cache does
+// not have: the post without it, logged once per id; each image received
+// logged with its id, format, sides and size, never its pixels).
 class GuestNotifications {
 public:
     using Shell = std::function<bool(const std::string& command, std::chrono::milliseconds timeout,
@@ -249,6 +305,9 @@ public:
         unsigned streams = 0;    // channel connections tried
         unsigned delivered = 0;  // messages to the host
         unsigned opens = 0;      // taps sent to the helper
+        unsigned images = 0;     // images received
+        unsigned imaged = 0;     // posts delivered with their image
+        unsigned unresolved = 0; // posts whose image the cache did not have
     };
     Counts counts();
 

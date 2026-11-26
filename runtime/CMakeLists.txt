@@ -772,6 +772,11 @@ van_add_python_test(NAME runtime-haptics-overlay SUITE tooling TIMEOUT 60
 van_add_python_test(NAME runtime-notification-helper SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notification_helper.py")
 
+# The helper's image rules (ImageRules.java: sizes, bound, id, the ids sent
+# against the host's cache) on a host's JVM; skipped without a JDK
+van_add_python_test(NAME runtime-notification-images SUITE tooling TIMEOUT 120
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_notification_images.py" SKIP_RETURN_CODE 77)
+
 # The bridges boot test's checks (tests/bridges/bridges-check.py) on
 # synthetic captures of the guest's tools, each also failing
 van_add_python_test(NAME runtime-bridges-check SUITE tooling TIMEOUT 120

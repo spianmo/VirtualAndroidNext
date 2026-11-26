@@ -1096,6 +1096,10 @@ void deliver_notification(const van::runtime::android::HostNotification& n)
     v.title = n.title.c_str();
     v.text = n.text.c_str();
     v.detail = n.detail.c_str();
+    v.image = n.image.empty() ? nullptr : reinterpret_cast<const uint8_t*>(n.image.data());
+    v.image_size = n.image.size();
+    v.image_id = n.image_id.c_str();
+    v.image_kind = static_cast<uint32_t>(n.image_kind);
     p.notif_fn(p.notif_opaque, &v);
 }
 

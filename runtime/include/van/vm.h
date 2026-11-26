@@ -357,6 +357,18 @@ enum van_vm_notifications_state {
 	VAN_VM_NOTIFICATIONS_STATE_UNAVAILABLE = 4,	/* not installed or allowed: detail says why */
 };
 
+/* van_vm_notification.image_kind of a POSTED one: where its image comes
+ * from (the first Android has, in this order: picture, large icon,
+ * sender, app icon; a notification's small icon, a status bar glyph,
+ * never) */
+enum van_vm_notification_image {
+	VAN_VM_NOTIFICATION_IMAGE_NONE = 0,	/* none (also one that failed or did not fit) */
+	VAN_VM_NOTIFICATION_IMAGE_LARGE = 1,	/* its large icon (a contact's photo, an avatar) */
+	VAN_VM_NOTIFICATION_IMAGE_SENDER = 2,	/* a conversation's: its last message's sender's avatar */
+	VAN_VM_NOTIFICATION_IMAGE_APP = 3,	/* the posting app's icon */
+	VAN_VM_NOTIFICATION_IMAGE_PICTURE = 4,	/* a big-picture notification's picture */
+};
+
 /* One of the guest's notifications, or the helper's state (strings UTF-8,
  * NUL-terminated, valid during the callback; "" where a kind has none) */
 typedef struct van_vm_notification {
@@ -374,6 +386,16 @@ typedef struct van_vm_notification {
 	const char *title;		/* POSTED: may be empty */
 	const char *text;		/* POSTED: may be empty (not both) */
 	const char *detail;		/* OPENED, STATE */
+	/* POSTED: its image (enum van_vm_notification_image), valid during
+	 * the callback, NULL and 0 for none: a picture as JPEG (at most 480
+	 * px a side), an icon as PNG (at most 144 px a side, an adaptive one
+	 * with its mask), at most 65535 bytes; the same image_id ("" for
+	 * none), the same bytes */
+	const uint8_t *image;
+	uint64_t image_size;
+	const char *image_id;
+	uint32_t image_kind;
+	uint32_t reserved2;
 } van_vm_notification;
 
 #define VAN_VM_MAX_CAMERAS 2u

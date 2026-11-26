@@ -5,7 +5,10 @@
 // once the listener is allowed (cmd notification allow_listener); while it
 // is connected the channel listens, and to the host connected there it
 // sends a hello, every notification Android shows (with the history flag),
-// "synced", then each one posted and removed. It passes on only what
+// "synced", then each one posted and removed, each post with its image
+// (Images: the picture, large icon, sender's avatar or app's icon, an
+// "image" frame before the first post that names it on the connection,
+// later ones naming its id alone). It passes on only what
 // Android gives a listener (an app or channel the user blocked posts
 // nothing; Android may redact what it keeps from untrusted listeners), and
 // skips what is no message: ongoing and foreground-service notifications,
@@ -42,7 +45,7 @@ public final class NotificationsListener extends NotificationListenerService imp
     /** The protocol's version (guest_notifications.h, kNotificationProtocol) */
     static final String PROTOCOL = "1";
     /** The manifest's versionCode (guest_notifications.h, kNotificationHelperVersion) */
-    static final int VERSION = 1;
+    static final int VERSION = 2;
     static final int MAX_TITLE = 256;
     static final int MAX_TEXT = 2048;
     static final int MAX_LABEL = 128;
@@ -94,6 +97,20 @@ public final class NotificationsListener extends NotificationListenerService imp
     private final Map<String, Entry> entries = new HashMap<>();
     private final Map<String, String> labels = new HashMap<>();
     private final Map<String, Ticket> tickets = new HashMap<>();
+    private final Images images = new Images(this);
+    // the images the connected client was sent (a new client: none)
+    private ImageRules.Sent sent = new ImageRules.Sent(ImageRules.SENT);
+
+    /** posted's fields and its image (null: none) */
+    private static final class Post {
+        final String[] fields;
+        final Images.Image image;
+
+        Post(String[] fields, Images.Image image) {
+            this.fields = fields;
+            this.image = image;
+        }
+    }
 
     /** The connected listener (main thread) */
     static NotificationsListener running() {
@@ -124,6 +141,7 @@ public final class NotificationsListener extends NotificationListenerService imp
     public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
         labels.clear();
+        images.clear();
     }
 
     private void stopChannel() {
@@ -151,6 +169,7 @@ public final class NotificationsListener extends NotificationListenerService imp
         client = c;
         entries.clear();
         tickets.clear();
+        sent = new ImageRules.Sent(ImageRules.SENT);
         c.send(Wire.frame("hello", PROTOCOL, Integer.toString(VERSION)));
         int n = 0;
         try {
@@ -158,9 +177,9 @@ public final class NotificationsListener extends NotificationListenerService imp
             RankingMap ranking = getCurrentRanking();
             if (active != null) {
                 for (StatusBarNotification sbn : active) {
-                    String[] r = record(sbn, ranking, true);
-                    if (r != null) {
-                        c.send(Wire.frame(r));
+                    Post p = record(sbn, ranking, true);
+                    if (p != null) {
+                        send(c, p);
                         n++;
                     }
                 }
@@ -185,9 +204,9 @@ public final class NotificationsListener extends NotificationListenerService imp
     @Override
     public void onNotificationPosted(StatusBarNotification sbn, RankingMap ranking) {
         if (client == null || sbn == null) return;
-        String[] r = record(sbn, ranking, false);
-        if (r != null) {
-            client.send(Wire.frame(r));
+        Post p = record(sbn, ranking, false);
+        if (p != null) {
+            send(client, p);
         } else if (entries.remove(sbn.getKey()) != null) {
             // an update that is no longer one to pass on (it became ongoing)
             client.send(Wire.frame("removed", sbn.getKey(), "0"));
@@ -262,8 +281,26 @@ public final class NotificationsListener extends NotificationListenerService imp
         return o.toBundle();
     }
 
-    /** posted's fields, or null for one not to pass on (its entry kept for a tap) */
-    private String[] record(StatusBarNotification sbn, RankingMap rankingMap, boolean history) {
+    /** A post to the client: its image first where the client was not sent it */
+    private void send(Channel.Client c, Post p) {
+        if (p.image != null && !sent.use(p.image.id)) {
+            c.send(Wire.frame(ImageRules.ascii("image"), ImageRules.ascii(p.image.id), p.image.bytes));
+        }
+        c.send(Wire.frame(p.fields));
+    }
+
+    /** The notification's image; none where it fails */
+    private Images.Image image(StatusBarNotification sbn) {
+        try {
+            return images.of(sbn);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            Log.w(Channel.TAG, "an image of " + sbn.getPackageName() + ": " + e);
+            return null;
+        }
+    }
+
+    /** posted's fields and image, or null for one not to pass on (its entry kept for a tap) */
+    private Post record(StatusBarNotification sbn, RankingMap rankingMap, boolean history) {
         Notification n = sbn.getNotification();
         String pkg = sbn.getPackageName();
         if (n == null || (n.flags & SKIPPED) != 0 || getPackageName().equals(pkg)) return null;
@@ -285,8 +322,10 @@ public final class NotificationsListener extends NotificationListenerService imp
         }
         if ((n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0) flags |= ALERT_ONCE;
         entries.put(sbn.getKey(), new Entry(n.contentIntent, (n.flags & Notification.FLAG_AUTO_CANCEL) != 0));
-        return new String[] {"posted", sbn.getKey(), pkg, label(pkg), title, body, Long.toString(sbn.getPostTime()),
-                Integer.toString(flags)};
+        Images.Image image = image(sbn);
+        return new Post(new String[] {"posted", sbn.getKey(), pkg, label(pkg), title, body,
+                Long.toString(sbn.getPostTime()), Integer.toString(flags), image == null ? "" : image.id,
+                image == null ? "" : image.kind}, image);
     }
 
     private static String text(Bundle x, String key, int max) {

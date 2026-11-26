@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
+#include <set>
 #include <utility>
 
 namespace van::runtime::android {
@@ -116,6 +117,19 @@ bool is_listener(std::string_view c)
     return c == kNotificationListenerFull || c == kNotificationListener;
 }
 
+bool hex_id(const std::string& t)
+{
+    return t.size() >= 16 && t.size() <= 64 &&
+           std::all_of(t.begin(), t.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+uint32_t be(std::string_view s, size_t at, size_t n)
+{
+    uint32_t v = 0;
+    for (size_t i = 0; i < n; i++) v = (v << 8) | static_cast<uint8_t>(s[at + i]);
+    return v;
+}
+
 bool hex_ticket(const std::string& t)
 {
     return t.size() >= 16 && t.size() <= 64 &&
@@ -145,6 +159,87 @@ std::string_view notification_helper_apk_base64()
 }
 
 size_t notification_helper_apk_size() { return kNotificationHelperApkSize; }
+
+// ---- images ----
+
+std::optional<ImageKind> image_kind_from(std::string_view name)
+{
+    if (name == "large") return ImageKind::large;
+    if (name == "sender") return ImageKind::sender;
+    if (name == "app") return ImageKind::app;
+    if (name == "picture") return ImageKind::picture;
+    return std::nullopt;
+}
+
+std::optional<ImageInfo> image_info(std::string_view b)
+{
+    ImageInfo info;
+    auto sides = [&info](uint32_t w, uint32_t h) -> std::optional<ImageInfo> {
+        if (w == 0 || h == 0 || w > 4096 || h > 4096) return std::nullopt;
+        info.width = w;
+        info.height = h;
+        return info;
+    };
+    static constexpr char kPng[] = "\x89PNG\r\n\x1a\n";
+    if (b.size() >= 33 && b.substr(0, 8) == std::string_view(kPng, 8)) {
+        // the first chunk is IHDR: its length (13), its name, width, height
+        if (be(b, 8, 4) != 13 || b.substr(12, 4) != "IHDR") return std::nullopt;
+        info.format = ImageInfo::Format::png;
+        return sides(be(b, 16, 4), be(b, 20, 4));
+    }
+    if (b.size() >= 4 && static_cast<uint8_t>(b[0]) == 0xff && static_cast<uint8_t>(b[1]) == 0xd8) {
+        // the segments up to the first frame header (SOF0..SOF15 but DHT,
+        // JPG and DAC): its precision, height and width
+        info.format = ImageInfo::Format::jpeg;
+        size_t at = 2;
+        while (at + 4 <= b.size()) {
+            if (static_cast<uint8_t>(b[at]) != 0xff) return std::nullopt;
+            const uint8_t marker = static_cast<uint8_t>(b[at + 1]);
+            if (marker == 0xff) {
+                at++;  // a fill byte
+                continue;
+            }
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+                at += 2;  // no length
+                continue;
+            }
+            if (marker == 0xd9 || marker == 0xda) return std::nullopt;  // the end, or the scan: no frame header
+            const uint32_t len = be(b, at + 2, 2);
+            if (len < 2 || at + 2 + len > b.size()) return std::nullopt;
+            if (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc) {
+                if (len < 7) return std::nullopt;
+                return sides(be(b, at + 7, 2), be(b, at + 5, 2));
+            }
+            at += 2 + len;
+        }
+    }
+    return std::nullopt;
+}
+
+void ImageCache::touch(const std::string& id)
+{
+    const auto it = std::find(order_.begin(), order_.end(), id);
+    if (it != order_.end()) order_.erase(it);
+    order_.push_back(id);
+}
+
+void ImageCache::put(const std::string& id, std::string bytes)
+{
+    bytes_[id] = std::move(bytes);
+    touch(id);
+    while (order_.size() > max_) {
+        bytes_.erase(order_.front());
+        order_.pop_front();
+    }
+}
+
+const std::string* ImageCache::get(const std::string& id)
+{
+    const auto it = bytes_.find(id);
+    if (it == bytes_.end()) return nullptr;
+    touch(id);
+    return &it->second;
+}
 
 // ---- frames ----
 
@@ -234,6 +329,12 @@ std::optional<HelperMessage> parse_helper_message(const std::vector<std::string>
         if (!number(f[6], m.post_time_ms, true) || !number(f[7], m.flags, false, 9)) {
             return fail("posted with a post time or flags that are no numbers");
         }
+        if (need(10) && hex_id(f[8])) {
+            if (const auto kind = image_kind_from(f[9])) {
+                m.image_id = f[8];
+                m.image_kind = *kind;
+            }
+        }
     } else if (t == "removed") {
         if (!need(3) || !number(f[2], m.reason, true, 9)) return fail("removed without its reason");
         m.kind = Kind::Removed;
@@ -246,6 +347,16 @@ std::optional<HelperMessage> parse_helper_message(const std::vector<std::string>
         if (!need(2)) return fail("ready without its key");
         m.kind = Kind::Ready;
         m.key = f[1];
+    } else if (t == "image") {
+        if (!need(3) || !hex_id(f[1])) return fail("image without its id");
+        if (f[2].empty() || f[2].size() > kMaxImage || !image_info(f[2])) {
+            return fail("image " + f[1].substr(0, 32) + " of " + std::to_string(f[2].size()) +
+                        " bytes is no PNG or JPEG");
+        }
+        m.kind = Kind::Image;
+        m.image_id = f[1];
+        m.data = f[2];
+        return m;
     } else if (t == "opened") {
         if (!need(3)) return fail("opened without its result");
         m.kind = Kind::Opened;
@@ -688,6 +799,8 @@ bool GuestNotifications::channel(uint64_t generation)
     bool up = false;
     bool told_bad = false;
     std::map<std::string, Pending> pending;
+    ImageCache images;
+    std::set<std::string> unresolved;  // ids told once
     auto finish_open = [&](const std::string& key, const std::string& result) {
         pending.erase(key);
         log("open " + key + ": " + result);
@@ -731,7 +844,34 @@ bool GuestNotifications::channel(uint64_t generation)
             n.text = m->text;
             n.post_time_ms = m->post_time_ms;
             n.flags = m->flags;
+            if (!m->image_id.empty()) {
+                const std::string* bytes = images.get(m->image_id);
+                std::lock_guard lock(mu_);
+                if (bytes) {
+                    n.image = *bytes;
+                    n.image_id = m->image_id;
+                    n.image_kind = m->image_kind;
+                    counts_.imaged++;
+                } else {
+                    counts_.unresolved++;
+                }
+            }
+            if (!m->image_id.empty() && n.image.empty() && unresolved.insert(m->image_id).second) {
+                log("image " + m->image_id + " of a post not received: the post without it");
+            }
             deliver(n);
+            break;
+        case Kind::Image:
+            if (const auto info = image_info(m->data)) {
+                log("image " + m->image_id + ": " + (info->format == ImageInfo::Format::png ? "PNG " : "JPEG ") +
+                    std::to_string(info->width) + "x" + std::to_string(info->height) + ", " +
+                    std::to_string(m->data.size()) + " bytes");
+            }
+            images.put(m->image_id, m->data);
+            {
+                std::lock_guard lock(mu_);
+                counts_.images++;
+            }
             break;
         case Kind::Removed:
             n.kind = HostNotification::Kind::Removed;

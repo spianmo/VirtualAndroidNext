@@ -204,9 +204,16 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the synthetic host's notification() calls (its lines "van-run-bridges:
         notification: <json>"), from the call after the first N on: one of
         that kind (posted, removed, synced, opened, state) with that key
-        and each field at that value; prints it
+        and each field at that value (NAME<=N and NAME>=N: a number at
+        most or at least N); prints it
+    bridges-check.py notification-value <kernel.log> <kind> --key K --name NAME
+        the field NAME of the host's last call of that kind and key
+        (nothing printed, and a failure, without one)
     bridges-check.py notification-count <kernel.log>
         how many notification() calls the host had (for a later --after)
+    bridges-check.py png <width> <height>
+        a PNG of that size (opaque 32-pixel blocks) as base64 on one line, for
+        cmd notification post's data:base64, icons
     bridges-check.py listener <dumpsys notification lines> --allowed yes|no --user-set yes|no
         the notification helper's listener among the notification
         service's allowed listeners of user 0 (the primary list, ':' apart;
@@ -223,12 +230,15 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import importlib.util
 import json
 import math
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -1677,24 +1687,67 @@ def host_notifications(path: str) -> list[dict]:
     return out
 
 
+FIELD = re.compile(r"^(\w+)(<=|>=|=)(.*)$", re.S)
+
+
+def field_matches(n: dict, name: str, op: str, value: str) -> bool:
+    if op == "=":
+        return str(n.get(name)) == value
+    got = n.get(name)
+    if not isinstance(got, (int, float)) or isinstance(got, bool):
+        return False
+    return got <= float(value) if op == "<=" else got >= float(value)
+
+
 def check_notification(path: str, kind: str, key: str | None, fields: list[str], after: int) -> int:
-    want = {}
+    want = []
     for f in fields:
-        name, eq, value = f.partition("=")
-        if not eq:
-            raise Usage(f"--field {f}: not NAME=VALUE")
-        want[name] = value
+        m = FIELD.match(f)
+        if not m:
+            raise Usage(f"--field {f}: not NAME=VALUE, NAME<=N or NAME>=N")
+        if m.group(2) != "=":
+            try:
+                float(m.group(3))
+            except ValueError as e:
+                raise Usage(f"--field {f}: {m.group(3)!r} is no number") from e
+        want.append((m.group(1), m.group(2), m.group(3)))
     got = host_notifications(path)[after:]
     for n in got:
         if n.get("kind") != kind or (key is not None and n.get("key") != key):
             continue
-        if all(str(n.get(k)) == v for k, v in want.items()):
+        if all(field_matches(n, name, op, v) for name, op, v in want):
             say(f"the host got {json.dumps(n, ensure_ascii=False)}")
             return 0
     kinds = sorted({n.get("kind", "?") for n in got})
-    say(f"FAIL: no {kind}{' of ' + key if key else ''}{' with ' + str(want) if want else ''} among the host's "
+    asked = ", ".join(name + op + v for name, op, v in want)
+    say(f"FAIL: no {kind}{' of ' + key if key else ''}{' with ' + asked if want else ''} among the host's "
         f"{len(got)} notification calls after the first {after} ({', '.join(kinds) or 'none'})")
     return 1
+
+
+def notification_value(path: str, kind: str, key: str, name: str) -> int:
+    for n in reversed(host_notifications(path)):
+        if n.get("kind") == kind and n.get("key") == key and name in n:
+            print(n[name])
+            return 0
+    return 1
+
+
+def png(width: int, height: int) -> bytes:
+    """An opaque RGB pattern of that size (32-pixel blocks, so it compresses) as a PNG"""
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        raise Usage(f"png {width} {height}: sides of 1 to 4096")
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # no filter
+        for x in range(width):
+            rows += bytes(((x // 32) * 37 % 256, (y // 32) * 59 % 256, 128))
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data) & 0xffffffff)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
 
 
 def listener_state(text: str) -> tuple[bool, bool] | None:
@@ -1908,6 +1961,14 @@ def main() -> int:
     p.add_argument("--after", type=int, default=0)
     p = sub.add_parser("notification-count")
     p.add_argument("log")
+    p = sub.add_parser("notification-value")
+    p.add_argument("log")
+    p.add_argument("kind")
+    p.add_argument("--key", required=True)
+    p.add_argument("--name", required=True)
+    p = sub.add_parser("png")
+    p.add_argument("width", type=int)
+    p.add_argument("height", type=int)
     p = sub.add_parser("listener")
     p.add_argument("dumpsys")
     p.add_argument("--allowed", choices=["yes", "no"], required=True)
@@ -1985,6 +2046,11 @@ def main() -> int:
             return check_notification(a.log, a.kind, a.key, a.field, a.after)
         if a.op == "notification-count":
             print(len(host_notifications(a.log)))
+            return 0
+        if a.op == "notification-value":
+            return notification_value(a.log, a.kind, a.key, a.name)
+        if a.op == "png":
+            print(base64.b64encode(png(a.width, a.height)).decode("ascii"))
             return 0
         if a.op == "listener":
             return check_listener(a.dumpsys, a.allowed, a.user_set)

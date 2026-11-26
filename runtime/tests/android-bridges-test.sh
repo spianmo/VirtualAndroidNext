@@ -170,7 +170,13 @@
 #            MAIN/LAUNCHER activity, and the launcher's app list, scrolled
 #            through, without its label); a shell post (cmd notification
 #            post, a title and text with Chinese in it) at the host with
-#            its package, app, title, text and flags 0, its removal
+#            its package, app, title, text and flags 0 and the app's icon
+#            as its image (a PNG of 48 to 144 px a side), sent once on the
+#            channel (a second post names its id alone: one "image" line
+#            in the runtime log); a large icon (a 200 x 100 PNG) as a PNG
+#            of 144 x 72, a big picture (800 x 400) as a JPEG of 480 x 240,
+#            a conversation whose sender has no avatar with the app's
+#            icon; the first post's removal
 #            (snoozed: reason 18) too; a tap of the keyboard notification
 #            (van_vm_notification_open(), the host's open file) fires its
 #            content intent: Settings' physical keyboard page in front
@@ -1668,7 +1674,7 @@ stage_notifications() {
 	notifications_logged 'helper installed and allowed \(the guest.s data had none\)' 0 240
 	await_notification 0 120 state --field state=1
 	adb "pm list packages --show-versioncode $helper" >"$out/notification-helper-pm.txt"
-	grep -q "^package:$helper versionCode:1" "$out/notification-helper-pm.txt" ||
+	grep -q "^package:$helper versionCode:2" "$out/notification-helper-pm.txt" ||
 		fail "notifications: the helper is not installed ($(tr '\n' ' ' <"$out/notification-helper-pm.txt"))"
 	listener_lines on
 	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed yes --user-set yes ||
@@ -1701,7 +1707,40 @@ stage_notifications() {
 	n0=$(notification_calls)
 	adb "cmd notification post -t 'VAN title 通知' van_bridges 'VAN text 中文'" >/dev/null
 	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_bridges|2000' --field package=com.android.shell \
-		--field 'title=VAN title 通知' --field 'text=VAN text 中文' --field flags=0
+		--field 'title=VAN title 通知' --field 'text=VAN text 中文' --field flags=0 \
+		--field image_kind=3 --field image_format=png --field 'image_width>=48' --field 'image_width<=144' \
+		--field 'image_height>=48' --field 'image_height<=144' --field 'image_size<=65535'
+	# its image: the app's icon (Shell has no large icon), sent once on the
+	# channel; a second post of the app names it alone
+	app_icon=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted \
+		--key '0|com.android.shell|2020|van_bridges|2000' --name image_id) || fail "notifications: no image id"
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN again' van_again 'VAN again'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_again|2000' --field "image_id=$app_icon" \
+		--field image_kind=3
+	i=$(grep -c "^van-rt: android: notifications: image $app_icon: PNG " "$logs/runtime.log")
+	[ "$i" -eq 1 ] || fail "notifications: the app's icon reached the runtime $i times on one channel"
+	grep -m 1 "^van-rt: android: notifications: image $app_icon: " "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /'
+	# a large icon (a 200 x 100 PNG): 144 x 72, its shape kept
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN icon' -I 'data:base64,$(python3 -I -B "$check" png 200 100)' van_icon 'VAN large icon'" \
+		>/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_icon|2000' --field image_kind=1 \
+		--field image_format=png --field image_width=144 --field image_height=72 --field 'image_size<=65535'
+	# a big picture (800 x 400): a JPEG of 480 x 240
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN picture' -S bigpicture --picture 'data:base64,$(python3 -I -B "$check" png 800 400)' van_picture 'VAN big picture'" \
+		>/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_picture|2000' --field image_kind=4 \
+		--field image_format=jpeg --field image_width=480 --field image_height=240 --field 'image_size<=65535'
+	# a conversation (MessagingStyle, its sender without an avatar): the app's icon
+	n0=$(notification_calls)
+	adb "cmd notification post -S messaging --conversation 'VAN chat' --message 'Ann:VAN hello' van_chat 'VAN chat'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_chat|2000' --field image_kind=3 \
+		--field "image_id=$app_icon"
+	for i in van_again van_icon van_picture van_chat; do
+		adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|$i|2000'" >/dev/null
+	done
 	n0=$(notification_calls)
 	adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_bridges|2000'" >/dev/null
 	await_notification "$n0" 30 removed --key '0|com.android.shell|2020|van_bridges|2000' --field reason=18
@@ -1730,7 +1769,7 @@ stage_notifications() {
 	n0=$(notification_calls)
 	r0=$(wc -l <"$logs/runtime.log")
 	echo off >"$notifications_file"
-	notifications_logged 'helper version 1 disallowed and uninstalled' "$r0" 120
+	notifications_logged 'helper version 2 disallowed and uninstalled' "$r0" 120
 	await_notification "$n0" 30 state --field state=0
 	adb "pm list packages $helper" | grep -q "^package:$helper\$" && fail "notifications: off left the helper installed"
 	listener_lines off

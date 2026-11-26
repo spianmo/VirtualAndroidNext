@@ -3,7 +3,7 @@
 // The helper's frames (runtime/android/guest_notifications.h, the
 // protocol): a frame is a 4-byte big-endian length (1..MAX_FRAME) and that
 // many bytes of fields, each a 2-byte big-endian length and its UTF-8
-// bytes; the first field names the message.
+// bytes (an image's field: its bytes); the first field names the message.
 package org.virtualandroidnext.notifications;
 
 import java.io.DataInputStream;
@@ -21,10 +21,16 @@ final class Wire {
     /** The frame of the fields (each cut to MAX_FIELD bytes at a character's start) */
     static byte[] frame(String... fields) {
         byte[][] bytes = new byte[fields.length][];
+        for (int i = 0; i < fields.length; i++) bytes[i] = utf8(fields[i] == null ? "" : fields[i], MAX_FIELD);
+        return frame(bytes);
+    }
+
+    /** The frame of fields given as bytes (an image's), each at most MAX_FIELD */
+    static byte[] frame(byte[]... bytes) {
         int size = 0;
-        for (int i = 0; i < fields.length; i++) {
-            bytes[i] = utf8(fields[i] == null ? "" : fields[i], MAX_FIELD);
-            size += 2 + bytes[i].length;
+        for (byte[] b : bytes) {
+            if (b.length > MAX_FIELD) throw new IllegalArgumentException("a field of " + b.length + " bytes");
+            size += 2 + b.length;
         }
         if (size > MAX_FRAME) throw new IllegalArgumentException("frame of " + size + " bytes");
         byte[] out = new byte[4 + size];

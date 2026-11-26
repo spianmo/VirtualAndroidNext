@@ -1169,9 +1169,30 @@ battery).
     is not read: the state unavailable), every notification Android shows
     at the connection (`posted` with the history flag), `synced <count>`,
     then each `posted <key> <package> <app> <title> <text> <post time>
-    <flags>` (flags: silent, Android shows it without alerting; history;
-    alert once) and `removed <key> <reason>` (Android's
-    `REASON_*`); the host's `open <key> <ticket>` (a tap), answered with
+    <flags> <image id> <image kind>` (flags: silent, Android shows it
+    without alerting; history; alert once; helper version 1 sends no
+    image fields, which a post may lack) and `removed <key> <reason>`
+    (Android's `REASON_*`); `image <id> <bytes>` (one field of the image's
+    bytes, at most 65535, `kMaxImage`; its id the first 16 bytes of its
+    SHA-256 in hex) before the first post that names the id on the
+    connection, later posts naming the id alone: the helper remembers the
+    last 16 ids it sent, the worker keeps the last 32 images it was sent or
+    named (`kImageCache`, a least-recently-used cache per connection), so
+    it has each one named; a post whose id it does not have goes without
+    the image (logged once per id). A post's image is the first the
+    notification has of: a big-picture notification's picture (a JPEG of
+    at most 480 px a side, else 320, quality 85; kind `picture`), its
+    large icon (`large`), the avatar of the sender of a conversation's last
+    message (MessagingStyle; `sender`), the posting app's icon (`app`:
+    from the ApplicationInfo Android puts into the notification's
+    extras, so no visibility of the app is needed, an adaptive icon drawn
+    with its mask; kept per app until the configuration changes), each an
+    icon PNG of at most 144 px a side (else 96), never enlarged, its shape
+    kept; never the small icon (a status bar glyph); none where it cannot
+    be drawn or does not fit. The worker checks an image's bytes (a PNG's
+    IHDR or a JPEG's frame header, sides 1 to 4096; others refused) and
+    logs each one it gets (`image <id>: PNG|JPEG <w>x<h>, <n> bytes`). The
+    host's `open <key> <ticket>` (a tap), answered with
     `ready <key>`, after which the runtime runs `input keyevent
     KEYCODE_WAKEUP; am start -n <helper>/.OpenActivity --es ticket
     <ticket>` through the guest's shell (the shell may start an activity
@@ -1198,8 +1219,10 @@ battery).
     helper whose access the user turned off in Android's Settings gives
     the state revoked and is never allowed again, an uninstalled one
     unavailable. Each message reaches `notification(opaque,
-    van_vm_notification)` on the worker's thread (strings valid during the
-    call): kind `POSTED`, `REMOVED`, `SYNCED` (a host's copy of another
+    van_vm_notification)` on the worker's thread (strings and the image
+    valid during the call): kind `POSTED` (with its `image`, `image_size`,
+    `image_id` and `image_kind`, enum `van_vm_notification_image`; NULL,
+    0, "" and none without one), `REMOVED`, `SYNCED` (a host's copy of another
     key is gone), `OPENED` (`van_vm_notification_open()`'s outcome) or
     `STATE` (`van_vm_notifications_state`: none, connected, connecting,
     revoked, unavailable, with a detail). `van_vm_notification_open(key)`
@@ -1210,7 +1233,7 @@ battery).
     notifications: on|off|untouched` at each init and `android:
     notifications: ...` lines (the helper's outcome, `state <state>`,
     `channel up (<n> shown)`, `channel ended (...)`, `open <key>:
-    <result>`); no notification's content.
+    <result>`, `image <id>: ...`); no notification's content.
 - Threads: the callbacks run on the pipe services' thread with the pipe
   lock held, on the sound device's, or (`vibrate`) on the device models'
   event loop, or (`fingerprint_request`) on the extension's thread that
@@ -1432,7 +1455,13 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   of the launcher's app list's screens (`uiautomator dump`, scrolled
   through: no icon, no "app details" one); a shell post (`cmd
   notification post`, with Chinese in its title and text) at the host
-  with its package, app, title, text and flags 0, its removal (`cmd
+  with its package, app, title, text and flags 0 and the app's icon as
+  its image (`image_kind` app, a PNG of 48 to 144 px a side), which one
+  runtime log line shows received once while a second post of the app
+  names the same id; a large icon (`-I data:base64,` of a 200 x 100 PNG)
+  as a PNG of 144 x 72, a big picture (`-S bigpicture`, 800 x 400) as a
+  JPEG of 480 x 240, a conversation (`-S messaging`, its sender without an
+  avatar) with the app's icon; the first post's removal (`cmd
   notification snooze`: reason 18); a tap of the keyboard notification
   (the synthetic host's open file, as `van_vm_notification_open()`
   asks): `opened ... sent`, its removal with reason 10 (the auto-cancel),
@@ -1497,7 +1526,13 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
 written out by hand; split byte by byte and joined; a length of 0 or
 past 256 KiB, a field past its frame refused; a field cut at a UTF-8
 character's start), the helper's messages (each kind; missing fields
-and numbers refused, a later protocol's extra fields ignored), the
+and numbers refused, a later protocol's extra fields ignored; a post's
+image id and kind, those that are not one ignored; an image refused
+without a hex id or with bytes that are no PNG or JPEG of at most 65535
+bytes), images' formats and sides (a PNG's IHDR; a JPEG's frame header
+past other segments, a DHT and fill bytes; truncated, zero, oversized and
+other bytes none), the image cache (the least recently used of 32
+dropped), the
 guest's state of the helper from API 37.0 r6's dump lines (fresh data,
 allowed, turned off in Settings, uninstalled, other listeners and users,
 the component's short form, no lines), its install, allow and removal
@@ -1513,7 +1548,9 @@ a tap through ready, the ticket's `am start` and opened, a tap without an
 answer, the turn-off in Settings told and the channel's return once it is
 on again, off removing the helper at once and on installing it again,
 untouched doing nothing, failed reads giving up, another protocol not
-read, a stop within 1 s and nothing delivered after it) and the adb
+read, a stop within 1 s and nothing delivered after it, posts with their
+images: sent once and named, one never sent going without and logged
+once, each image's log line, a new connection's cache empty) and the adb
 service stream (`ServiceSession`'s messages; `guest_service_stream()`
 both ways over a guest's vsock driver with a scripted adbd and helper,
 refused at once where nothing listens, cancelled within its slice);
@@ -1693,6 +1730,15 @@ the same sources, JDK and build-tools give the same APK. A change of the
 sources is followed by the generator and, so that guests with the old
 helper get the new one, by a higher versionCode and
 `kNotificationHelperVersion` (the Java side's `VERSION`).
+`runtime-notification-images` (tooling) compiles the helper's `Wire.java`
+and `ImageRules.java` (they use no Android class) with a JDK's javac and
+runs `tests/notification_images/ImageRulesCheck.java` on the host's JVM:
+the sizes tried and the fit, the one-field bound, the id against
+Python's SHA-256, the ids sent against a model of the worker's cache of
+32 (each id a post names is there) and an image's frame; and that
+`kMaxImage` and `kImageCache` agree with the Java side; skipped without a
+JDK (the build server has none). The drawing and encoding are the bridges
+test's notifications stage's.
 `runtime-notification-helper` (tooling) checks that the `.inc` is the
 generator's output of the current sources, the APK's stored entries and
 aligned table, its v2 signature with the one pinned certificate, no
