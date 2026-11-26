@@ -11,7 +11,9 @@
 // image's frame (its bytes as one field, a field past 65535 bytes
 // refused), the icons drawn (one given as a URI only from the system's
 // provider) and the writer's queue (its bounds of count and bytes: 8 MiB
-// of image frames at most, the frames in order, the end after them).
+// of image frames at most, the frames in order, the end after them); and
+// a notification key's log label (Wire.keyLabel: FNV-1a's test vector,
+// its package, never its tag).
 package org.virtualandroidnext.notifications;
 
 import java.util.Arrays;
@@ -39,6 +41,15 @@ public final class ImageRulesCheck {
     }
 
     public static void main(String[] args) {
+        // a key in a log line (Wire.keyLabel): its package and FNV-1a, as
+        // guest_notifications.h's notification_key_label() and the app's
+        check(Wire.keyLabel("a").equals("? #e40c292c") && Wire.keyLabel("").equals("? #811c9dc5"),
+                "a key's label: FNV-1a's test vector");
+        String mail = Wire.keyLabel("0|com.example.mail|7|ann@example.org|10123");
+        check(mail.equals("com.example.mail #c1ce2180") && !mail.contains("ann@"),
+                "a key's label: its package and hash, never its tag: " + mail);
+        check(Wire.keyLabel("a|b").startsWith("? #") && Wire.keyLabel("0||1|t|2").startsWith("? #"),
+                "a key's label without a package: ?");
         // the sizes
         check(Arrays.equals(ImageRules.sides(ImageRules.LARGE), new int[] {144, 96}), "an icon: 144 px, then 96 px");
         check(Arrays.equals(ImageRules.sides(ImageRules.APP), new int[] {144, 96}), "an app's icon: 144 px, then 96 px");

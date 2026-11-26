@@ -186,11 +186,17 @@
 #            within 30 s, the host's "opened ... sent", its removal (the
 #            listener's cancel of an auto-cancel one: reason 10), the
 #            helper's activity not in Recents; a tap of a key that is gone
-#            "gone"; the switch off (a live change): the listener
-#            disallowed and the helper uninstalled (no user-set record
-#            left), the host's state none; on again: installed and allowed
-#            anew, connected; no crash or ANR of the helper. Before the
-#            fingerprint stage, which sets a PIN
+#            "gone"; no key in the runtime log or the helper's logcat
+#            (a key's package and hash instead); a tap on a guest locked
+#            with a PIN (set and cleared here) unlocked 40 s later:
+#            answered only after the unlock ("no-intent"); the user's
+#            turn-off (disallow_listener, as Settings' toggle): revoked,
+#            never allowed or connected again over 65 s, then turned on
+#            by hand: connected; the switch off (a live change): the
+#            helper uninstalled (no user-set record left), the host's
+#            state none; on again: installed and allowed anew, connected;
+#            no crash or ANR of the helper. Before the fingerprint stage,
+#            which sets a PIN of its own
 #   fingerprint
 #            the guest's fingerprint requests (van_vm_host.fingerprint_request:
 #            the runtime's one logcat of the HAL's and the power service's
@@ -1677,7 +1683,7 @@ stage_notifications() {
 	notifications_logged 'helper installed and allowed \(the guest.s data had none\)' 0 240
 	await_notification 0 120 state --field state=1
 	adb "pm list packages --show-versioncode $helper" >"$out/notification-helper-pm.txt"
-	grep -q "^package:$helper versionCode:4" "$out/notification-helper-pm.txt" ||
+	grep -q "^package:$helper versionCode:5" "$out/notification-helper-pm.txt" ||
 		fail "notifications: the helper is not installed ($(tr '\n' ' ' <"$out/notification-helper-pm.txt"))"
 	listener_lines on
 	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed yes --user-set yes ||
@@ -1780,11 +1786,66 @@ stage_notifications() {
 	n0=$(notification_calls)
 	printf '%s\n' '0|com.example.none|1|null|10999' >"$notification_open"
 	await_notification "$n0" 30 opened --key '0|com.example.none|1|null|10999' --field detail=gone
-	# off: disallowed and uninstalled, Android's record of it gone too
+	# the logs name a tapped key's package and hash, never the key (its tag is the app's string)
+	grep -a -q -F -e "$kbd_key" -e '|com.example.none|' "$logs/runtime.log" &&
+		fail "notifications: the runtime log has a notification's key"
+	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -F -e "$kbd_key" -e '|com.example.none|' &&
+		fail "notifications: the helper's log has a notification's key"
+	grep -a -E -m 1 '^van-rt: android: notifications: open android #[0-9a-f]{8}: sent$' "$logs/runtime.log" |
+		sed 's/^van-rt: /android-bridges-test: /' | grep . || fail "notifications: no 'open android #<hash>: sent' line"
+	# a tap on a locked guest (a PIN) whose unlock comes 40 s later, past
+	# the 30 s in which the helper's activity claims its ticket: no answer
+	# before the unlock, then the notification's (a shell post has no
+	# content intent: no-intent)
+	screen_off=$(adb 'settings get system screen_off_timeout' | tr -d '\r')
+	adb 'settings put system screen_off_timeout 600000' >/dev/null
+	adb 'locksettings set-pin 1234' | grep -q -i 'set to' || fail "notifications: locksettings set-pin"
+	n0=$(notification_calls)
+	adb "cmd notification post -t 'VAN locked' van_locked 'VAN locked'" >/dev/null
+	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_locked|2000'
+	adb 'input keyevent KEYCODE_SLEEP' >/dev/null
+	sleep 8
+	n0=$(notification_calls)
+	printf '%s\n' '0|com.android.shell|2020|van_locked|2000' >"$notification_open"
+	sleep 40
+	if python3 -I -B "$check" notification "$logs/kernel.log" opened --key '0|com.android.shell|2020|van_locked|2000' \
+		--after "$n0" >"$out/notification.txt"; then
+		cat "$out/notification.txt"
+		fail "notifications: the locked tap was answered before the unlock"
+	fi
+	adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=' | sed 's/^ */android-bridges-test: notifications: locked: /'
+	adb 'input text 1234' >/dev/null
+	adb 'input keyevent KEYCODE_ENTER' >/dev/null
+	await_notification "$n0" 60 opened --key '0|com.android.shell|2020|van_locked|2000' --field detail=no-intent
+	adb 'locksettings clear --old 1234' >/dev/null
+	case $screen_off in ''|*[!0-9]*) screen_off=60000 ;; esac
+	adb "settings put system screen_off_timeout $screen_off" >/dev/null
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_locked|2000'" >/dev/null
+	# the user's turn-off in Android's Settings (Settings' toggle and the
+	# shell's disallow_listener record it alike): revoked, never allowed
+	# again across the reconnections; turned on again by hand: connected
+	n0=$(notification_calls)
+	r0=$(wc -l <"$logs/runtime.log")
+	adb "cmd notification disallow_listener $helper/.NotificationsListener 0" >/dev/null
+	await_notification "$n0" 90 state --field state=3
+	sleep 65
+	listener_lines revoked
+	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set yes ||
+		fail "notifications: the user's turn-off was undone"
+	python3 -I -B "$check" notification "$logs/kernel.log" state --field state=1 --after "$n0" >/dev/null &&
+		fail "notifications: connected again after the user's turn-off"
+	tail -n +"$(( r0 + 1 ))" "$logs/runtime.log" | grep -E -q '^van-rt: android: notifications: helper .*allowed' &&
+		fail "notifications: the helper was allowed again after the user's turn-off"
+	say "notifications: the user's turn-off kept over $(tail -n +"$(( r0 + 1 ))" "$logs/runtime.log" | grep -c 'turned off in Android' ) state line(s)"
+	n0=$(notification_calls)
+	adb "cmd notification allow_listener $helper/.NotificationsListener 0" >/dev/null
+	await_notification "$n0" 90 state --field state=1
+	# off: uninstalled, Android's record of its access gone with it
 	n0=$(notification_calls)
 	r0=$(wc -l <"$logs/runtime.log")
 	echo off >"$notifications_file"
-	notifications_logged 'helper version 4 disallowed and uninstalled' "$r0" 120
+	notifications_logged 'helper version 5 uninstalled \(Android.s record of its access with it\)' "$r0" 120
 	await_notification "$n0" 30 state --field state=0
 	adb "pm list packages $helper" | grep -q "^package:$helper\$" && fail "notifications: off left the helper installed"
 	listener_lines off

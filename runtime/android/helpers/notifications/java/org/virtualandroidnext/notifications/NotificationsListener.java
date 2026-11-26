@@ -45,7 +45,7 @@ public final class NotificationsListener extends NotificationListenerService imp
     /** The protocol's version (guest_notifications.h, kNotificationProtocol) */
     static final String PROTOCOL = "1";
     /** The manifest's versionCode (guest_notifications.h, kNotificationHelperVersion) */
-    static final int VERSION = 4;
+    static final int VERSION = 5;
     static final int MAX_TITLE = 256;
     static final int MAX_TEXT = 2048;
     static final int MAX_LABEL = 128;
@@ -55,7 +55,8 @@ public final class NotificationsListener extends NotificationListenerService imp
     static final int HISTORY = 2;
     /** an update of it alerts once only (FLAG_ONLY_ALERT_ONCE) */
     static final int ALERT_ONCE = 4;
-    /** A ticket is good for this long after its "open" */
+    /** OpenActivity claims a ticket within this long of its "open" (the
+     *  unlock that may follow has OpenActivity's own bound) */
     static final long TICKET_MS = 30000;
     static final int MAX_TICKETS = 16;
     static final int MIN_TICKET = 16;
@@ -74,8 +75,8 @@ public final class NotificationsListener extends NotificationListenerService imp
         }
     }
 
-    /** A ticket's key, its client and its end */
-    private static final class Ticket {
+    /** A ticket's key, its client and the end of its claim */
+    static final class Ticket {
         final String key;
         final Channel.Client client;
         final long until;
@@ -239,14 +240,26 @@ public final class NotificationsListener extends NotificationListenerService imp
         }
     }
 
-    /** OpenActivity's ticket: the notification's content intent fired from it,
-     *  or, with notFired, not (the guest stayed locked) */
-    void fire(Activity from, String ticket, String notFired) {
+    /** OpenActivity's start: its ticket, taken (once) within TICKET_MS of
+     *  its "open"; null for an unknown one, and for a late one, which is
+     *  answered "expired" */
+    Ticket claim(String ticket) {
         Ticket t = tickets.remove(ticket);
-        if (t == null || t.until <= SystemClock.elapsedRealtime()) {
-            Log.w(Channel.TAG, "open: an unknown or expired ticket");
-            return;
+        if (t == null) {
+            Log.w(Channel.TAG, "open: an unknown ticket");
+            return null;
         }
+        if (t.until <= SystemClock.elapsedRealtime()) {
+            Log.i(Channel.TAG, "open " + Wire.keyLabel(t.key) + ": expired");
+            t.client.send(Wire.frame("opened", t.key, "expired"));
+            return null;
+        }
+        return t;
+    }
+
+    /** A claimed ticket: the notification's content intent fired from the
+     *  activity, or, with notFired, not (the guest stayed locked) */
+    void fire(Activity from, Ticket t, String notFired) {
         Entry e = entries.get(t.key);
         String result;
         if (notFired != null) {
@@ -266,7 +279,7 @@ public final class NotificationsListener extends NotificationListenerService imp
                 result = "failed: " + x;
             }
         }
-        Log.i(Channel.TAG, "open " + t.key + ": " + result);
+        Log.i(Channel.TAG, "open " + Wire.keyLabel(t.key) + ": " + result);
         t.client.send(Wire.frame("opened", t.key, result));
     }
 

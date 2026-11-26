@@ -29,8 +29,11 @@
 //   host -> helper: open <key> <ticket>: the helper answers ready (then
 //   the runtime starts the helper's OpenActivity with the ticket through
 //   the guest's shell, which fires the notification's content intent as a
-//   tap in the shade does, asking for the unlock first on a locked guest)
-//   or opened with "gone" or "refused".
+//   tap in the shade does, asking for the unlock first on a locked guest:
+//   the activity claims the ticket at its start, within 30 s of the open,
+//   and the unlock may take up to 120 s; opened's result then "locked"
+//   where it did not come, "expired" for a ticket claimed late) or opened
+//   with "gone" or "refused".
 // The helper sends only what Android gives a listener and skips ongoing,
 // foreground-service, local-only and group-summary notifications, media
 // sessions, those without a title or text, and its own.
@@ -64,9 +67,11 @@ inline constexpr const char* kNotificationListenerFull =
 inline constexpr const char* kNotificationOpenActivity = "org.virtualandroidnext.notifications/.OpenActivity";
 // The helper's abstract socket (adbd's localabstract: service)
 inline constexpr const char* kNotificationSocket = "virtualandroidnext.notifications";
-// The helper's versionCode (its manifest's): a guest with an older one
-// gets this one; a newer one is kept
-inline constexpr unsigned kNotificationHelperVersion = 4;
+// The helper's versionCode (its manifest's). The guest's helper is the
+// runtime's when its one APK file is the embedded APK byte for byte (its
+// SHA-256); any other (a newer versionCode, another signer's, other bytes
+// or splits) is replaced by it
+inline constexpr unsigned kNotificationHelperVersion = 5;
 inline constexpr const char* kNotificationProtocol = "1";
 inline constexpr size_t kMaxFrame = 262144;
 inline constexpr size_t kMaxField = 65535;
@@ -84,6 +89,12 @@ inline constexpr uint32_t kFlagAlertOnce = 4;  // an update of it alerts once on
 std::string_view notification_helper_apk_base64();
 size_t notification_helper_apk_size();
 std::string_view notification_helper_apk_sha256();
+
+// A notification's key for a log line: its package (the key's second
+// '|' field, "?" without one) and "#" with 8 hex digits of the key's FNV-1a
+// (32-bit, of its UTF-8 bytes; the helper's and the app's logs give the
+// same), never the key, whose tag is the posting app's own string
+std::string notification_key_label(std::string_view key);
 
 // Where a post's image comes from (van/vm.h, enum van_vm_notification_image)
 enum class ImageKind : uint32_t { none = 0, large = 1, sender = 2, app = 3, picture = 4 };
@@ -169,23 +180,28 @@ std::optional<HelperMessage> parse_helper_message(const std::vector<std::string>
 
 // ---- the helper in the guest ----
 
-// The guest's state of the helper: `pm list packages --show-versioncode`
-// and the notification service's listener lines (dumpsys notification),
-// in two sections that a line "~" ends
+// The guest's state of the helper: `pm list packages --show-versioncode`,
+// the notification service's listener lines (dumpsys notification) and
+// the SHA-256 of each of the package's files (`pm path`, sha256sum), in
+// three sections that a line "~" ends
 std::string helper_state_command();
 struct HelperState {
     std::optional<unsigned> version;  // installed; its versionCode
     bool allowed = false;             // among the allowed listeners of user 0
     bool user_set = false;            // user 0 set its access (allowed or not)
+    std::vector<std::string> files;   // the package's files' SHA-256, in pm path's order
+    std::string unread;               // a file's line that is no SHA-256 ("" none)
+    // installed, its one file the embedded APK
+    bool ours() const;
 };
-// false (with why) for an answer that is not the two sections, a version
+// false (with why) for an answer that is not the three sections, a version
 // that is no number, or a dump without the listeners' lines
 bool parse_helper_state(const std::string& output, HelperState* out, std::string* why);
 
 std::string helper_install_command();   // pm install -r from the base64 APK on its standard input
 std::string helper_uninstall_command();
 std::string helper_allow_command();     // cmd notification allow_listener, then the state again
-std::string helper_remove_command();    // disallow_listener, then pm uninstall
+std::string helper_disallow_command();  // cmd notification disallow_listener, then the state again
 // The tap: the guest woken (KEYCODE_WAKEUP wakes a sleeping guest and does
 // nothing to an awake one) and OpenActivity started with the ticket
 std::string helper_open_command(const std::string& ticket);
@@ -194,11 +210,12 @@ bool helper_open_started(const std::string& output);
 
 struct HelperOutcome {
     enum class Outcome {
-        Installed,  // installed (or updated) and allowed: detail the version replaced ("" for none)
+        Installed,  // installed (or replaced) and allowed: detail the version replaced ("" for none)
         Allowed,    // installed already, allowed now
         Kept,       // installed and allowed already
-        Revoked,    // installed, its access turned off in Android's Settings: kept so
-        Removed,    // disallowed and uninstalled (off)
+        Revoked,    // installed, its access turned off in Android's Settings: kept so (detail: a
+                    // version replaced, "" for none)
+        Removed,    // uninstalled (off)
         Absent,     // not installed (off)
         Skipped,    // cannot run in this guest: detail why
         Failed,     // detail why; a later try may do it
@@ -207,15 +224,22 @@ struct HelperOutcome {
     std::string detail;
     std::optional<unsigned> version;  // installed after it (Installed, Allowed, Kept, Revoked)
 };
-// One try. on: installed where the guest's data has none or an older
-// version (pm install -r; another signer's: uninstalled and installed
-// anew: the helper keeps no data), then allowed where the guest never set
-// its access; one whose access is set and off (the user turned it off in
-// Android's Settings: Android records the shell's allow_listener and
-// Settings' toggle alike as the user's choice, so "set, not allowed" is
-// the user's turn-off) is kept so. off: an installed helper disallowed and
-// uninstalled (which drops Android's record of its access too).
-HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on);
+// One try. on: installed where the guest's data has none or another APK
+// than the embedded one (HelperState::ours(); pm install -r, which keeps
+// Android's record of its access; refused for another signer's or a
+// higher versionCode: uninstalled and installed anew, the helper keeps no
+// data), read back (ours, else a failure: nothing else is ever allowed;
+// a file that cannot be hashed fails the try), then allowed where its
+// access is not set; one whose access is set and off (the user turned it
+// off in Android's Settings: Android records the shell's allow_listener
+// and Settings' toggle alike as the user's choice, so "set, not allowed"
+// is the user's turn-off) is kept so, also across an uninstall that
+// dropped the record (disallow_listener once ours is installed records it
+// again; *keep_off, where given, carries it to the caller's next try).
+// off: pm uninstall alone (which drops Android's record of its access),
+// read back: still installed is a failure with its access untouched (no
+// user-set turn-off left behind).
+HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on, bool* keep_off = nullptr);
 
 // ---- the worker ----
 
@@ -256,10 +280,13 @@ enum class HelperLink {
 // (ensure_notification_helper(), each with tries), then while on and
 // allowed keeps the channel to the helper open (made again after it ends:
 // 1 s, doubling up to 30 s; the guest's state read again then, so a
-// turn-off in Android's Settings is told) and delivers its messages, each
+// turn-off in Android's Settings is told and a helper that is no longer
+// the embedded APK is replaced, the mode applied again, before the next
+// connection) and delivers its messages, each
 // post with its image from the channel's ImageCache (one the cache does
 // not have: the post without it, logged once per id; each image received
-// logged with its id, format, sides and size, never its pixels).
+// logged with its id, format, sides and size, never its pixels; a tap's
+// outcome logged with notification_key_label(), never the key).
 class GuestNotifications {
 public:
     using Shell = std::function<bool(const std::string& command, std::chrono::milliseconds timeout,
@@ -281,8 +308,9 @@ public:
         std::chrono::milliseconds retry{5000};
         std::chrono::milliseconds reconnect{1000};
         std::chrono::milliseconds reconnect_max{30000};
-        // an open whose answer did not come
-        std::chrono::milliseconds open_timeout{30000};
+        // an open whose answer did not come (past the helper's own bound
+        // of the guest's unlock, 120 s)
+        std::chrono::milliseconds open_timeout{180000};
         std::chrono::milliseconds slice{100};
     };
 

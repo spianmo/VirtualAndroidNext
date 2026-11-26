@@ -85,6 +85,24 @@ final class Wire {
         return s.substring(0, end);
     }
 
+    /** A notification's key for a log line: its package (the key's second
+     *  '|' field, "?" without one) and "#" with 8 hex digits of the key's
+     *  FNV-1a (32-bit, of its UTF-8 bytes; guest_notifications.h's
+     *  notification_key_label()), never the key, whose tag is the posting
+     *  app's own string */
+    static String keyLabel(String key) {
+        int h = 0x811c9dc5;
+        for (byte b : (key == null ? "" : key).getBytes(StandardCharsets.UTF_8)) {
+            h ^= b & 0xff;
+            h *= 0x01000193;
+        }
+        String pkg = "";
+        int a = key == null ? -1 : key.indexOf('|');
+        int z = a < 0 ? -1 : key.indexOf('|', a + 1);
+        if (z > a) pkg = cut(key.substring(a + 1, z), 160);
+        return (pkg.isEmpty() ? "?" : pkg) + " #" + String.format(java.util.Locale.ROOT, "%08x", h);
+    }
+
     private static void put32(byte[] b, int at, int v) {
         b[at] = (byte) (v >>> 24);
         b[at + 1] = (byte) (v >>> 16);

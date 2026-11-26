@@ -9,10 +9,13 @@
 // makes the helper the foreground app for the moment it fires the
 // notification's content intent, as SystemUI is when the user taps the
 // notification in the shade (Android blocks an activity start from a
-// background app's PendingIntent send). On a locked guest it shows over the
-// lock screen and, once it has the focus (the lock screen's occlusion
-// done: asked during it, the bouncer would be cancelled), asks for the
-// unlock, as the shade does, and fires the intent once unlocked.
+// background app's PendingIntent send). It claims the ticket as it starts
+// (within the listener's TICKET_MS of the host's open: "expired" after).
+// On a locked guest it shows over the lock screen and, once it has the
+// focus (the lock screen's occlusion done: asked during it, the bouncer
+// would be cancelled), asks for the unlock, as the shade does, and fires
+// the intent once unlocked; "locked" where the unlock is cancelled or does
+// not come within UNLOCK_MS.
 package org.virtualandroidnext.notifications;
 
 import android.app.Activity;
@@ -26,9 +29,11 @@ public final class OpenActivity extends Activity {
     static final String EXTRA_TICKET = "ticket";
     /** The unlock is asked for at the latest this long after the start */
     static final long FOCUS_WAIT_MS = 2000;
+    /** The unlock (a PIN's entry) is waited for this long */
+    static final long UNLOCK_MS = 120000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private NotificationsListener listener;
-    private String ticket;
+    private NotificationsListener.Ticket ticket;
     private boolean started;
     private boolean asked;
     private boolean ended;
@@ -47,10 +52,15 @@ public final class OpenActivity extends Activity {
         super.onResume();
         if (started) return;
         started = true;
-        ticket = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_TICKET);
+        String id = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_TICKET);
         listener = NotificationsListener.running();
-        if (listener == null || ticket == null) {
+        if (listener == null || id == null) {
             Log.w(Channel.TAG, "open: " + (listener == null ? "the listener is not connected" : "no ticket"));
+            end();
+            return;
+        }
+        ticket = listener.claim(id);
+        if (ticket == null) {
             end();
             return;
         }
@@ -63,8 +73,7 @@ public final class OpenActivity extends Activity {
             }
             return;
         }
-        listener.fire(this, ticket, null);
-        end();
+        fire(null);
     }
 
     @Override
@@ -82,29 +91,33 @@ public final class OpenActivity extends Activity {
         main.removeCallbacksAndMessages(null);
         KeyguardManager km = getSystemService(KeyguardManager.class);
         if (km == null || !km.isKeyguardLocked()) {
-            listener.fire(this, ticket, null);
-            end();
+            fire(null);
             return;
         }
+        main.postDelayed(() -> fire("locked: no unlock within " + UNLOCK_MS / 1000 + " s"), UNLOCK_MS);
         km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
             @Override
             public void onDismissSucceeded() {
-                listener.fire(OpenActivity.this, ticket, null);
-                end();
+                fire(null);
             }
 
             @Override
             public void onDismissCancelled() {
-                listener.fire(OpenActivity.this, ticket, "locked");
-                end();
+                fire("locked");
             }
 
             @Override
             public void onDismissError() {
-                listener.fire(OpenActivity.this, ticket, "locked: the unlock could not be asked for");
-                end();
+                fire("locked: the unlock could not be asked for");
             }
         });
+    }
+
+    /** The claimed ticket's outcome, once; then the end */
+    private void fire(String notFired) {
+        if (ended) return;
+        listener.fire(this, ticket, notFired);
+        end();
     }
 
     private void end() {

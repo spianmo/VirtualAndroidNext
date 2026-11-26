@@ -7,7 +7,8 @@ host's JVM: the helper's Wire.java, ImageRules.java and Outbox.java (no
 Android class in them) compiled with a JDK's javac (JAVA_HOME or PATH)
 with notification_images/ImageRulesCheck.java and run (its checks: the
 sizes, the fit, the bound, the id, the ids sent against the host's cache,
-an image's frame, the icons drawn, the queue's bounds); the id's oracle is
+an image's frame, the icons drawn, the queue's bounds, a key's log label);
+the id's oracle is
 hashlib's SHA-256 here. Skipped (77) without a JDK. Its limits agree with
 guest_notifications.h's (kMaxImage, kImageCache, the sizes).
 """

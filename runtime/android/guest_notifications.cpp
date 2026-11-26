@@ -165,6 +165,26 @@ std::string_view notification_helper_apk_sha256()
     return {kNotificationHelperApkSha256, sizeof(kNotificationHelperApkSha256) - 1};
 }
 
+std::string notification_key_label(std::string_view key)
+{
+    uint32_t h = 0x811c9dc5u;
+    for (char c : key) {
+        h ^= static_cast<uint8_t>(c);
+        h *= 0x01000193u;
+    }
+    static const char* hex = "0123456789abcdef";
+    std::string id;
+    for (int i = 7; i >= 0; i--) id.push_back(hex[(h >> (4 * i)) & 15]);
+    std::string_view package;
+    const size_t a = key.find('|');
+    if (a != std::string_view::npos) {
+        const size_t b = key.find('|', a + 1);
+        if (b != std::string_view::npos) package = key.substr(a + 1, b - a - 1);
+    }
+    if (package.empty()) package = "?";
+    return std::string(cut_utf8(package, 160)) + " #" + id;
+}
+
 // ---- images ----
 
 std::optional<ImageKind> image_kind_from(std::string_view name)
@@ -380,14 +400,21 @@ std::string helper_state_command()
 {
     return std::string("pm list packages --show-versioncode ") + kNotificationHelper + " 2>&1; echo '~'; " +
            "dumpsys notification p " + kNotificationHelper +
-           " 2>&1 | sed -n '/^    Allowed notification listeners:/,/^    All notification listeners/p'";
+           " 2>&1 | sed -n '/^    Allowed notification listeners:/,/^    All notification listeners/p'; " +
+           "echo '~'; for f in $(pm path " + kNotificationHelper +
+           " 2>/dev/null | sed -n 's/^package://p'); do sha256sum \"$f\" 2>&1; done";
+}
+
+bool HelperState::ours() const
+{
+    return version && unread.empty() && files.size() == 1 && files[0] == notification_helper_apk_sha256();
 }
 
 namespace {
 
-// pm's lines and the listeners' lines of the state command
-bool parse_state_lines(const std::vector<std::string>& pm, const std::vector<std::string>& dump, HelperState* out,
-                       std::string* why)
+// pm's lines, the listeners' lines and the files' lines of the state command
+bool parse_state_lines(const std::vector<std::string>& pm, const std::vector<std::string>& dump,
+                       const std::vector<std::string>& hashes, HelperState* out, std::string* why)
 {
     auto fail = [why](const std::string& w) {
         if (why) *why = w;
@@ -447,6 +474,18 @@ bool parse_state_lines(const std::vector<std::string>& pm, const std::vector<std
         }
     }
     if (!header) return fail("the guest's notification service gave no listeners' lines");
+    // sha256sum's "<64 hex digits>  <file>", one per file of the package
+    for (const auto& line : hashes) {
+        if (line.empty()) continue;
+        const bool hash = line.size() > 66 && line[64] == ' ' &&
+                          std::all_of(line.begin(), line.begin() + 64,
+                                      [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+        if (hash) {
+            st.files.push_back(line.substr(0, 64));
+        } else if (st.unread.empty()) {
+            st.unread = line.substr(0, 160);
+        }
+    }
     *out = st;
     return true;
 }
@@ -456,11 +495,11 @@ bool parse_state_lines(const std::vector<std::string>& pm, const std::vector<std
 bool parse_helper_state(const std::string& output, HelperState* out, std::string* why)
 {
     const auto s = sections_of(output);
-    if (s.size() != 2) {
+    if (s.size() != 3) {
         if (why) *why = "the guest's state gave '" + first_line(output) + "'";
         return false;
     }
-    return parse_state_lines(s[0], s[1], out, why);
+    return parse_state_lines(s[0], s[1], s[2], out, why);
 }
 
 std::string helper_install_command()
@@ -477,10 +516,10 @@ std::string helper_allow_command()
            helper_state_command();
 }
 
-std::string helper_remove_command()
+std::string helper_disallow_command()
 {
-    return std::string("cmd notification disallow_listener ") + kNotificationListener + " 0 2>&1; " +
-           helper_uninstall_command();
+    return std::string("cmd notification disallow_listener ") + kNotificationListener + " 0 2>&1; echo '~'; " +
+           helper_state_command();
 }
 
 std::string helper_open_command(const std::string& ticket)
@@ -494,7 +533,7 @@ bool helper_open_started(const std::string& output)
     return output.find("Starting: Intent") != std::string::npos && output.find("Error") == std::string::npos;
 }
 
-HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on)
+HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on, bool* keep_off)
 {
     using Outcome = HelperOutcome::Outcome;
     HelperOutcome r;
@@ -510,6 +549,34 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on)
         }
         return true;
     };
+    // cmd notification's change of the listener's access, and the state after it
+    auto access = [&](const std::string& command, const std::string& what, HelperState& st) {
+        if (!shell(command, &out, &why)) {
+            r.detail = what + ": " + why;
+            return false;
+        }
+        const auto said = sections_of(out);
+        if (said.size() != 4 || !first_line(said[0]).empty()) {
+            r.detail = what + " gave '" + first_line(out) + "'";
+            return false;
+        }
+        if (!parse_state_lines(said[1], said[2], said[3], &st, &why)) {
+            r.detail = "after " + what + ": " + why;
+            return false;
+        }
+        return true;
+    };
+    auto uninstall = [&](const std::string& what) {
+        if (!shell(helper_uninstall_command(), &out, &why)) {
+            r.detail = what + ": " + why;
+            return false;
+        }
+        if (!has_line(lines_of(out), "Success")) {
+            r.detail = what + " gave '" + first_line(out) + "'";
+            return false;
+        }
+        return true;
+    };
     HelperState st;
     if (!read(st, "")) return r;
     if (!on) {
@@ -517,22 +584,37 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on)
             r.outcome = Outcome::Absent;
             return r;
         }
-        if (!shell(helper_remove_command(), &out, &why)) {
-            r.detail = "removing it: " + why;
-            return r;
-        }
-        if (!has_line(lines_of(out), "Success")) {
-            r.detail = "removing it gave '" + first_line(out) + "'";
+        // the uninstall alone, which drops Android's record of the access;
+        // one that fails leaves the access as it was (no user-set turn-off)
+        const unsigned had = *st.version;
+        if (!uninstall("uninstalling it")) return r;
+        if (!read(st, " after the uninstall")) return r;
+        if (st.version) {
+            r.detail = "the uninstall left it installed";
             return r;
         }
         r.outcome = Outcome::Removed;
-        r.detail = std::to_string(*st.version);
+        r.detail = std::to_string(had);
         return r;
     }
+    if (st.version && !st.unread.empty()) {
+        r.detail = "the guest's helper's files gave '" + st.unread + "'";
+        return r;
+    }
+    // set and off: the user's turn-off in Android's Settings, kept over a
+    // replacement that uninstalls (which drops Android's record), also by
+    // the caller's later tries
+    bool turned_off_here = false;
+    bool& turned_off = keep_off ? *keep_off : turned_off_here;
+    if (st.version && !st.allowed && st.user_set) turned_off = true;
     bool installed = false;
     std::string replaced;
-    if (!st.version || *st.version < kNotificationHelperVersion) {
-        replaced = st.version ? std::to_string(*st.version) : std::string();
+    if (!st.ours()) {
+        // none, or another APK than the embedded one: never allowed
+        if (st.version) {
+            replaced = std::to_string(*st.version);
+            if (*st.version == kNotificationHelperVersion) replaced += ", another APK";
+        }
         auto install = [&] {
             if (!shell(helper_install_command(), &out, &why)) {
                 r.detail = "installing it: " + why;
@@ -542,16 +624,10 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on)
         };
         if (!install()) return r;
         if (!has_line(lines_of(out), "Success")) {
-            if (out.find("INSTALL_FAILED_UPDATE_INCOMPATIBLE") != std::string::npos) {
-                // another signer's helper (an earlier build's key): it keeps no data
-                if (!shell(helper_uninstall_command(), &out, &why)) {
-                    r.detail = "uninstalling another signer's helper: " + why;
-                    return r;
-                }
-                if (!has_line(lines_of(out), "Success")) {
-                    r.detail = "uninstalling another signer's helper gave '" + first_line(out) + "'";
-                    return r;
-                }
+            if (out.find("INSTALL_FAILED_UPDATE_INCOMPATIBLE") != std::string::npos ||
+                out.find("INSTALL_FAILED_VERSION_DOWNGRADE") != std::string::npos) {
+                // another signer's helper or a higher versionCode: it keeps no data
+                if (!uninstall("uninstalling the guest's other helper")) return r;
                 if (!install()) return r;
             }
             if (!has_line(lines_of(out), "Success")) {
@@ -566,7 +642,21 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on)
         }
         installed = true;
         if (!read(st, " after the install")) return r;
+        if (!st.ours()) {
+            r.detail = st.unread.empty() ? std::string("after the install the guest's helper is not the embedded APK")
+                                         : "after the install the helper's files gave '" + st.unread + "'";
+            return r;
+        }
     }
+    if (turned_off && !st.allowed && !st.user_set) {
+        // the uninstall dropped the record: the user's turn-off recorded again
+        if (!access(helper_disallow_command(), "keeping the user's turn-off", st)) return r;
+        if (st.allowed || !st.user_set) {
+            r.detail = "keeping the user's turn-off left it allowed or not set";
+            return r;
+        }
+    }
+    if (st.user_set) turned_off = false;
     r.version = st.version;
     if (st.allowed) {
         r.outcome = installed ? Outcome::Installed : Outcome::Kept;
@@ -576,21 +666,10 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on)
     if (st.user_set) {
         // set and off: the user's turn-off in Android's Settings
         r.outcome = Outcome::Revoked;
+        r.detail = replaced;
         return r;
     }
-    if (!shell(helper_allow_command(), &out, &why)) {
-        r.detail = "allowing it: " + why;
-        return r;
-    }
-    const auto said = sections_of(out);
-    if (said.size() != 3 || !first_line(said[0]).empty()) {
-        r.detail = "allowing it gave '" + first_line(out) + "'";
-        return r;
-    }
-    if (!parse_state_lines(said[1], said[2], &st, &why)) {
-        r.detail = "after allowing it: " + why;
-        return r;
-    }
+    if (!access(helper_allow_command(), "allowing it", st)) return r;
     if (!st.allowed) {
         r.detail = "allowing it left it not allowed";
         return r;
@@ -740,13 +819,14 @@ bool GuestNotifications::apply(NotificationMode mode, uint64_t generation)
         }
         return o_.shell(command, o_.timeout, cancel_, out, why);
     };
+    bool keep_off = false;  // a user's turn-off a replacement must record again
     for (int i = 0; i < o_.tries; i++) {
         if (i && !wait_for(o_.retry, generation)) return false;
         {
             std::lock_guard lock(mu_);
             if (stopping_ || generation_ != generation) return false;
         }
-        const HelperOutcome r = ensure_notification_helper(shell, on);
+        const HelperOutcome r = ensure_notification_helper(shell, on, &keep_off);
         const std::string v = r.version ? std::to_string(*r.version) : std::string("?");
         switch (r.outcome) {
         case Outcome::Installed:
@@ -763,11 +843,12 @@ bool GuestNotifications::apply(NotificationMode mode, uint64_t generation)
             report(HelperLink::connecting, {});
             return true;
         case Outcome::Revoked:
-            log("helper version " + v + ": its access is off in Android's Settings, kept so");
+            log("helper version " + v + ": its access is off in Android's Settings, kept so" +
+                (r.detail.empty() ? std::string() : " (it replaced the guest's version " + r.detail + ")"));
             report(HelperLink::revoked, {});
             return true;
         case Outcome::Removed:
-            log("helper version " + r.detail + " disallowed and uninstalled");
+            log("helper version " + r.detail + " uninstalled (Android's record of its access with it)");
             report(HelperLink::off, {});
             return false;
         case Outcome::Absent:
@@ -808,7 +889,7 @@ bool GuestNotifications::channel(uint64_t generation)
     std::set<std::string> unresolved;  // ids told once
     auto finish_open = [&](const std::string& key, const std::string& result) {
         pending.erase(key);
-        log("open " + key + ": " + result);
+        log("open " + notification_key_label(key) + ": " + result);
         HostNotification n;
         n.kind = HostNotification::Kind::Opened;
         n.key = key;
@@ -1032,6 +1113,13 @@ void GuestNotifications::run()
             if (!st.version) {
                 report(HelperLink::unavailable, "the helper was uninstalled in the guest");
                 want_channel = false;
+                continue;
+            }
+            if (!st.ours()) {
+                // replaced in the guest (an update of the package): this runtime's again
+                log("the guest's helper is no longer the runtime's APK: the mode applied again");
+                want_channel = apply(NotificationMode::on, generation);
+                backoff = o_.reconnect;
                 continue;
             }
             if (!st.allowed && st.user_set) {

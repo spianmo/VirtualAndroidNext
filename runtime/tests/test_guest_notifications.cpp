@@ -12,26 +12,37 @@
 // zero, oversized or other bytes none); the channel's image cache (the
 // least recently used dropped past 32);
 // the guest's state of the helper from the API 37 notification service's
-// dump lines (fresh data, allowed, its access turned off in Settings,
-// uninstalled, other listeners beside it, other users, the short form of
-// the component, a dump without the lines); the helper's install, allow
-// and removal (ensure_notification_helper) against a model of the guest's
-// packages and listeners across boots: fresh data installed (the
-// embedded APK byte for byte) and allowed; kept at the next boot; a turn-off
-// in Android's Settings kept (never allowed again); an older version
-// updated, another signer's uninstalled and installed anew, a newer one
-// kept; off disallowed and uninstalled, which clears Android's record so
-// a later on allows it again; nothing to remove; an image older than API
-// 28 skipped; a failed read, install (also with its answer lost) or allow
-// leaves it to the next try. The worker (GuestNotifications) with a
+// dump lines and sha256sum's lines of its files (fresh data, allowed, its
+// access turned off in Settings, uninstalled, other listeners beside it,
+// other users, the short form of the component, a dump without the lines;
+// the embedded APK, another APK, a split beside it, a file that cannot be
+// read, no file); the helper's install, allow and removal
+// (ensure_notification_helper) against a model of the guest's packages,
+// files and listeners across boots: fresh data installed (the embedded APK
+// byte for byte) and allowed; kept at the next boot; a turn-off in
+// Android's Settings kept (never allowed again); an older version updated;
+// the same version with other bytes, a split beside ours and a newer
+// version (anyone's, AOSP's test key is public) replaced, never allowed
+// while not ours, a grant kept and a turn-off kept; another signer's
+// uninstalled and installed anew, its user's turn-off recorded again after
+// the uninstall (also by the next try when that was lost); an install that
+// leaves another APK and a file that cannot be hashed never allowed; off
+// the uninstall alone, read back, which clears Android's record so a later
+// on allows it again; an uninstall that fails or keeps the package leaving
+// the access as it was (no user-set turn-off); nothing to remove; an image
+// older than API 28 skipped; a failed read, install (also with its answer
+// lost) or allow leaves it to the next try; a key in a log line as its
+// package and FNV-1a, never its tag. The worker (GuestNotifications) with a
 // scripted shell and a scripted helper channel: the state, the messages to
 // the host in order (connecting, the history, synced, connected, a post, a
 // removal), a tap (open, ready, am start with the ticket, opened), a tap
-// that gets no answer, the channel ending and the turn-off in Settings told
-// (never allowed again), a change to off removing the helper at once, a
-// helper of another protocol not read, untouched doing nothing, a stop
-// within its bound, posts with their image (sent once, then named; one
-// the channel was not sent: the post without it, told once; a new
+// that gets no answer, the taps' log lines without their keys, the channel
+// ending and the turn-off in Settings told (never allowed again), a helper
+// changed in the guest replaced before the next connection, a change to
+// off removing the helper at once, a helper of another protocol not read,
+// untouched doing nothing, a stop within its bound, posts with their image
+// (sent once, then named; one the channel was not sent: the post without
+// it, told once; a new
 // connection's cache empty). The adb service stream (ServiceSession, its messages:
 // the OPEN of the service, writes held until the stream opened and one
 // WRTE at a time, cut at the device's payload; refused before it opened;
@@ -125,6 +136,14 @@ std::string dump_lines(const std::set<std::string>& allowed, const std::set<std:
 struct Guest {
     std::optional<unsigned> version;   // the helper installed
     bool other_signer = false;         // ... by another key
+    std::string apk;                   // its base APK's SHA-256 ("" another than ours)
+    int splits = 0;                    // its split APKs
+    bool unreadable = false;           // sha256sum cannot read its files
+    int fail_uninstall = 0;            // the next n uninstalls fail, the package kept
+    bool allowed_foreign = false;      // allow_listener ran while another APK was installed
+    int fail_disallow = 0;             // the next n disallow_listener commands do not run
+    bool install_other = false;        // an install answers Success, the files another APK
+    bool uninstall_keeps = false;      // an uninstall answers Success, the package kept
     std::set<std::string> allowed;     // approved listeners of user 0
     std::set<std::string> user_set;    // their user-set record
     bool older_sdk = false;            // an image older than API 28
@@ -135,6 +154,7 @@ struct Guest {
     std::string installed_apk;         // the bytes the install command carried
     std::vector<std::string> commands;
 
+    bool ours() const { return version && apk == notification_helper_apk_sha256() && splits == 0; }
     std::string state() const
     {
         std::string pm = version ? "package:org.virtualandroidnext.notifications versionCode:" +
@@ -142,17 +162,33 @@ struct Guest {
                                  : "";
         // a longer name the filter also matches
         pm += "package:org.virtualandroidnext.notifications.test versionCode:9\n";
-        return pm + "~\n" + (no_dump ? std::string("Can't find service: notification\n") : dump_lines(allowed, user_set));
+        // sha256sum of each file pm path names
+        std::string files;
+        if (version) {
+            const std::string dir = "/data/app/~~Zm9vYmFyMTIzNA==/org.virtualandroidnext.notifications-cXV4MTIz==/";
+            const std::string base = apk.empty() ? std::string(64, '1') : apk;
+            files = unreadable ? "sha256sum: " + dir + "base.apk: Permission denied\n" : base + "  " + dir + "base.apk\n";
+            for (int i = 0; i < splits && !unreadable; i++) {
+                files += std::string(64, static_cast<char>('a' + i)) + "  " + dir + "split_" + std::to_string(i) +
+                         ".apk\n";
+            }
+        }
+        return pm + "~\n" + (no_dump ? std::string("Can't find service: notification\n") : dump_lines(allowed, user_set)) +
+               "~\n" + files;
     }
     static std::string state_command()
     {
         return std::string(kPm) + "; echo '~'; dumpsys notification p org.virtualandroidnext.notifications 2>&1 | "
-                                  "sed -n '/^    Allowed notification listeners:/,/^    All notification listeners/p'";
+                                  "sed -n '/^    Allowed notification listeners:/,/^    All notification listeners/p'; "
+                                  "echo '~'; for f in $(pm path org.virtualandroidnext.notifications 2>/dev/null | "
+                                  "sed -n 's/^package://p'); do sha256sum \"$f\" 2>&1; done";
     }
     void uninstall()
     {
         version.reset();
         other_signer = false;
+        apk.clear();
+        splits = 0;
         allowed.erase(kFull);
         user_set.erase(kFull);
     }
@@ -162,9 +198,9 @@ struct Guest {
         const std::string allow =
             "cmd notification allow_listener org.virtualandroidnext.notifications/.NotificationsListener 0 2>&1; "
             "echo '~'; ";
-        const std::string remove =
-            "cmd notification disallow_listener org.virtualandroidnext.notifications/.NotificationsListener 0 "
-            "2>&1; pm uninstall org.virtualandroidnext.notifications 2>&1";
+        const std::string disallow =
+            "cmd notification disallow_listener org.virtualandroidnext.notifications/.NotificationsListener 0 2>&1; "
+            "echo '~'; ";
         const std::string install_tail = "' | base64 -d | pm install -r -S " +
                                          std::to_string(notification_helper_apk_size()) + " 2>&1";
         if (c == state_command()) {
@@ -188,7 +224,16 @@ struct Guest {
                        "org.virtualandroidnext.notifications signatures do not match newer version; ignoring!]\n";
                 return true;
             }
-            version = kNotificationHelperVersion;  // an update keeps the listener's record
+            if (version && *version > kNotificationHelperVersion) {
+                *out = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code " +
+                       std::to_string(kNotificationHelperVersion) + " is older than current " +
+                       std::to_string(*version) + "]\n";
+                return true;
+            }
+            // a full install: the embedded APK, no splits; an update keeps the listener's record
+            version = kNotificationHelperVersion;
+            apk = install_other ? std::string(64, 'd') : std::string(notification_helper_apk_sha256());
+            splits = 0;
             if (lose_install_answer) {
                 lose_install_answer = false;
                 *why = "the guest closed the connection";
@@ -198,11 +243,12 @@ struct Guest {
             return true;
         }
         if (c == "pm uninstall org.virtualandroidnext.notifications 2>&1") {
-            if (!version) {
+            if (!version || fail_uninstall > 0) {
+                if (fail_uninstall > 0) fail_uninstall--;
                 *out = "Failure [DELETE_FAILED_INTERNAL_ERROR]\n";
                 return true;
             }
-            uninstall();
+            if (!uninstall_keeps) uninstall();
             *out = "Success\n";
             return true;
         }
@@ -213,30 +259,40 @@ struct Guest {
                 return true;
             }
             // the notification service approves a component whether or not it is installed
+            if (version && !ours()) allowed_foreign = true;
             allowed.insert(kFull);
             user_set.insert(kFull);
             *out = "~\n" + state();
             return true;
         }
-        if (c == remove) {
+        if (c == disallow + state_command()) {
+            if (fail_disallow > 0) {
+                fail_disallow--;
+                *why = "the guest closed the connection";
+                return false;
+            }
+            // ... and records its turn-off alike (userSet)
             allowed.erase(kFull);
             user_set.insert(kFull);
-            if (!version) {
-                *out = "Failure [DELETE_FAILED_INTERNAL_ERROR]\n";
-                return true;
-            }
-            uninstall();
-            *out = "Success\n";
+            *out = "~\n" + state();
             return true;
         }
         *why = "an unexpected command: " + c.substr(0, 120);
         return false;
     }
-    HelperOutcome boot(bool on)
+    HelperOutcome boot(bool on, bool* keep_off = nullptr)
     {
         commands.clear();
         return ensure_notification_helper(
-            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); }, on);
+            [this](const std::string& c, std::string* o, std::string* w) { return shell(c, o, w); }, on, keep_off);
+    }
+    // the index of the first command with part (-1 none)
+    int index_of(const char* part) const
+    {
+        for (size_t i = 0; i < commands.size(); i++) {
+            if (commands[i].find(part) != std::string::npos) return static_cast<int>(i);
+        }
+        return -1;
     }
     // a user's turn-off in Android's Settings (Settings' toggle: userSet)
     void user_turns_off()
@@ -249,6 +305,13 @@ struct Guest {
 bool any_command(const std::vector<std::string>& cs, const char* part)
 {
     return std::any_of(cs.begin(), cs.end(), [part](const std::string& c) { return c.find(part) != std::string::npos; });
+}
+
+// an allow_listener among the commands (disallow_listener is not one)
+bool allows(const std::vector<std::string>& cs)
+{
+    return std::any_of(cs.begin(), cs.end(),
+                       [](const std::string& c) { return c.rfind("cmd notification allow_listener ", 0) == 0; });
 }
 
 std::string decode_base64(const std::string& in)
@@ -645,14 +708,33 @@ TEST(helper_state_from_the_dump)
 {
     HelperState st;
     std::string why;
-    // fresh data: not installed, nothing allowed
-    CHECK(parse_helper_state(std::string("~\n") + dump_lines({}, {}), &st, &why));
-    CHECK(!st.version && !st.allowed && !st.user_set);
-    // installed and allowed by the shell's allow_listener (user set)
-    CHECK(parse_helper_state("package:org.virtualandroidnext.notifications versionCode:1\n~\n" +
-                                 dump_lines({kFull, kOther}, {kFull}),
+    // the third section: sha256sum's lines of the package's files
+    const std::string base = "/data/app/~~Zm9vYmFyMTIzNA==/org.virtualandroidnext.notifications-cXV4MTIz==/base.apk";
+    const std::string ours = std::string(notification_helper_apk_sha256()) + "  " + base + "\n";
+    auto state = [](const std::string& two, const std::string& files = "") { return two + "~\n" + files; };
+    // fresh data: not installed, nothing allowed, no file
+    CHECK(parse_helper_state(state(std::string("~\n") + dump_lines({}, {})), &st, &why));
+    CHECK(!st.version && !st.allowed && !st.user_set && st.files.empty() && !st.ours());
+    // installed and allowed by the shell's allow_listener (user set), the embedded APK
+    CHECK(parse_helper_state(state("package:org.virtualandroidnext.notifications versionCode:1\n~\n" +
+                                       dump_lines({kFull, kOther}, {kFull}),
+                                   ours),
                              &st, &why));
-    CHECK(st.version == 1u && st.allowed && st.user_set);
+    CHECK(st.version == 1u && st.allowed && st.user_set && st.files.size() == 1u && st.ours());
+    // another APK, or ours with a split, or a file sha256sum cannot read: not ours
+    const std::string installed = "package:org.virtualandroidnext.notifications versionCode:3\n~\n" + dump_lines({}, {});
+    CHECK(parse_helper_state(state(installed, std::string(64, 'f') + "  " + base + "\n"), &st, &why));
+    CHECK(st.version == 3u && st.files.size() == 1u && !st.ours());
+    CHECK(parse_helper_state(state(installed, ours + std::string(64, '0') + "  /data/app/x/split_a.apk\n"), &st,
+                             &why));
+    CHECK(st.files.size() == 2u && !st.ours());
+    CHECK(parse_helper_state(state(installed, "sha256sum: " + base + ": Permission denied\n"), &st, &why));
+    CHECK(st.files.empty() && st.unread.find("Permission denied") != std::string::npos && !st.ours());
+    CHECK(parse_helper_state(state(installed, std::string(63, 'a') + "  " + base + "\n"), &st, &why));
+    CHECK(st.files.empty() && !st.unread.empty());
+    // installed, its files not listed (pm path gave none): not ours
+    CHECK(parse_helper_state(state(installed), &st, &why));
+    CHECK(st.version && st.files.empty() && st.unread.empty() && !st.ours());
     // turned off in Settings: set, not allowed (API 37.0 r6's own lines)
     const std::string revoked =
         "package:org.virtualandroidnext.notifications versionCode:1\n~\n"
@@ -663,36 +745,38 @@ TEST(helper_state_from_the_dump)
         "      userId=0 value={org.virtualandroidnext.notifications/"
         "org.virtualandroidnext.notifications.NotificationsListener}\n"
         "    All notification listeners (0) enabled for current profiles:\n";
-    CHECK(parse_helper_state(revoked, &st, &why));
+    CHECK(parse_helper_state(state(revoked, ours), &st, &why));
     CHECK(st.version == 1u && !st.allowed && st.user_set);
     // after an uninstall: the user set emptied (API 37.0 r6)
-    CHECK(parse_helper_state("~\n    Allowed notification listeners:\n       (user: 0 isPrimary: true)\n"
-                             "    Approved uids for user 0: []\n    Has user set:\n      userId=0 value={}\n"
-                             "    All notification listeners (0) enabled for current profiles:\n",
+    CHECK(parse_helper_state(state("~\n    Allowed notification listeners:\n       (user: 0 isPrimary: true)\n"
+                                   "    Approved uids for user 0: []\n    Has user set:\n      userId=0 value={}\n"
+                                   "    All notification listeners (0) enabled for current profiles:\n"),
                              &st, &why));
     CHECK(!st.version && !st.allowed && !st.user_set);
     // another user's or a secondary list's, the short form, another listener only
-    CHECK(parse_helper_state("~\n    Allowed notification listeners:\n      " + std::string(kFull) +
-                                 " (user: 10 isPrimary: true)\n      " + kFull +
-                                 " (user: 0 isPrimary: false)\n      " + kOther +
-                                 " (user: 0 isPrimary: true)\n    Has user set:\n      userId=10 value={" + kFull +
-                                 "}\n",
+    CHECK(parse_helper_state(state("~\n    Allowed notification listeners:\n      " + std::string(kFull) +
+                                   " (user: 10 isPrimary: true)\n      " + kFull +
+                                   " (user: 0 isPrimary: false)\n      " + kOther +
+                                   " (user: 0 isPrimary: true)\n    Has user set:\n      userId=10 value={" + kFull +
+                                   "}\n"),
                              &st, &why));
     CHECK(!st.allowed && !st.user_set);
-    CHECK(parse_helper_state("~\n    Allowed notification listeners:\n      "
-                             "org.virtualandroidnext.notifications/.NotificationsListener (user: 0 isPrimary: true)\n",
+    CHECK(parse_helper_state(state("~\n    Allowed notification listeners:\n      "
+                                   "org.virtualandroidnext.notifications/.NotificationsListener (user: 0 isPrimary: "
+                                   "true)\n"),
                              &st, &why));
     CHECK(st.allowed);
-    // refused
+    // refused: not the three sections, no listeners' lines, a version that is no number
     CHECK(!parse_helper_state("package:x\n", &st, &why));
-    CHECK(!parse_helper_state("~\nCan't find service: notification\n", &st, &why) &&
+    CHECK(!parse_helper_state(std::string("~\n") + dump_lines({}, {}), &st, &why));
+    CHECK(!parse_helper_state(state("~\nCan't find service: notification\n"), &st, &why) &&
           why.find("no listeners' lines") != std::string::npos);
-    CHECK(!parse_helper_state("package:org.virtualandroidnext.notifications versionCode:one\n~\n" +
-                                  dump_lines({}, {}),
+    CHECK(!parse_helper_state(state("package:org.virtualandroidnext.notifications versionCode:one\n~\n" +
+                                    dump_lines({}, {})),
                               &st, &why));
     // a longer name the filter matches is not the helper
-    CHECK(parse_helper_state("package:org.virtualandroidnext.notifications.test versionCode:4\n~\n" +
-                                 dump_lines({}, {}),
+    CHECK(parse_helper_state(state("package:org.virtualandroidnext.notifications.test versionCode:4\n~\n" +
+                                   dump_lines({}, {})),
                              &st, &why));
     CHECK(!st.version);
 }
@@ -708,16 +792,25 @@ TEST(helper_commands)
                               "extras) }\n"));
     CHECK(!helper_open_started("Starting: Intent { ... }\nError type 3\nError: Activity class does not exist.\n"));
     CHECK(!helper_open_started("Security exception: Permission Denial\n"));
-    // the off undoes the grant and the install, nothing else
-    CHECK(helper_remove_command().find("disallow_listener org.virtualandroidnext.notifications/.NotificationsListener") !=
-          std::string::npos);
-    CHECK(helper_remove_command().find("pm uninstall org.virtualandroidnext.notifications") != std::string::npos);
+    // the off is the uninstall alone; disallow_listener reads the state back
+    CHECK(helper_uninstall_command() == "pm uninstall org.virtualandroidnext.notifications 2>&1");
+    CHECK(helper_disallow_command().rfind(
+              "cmd notification disallow_listener org.virtualandroidnext.notifications/.NotificationsListener 0 2>&1; "
+              "echo '~'; ",
+              0) == 0);
     for (const std::string& c : {helper_state_command(), helper_install_command(), helper_allow_command(),
-                                 helper_remove_command(), helper_open_command("0123456789abcdef")}) {
+                                 helper_disallow_command(), helper_uninstall_command(),
+                                 helper_open_command("0123456789abcdef")}) {
         CHECK(c.find("force-stop") == std::string::npos);
         CHECK(c.find("settings put") == std::string::npos);
         CHECK(c.find("su ") == std::string::npos);
     }
+    // a key in a log line: its package and its FNV-1a (the helper's and the app's tests pin the same), never its tag
+    CHECK(notification_key_label("0|com.example.mail|7|ann@example.org|10123") == "com.example.mail #c1ce2180");
+    // FNV-1a's own test vector ("a": e40c292c), as the helper's and the app's
+    CHECK(notification_key_label("a") == "? #e40c292c");
+    CHECK(notification_key_label("-1|android|19|null|1000").rfind("android #", 0) == 0);
+    CHECK(notification_key_label("").rfind("? #", 0) == 0);
 }
 
 TEST(helper_once_per_data)
@@ -739,12 +832,13 @@ TEST(helper_once_per_data)
     for (int i = 0; i < 2; i++) {
         r = g.boot(true);
         CHECK(r.outcome == Outcome::Revoked && g.commands.size() == 1u);
-        CHECK(!any_command(g.commands, "allow_listener"));
+        CHECK(!allows(g.commands));
     }
-    // off: disallowed and uninstalled; Android's record goes with it
+    // off: uninstalled (read back); Android's record goes with it
     r = g.boot(false);
     CHECK(r.outcome == Outcome::Removed && r.detail == std::to_string(kNotificationHelperVersion));
     CHECK(!g.version && !g.allowed.count(kFull) && !g.user_set.count(kFull));
+    CHECK(g.commands.size() == 3u && !any_command(g.commands, "disallow_listener"));
     r = g.boot(false);
     CHECK(r.outcome == Outcome::Absent && g.commands.size() == 1u);
     // on again: installed and allowed anew
@@ -762,8 +856,8 @@ TEST(helper_versions_and_signers)
         g.allowed = {kFull};
         g.user_set = {kFull};
         const auto r = g.boot(true);
-        CHECK(r.outcome == Outcome::Installed && r.detail == "0" && g.version == kNotificationHelperVersion);
-        CHECK(!any_command(g.commands, "allow_listener"));
+        CHECK(r.outcome == Outcome::Installed && r.detail == "0" && g.ours());
+        CHECK(!allows(g.commands) && !any_command(g.commands, "pm uninstall"));
     }
     {
         // version 1 (no images), allowed: updated to this one, still allowed
@@ -772,9 +866,9 @@ TEST(helper_versions_and_signers)
         g.allowed = {kFull};
         g.user_set = {kFull};
         const auto r = g.boot(true);
-        CHECK(kNotificationHelperVersion == 4u);
-        CHECK(r.outcome == Outcome::Installed && r.detail == "1" && g.version == kNotificationHelperVersion);
-        CHECK(!any_command(g.commands, "allow_listener"));
+        CHECK(kNotificationHelperVersion == 5u);
+        CHECK(r.outcome == Outcome::Installed && r.detail == "1" && g.ours());
+        CHECK(!allows(g.commands));
     }
     {
         // an older version turned off by the user: updated, kept off
@@ -782,8 +876,8 @@ TEST(helper_versions_and_signers)
         g.version = 0;
         g.user_set = {kFull};
         const auto r = g.boot(true);
-        CHECK(r.outcome == Outcome::Revoked && g.version == kNotificationHelperVersion);
-        CHECK(!any_command(g.commands, "allow_listener"));
+        CHECK(r.outcome == Outcome::Revoked && r.detail == "0" && g.ours());
+        CHECK(!allows(g.commands));
     }
     {
         // another signer's older helper: uninstalled, installed anew, allowed
@@ -791,17 +885,115 @@ TEST(helper_versions_and_signers)
         g.version = 0;
         g.other_signer = true;
         const auto r = g.boot(true);
-        CHECK(r.outcome == Outcome::Installed && !g.other_signer && g.allowed.count(kFull));
-        CHECK(any_command(g.commands, "pm uninstall"));
+        CHECK(r.outcome == Outcome::Installed && !g.other_signer && g.ours() && g.allowed.count(kFull));
+        CHECK(any_command(g.commands, "pm uninstall") && !g.allowed_foreign);
     }
     {
-        // a newer one (a later runtime's): kept, not installed over
+        // another signer's helper that the user turned off: the uninstall
+        // drops Android's record, which disallow_listener makes again once
+        // ours is installed: kept off, never allowed
+        Guest g;
+        g.version = 0;
+        g.other_signer = true;
+        g.user_set = {kFull};
+        auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Revoked && r.detail == "0" && g.ours());
+        CHECK(!g.allowed.count(kFull) && g.user_set.count(kFull) && !allows(g.commands));
+        CHECK(g.index_of("pm uninstall") >= 0 && g.index_of("disallow_listener") > g.index_of("pm uninstall"));
+        CHECK(g.index_of("disallow_listener") > static_cast<int>(g.commands.size()) - 3);
+        // and so at the next boot
+        r = g.boot(true);
+        CHECK(r.outcome == Outcome::Revoked && g.commands.size() == 1u);
+    }
+    {
+        // ... its disallow_listener lost: the caller's next try (keep_off) records it
+        Guest g;
+        g.version = 0;
+        g.other_signer = true;
+        g.user_set = {kFull};
+        g.fail_disallow = 1;
+        bool keep_off = false;
+        auto r = g.boot(true, &keep_off);
+        CHECK(r.outcome == Outcome::Failed && r.detail.find("keeping the user's turn-off") != std::string::npos);
+        CHECK(keep_off && g.ours() && !g.allowed.count(kFull) && !g.user_set.count(kFull));
+        r = g.boot(true, &keep_off);
+        CHECK(r.outcome == Outcome::Revoked && !keep_off && !allows(g.commands) && g.user_set.count(kFull));
+    }
+    {
+        // the same version with other bytes (any key may sign one, AOSP's
+        // test key is public), not set: replaced in place, then allowed;
+        // never allowed while it was not ours
+        Guest g;
+        g.version = kNotificationHelperVersion;
+        g.apk = std::string(64, 'e');
+        auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Installed && g.ours() && g.allowed.count(kFull) && !g.allowed_foreign);
+        CHECK(r.detail == std::to_string(kNotificationHelperVersion) + ", another APK");
+        CHECK(!any_command(g.commands, "pm uninstall"));
+        // the same with a grant: replaced, the grant kept by Android
+        Guest h;
+        h.version = kNotificationHelperVersion;
+        h.apk = std::string(64, 'e');
+        h.allowed = {kFull};
+        h.user_set = {kFull};
+        r = h.boot(true);
+        CHECK(r.outcome == Outcome::Installed && h.ours() && !allows(h.commands));
+    }
+    {
+        // the embedded APK with a split APK beside it (code of its own in
+        // the helper's process): replaced by the full install
+        Guest g;
+        g.version = kNotificationHelperVersion;
+        g.apk = std::string(notification_helper_apk_sha256());
+        g.splits = 1;
+        const auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Installed && g.ours() && g.splits == 0 && !g.allowed_foreign);
+    }
+    {
+        // a newer versionCode (another runtime's, or anyone's), not set:
+        // pm install refuses the downgrade; uninstalled, installed anew, allowed
+        Guest g;
+        g.version = kNotificationHelperVersion + 1;
+        const auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Installed && r.version == kNotificationHelperVersion && g.ours());
+        CHECK(r.detail == std::to_string(kNotificationHelperVersion + 1));
+        CHECK(any_command(g.commands, "pm uninstall") && g.allowed.count(kFull) && !g.allowed_foreign);
+    }
+    {
+        // a newer one allowed: replaced, allowed again (ours)
         Guest g;
         g.version = kNotificationHelperVersion + 1;
         g.allowed = {kFull};
+        g.user_set = {kFull};
         const auto r = g.boot(true);
-        CHECK(r.outcome == Outcome::Kept && r.version == kNotificationHelperVersion + 1);
-        CHECK(g.commands.size() == 1u);
+        CHECK(r.outcome == Outcome::Installed && g.ours() && g.allowed.count(kFull) && !g.allowed_foreign);
+    }
+    {
+        // a newer one the user turned off: replaced, kept off
+        Guest g;
+        g.version = kNotificationHelperVersion + 1;
+        g.user_set = {kFull};
+        const auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Revoked && g.ours() && !g.allowed.count(kFull) && g.user_set.count(kFull));
+        CHECK(!allows(g.commands));
+    }
+    {
+        // an install that answers Success and leaves another APK: never allowed
+        Guest g;
+        g.install_other = true;
+        const auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Failed && r.detail.find("not the embedded APK") != std::string::npos);
+        CHECK(!allows(g.commands) && !g.allowed.count(kFull));
+    }
+    {
+        // its files cannot be hashed: nothing installed or allowed
+        Guest g;
+        g.version = kNotificationHelperVersion;
+        g.apk = std::string(notification_helper_apk_sha256());
+        g.unreadable = true;
+        const auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Failed && r.detail.find("Permission denied") != std::string::npos);
+        CHECK(g.commands.size() == 1u && !g.allowed.count(kFull));
     }
     {
         // an image older than API 28
@@ -849,6 +1041,34 @@ TEST(helper_failures_left_to_the_next_try)
         CHECK(r.outcome == Outcome::Failed && r.detail.find("no listeners' lines") != std::string::npos);
         CHECK(g.commands.size() == 1u);
     }
+    {
+        // off whose uninstall fails: the access left as it was (no user-set
+        // turn-off behind), so a later on keeps it allowed; the next off removes it
+        Guest g;
+        CHECK(g.boot(true).outcome == Outcome::Installed);
+        g.fail_uninstall = 3;
+        for (int i = 0; i < 3; i++) {
+            const auto r = g.boot(false);
+            CHECK(r.outcome == Outcome::Failed &&
+                  r.detail == "uninstalling it gave 'Failure [DELETE_FAILED_INTERNAL_ERROR]'");
+        }
+        CHECK(g.version && g.allowed.count(kFull) && !any_command(g.commands, "disallow_listener"));
+        auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Kept);
+        r = g.boot(false);
+        CHECK(r.outcome == Outcome::Removed && !g.version && !g.user_set.count(kFull));
+        r = g.boot(true);
+        CHECK(r.outcome == Outcome::Installed && g.allowed.count(kFull));
+    }
+    {
+        // off whose uninstall answers Success and keeps the package: told, access untouched
+        Guest g;
+        CHECK(g.boot(true).outcome == Outcome::Installed);
+        g.uninstall_keeps = true;
+        const auto r = g.boot(false);
+        CHECK(r.outcome == Outcome::Failed && r.detail == "the uninstall left it installed");
+        CHECK(g.version && g.allowed.count(kFull));
+    }
 }
 
 // ---- the worker ----
@@ -882,9 +1102,9 @@ TEST(worker_on_delivers_and_taps)
     {
         std::lock_guard lock(rig.helper.mu);
         rig.helper.to_host.push_back(
-            encode_frame({"posted", "0|com.android.shell|2020|t|2000", "com.android.shell", "Shell", "Title", "Hi",
+            encode_frame({"posted", "0|com.android.shell|2020|ann@example.org|2000", "com.android.shell", "Shell", "Title", "Hi",
                           "1795663562562", "0"}));
-        rig.helper.to_host.push_back(encode_frame({"removed", "0|com.android.shell|2020|t|2000", "18"}));
+        rig.helper.to_host.push_back(encode_frame({"removed", "0|com.android.shell|2020|ann@example.org|2000", "18"}));
     }
     REQUIRE(rig.wait([](const auto& g) { return WorkerRig::count(g, HostNotification::Kind::Removed) == 1; }));
     {
@@ -909,7 +1129,7 @@ TEST(worker_on_delivers_and_taps)
         std::lock_guard lock(rig.helper.mu);
         rig.helper.answer_opens = false;
     }
-    CHECK(w.open("0|com.android.shell|2020|t|2000"));
+    CHECK(w.open("0|com.android.shell|2020|ann@example.org|2000"));
     REQUIRE(rig.wait([](const auto& g) { return WorkerRig::count(g, HostNotification::Kind::Opened) == 2; }));
     {
         std::lock_guard lock(rig.mu);
@@ -920,6 +1140,17 @@ TEST(worker_on_delivers_and_taps)
     w.stop();
     CHECK(Clock::now() - t0 < ms(1000));
     CHECK(w.counts().opens == 2);
+    // the taps' log lines name the package and the key's hash, never the key (its tag)
+    std::lock_guard lock(rig.mu);
+    CHECK(std::none_of(rig.logs.begin(), rig.logs.end(), [](const std::string& l) {
+        return l.find("ann@example.org") != std::string::npos || l.find("|android|") != std::string::npos;
+    }));
+    CHECK(std::count(rig.logs.begin(), rig.logs.end(),
+                     "android: notifications: open " + notification_key_label("-1|android|19|null|1000") + ": sent") ==
+          1);
+    CHECK(std::count(rig.logs.begin(), rig.logs.end(),
+                     "android: notifications: open " +
+                         notification_key_label("0|com.android.shell|2020|ann@example.org|2000") + ": no answer") == 1);
 }
 
 TEST(worker_tells_a_turn_off_in_settings)
@@ -941,7 +1172,7 @@ TEST(worker_tells_a_turn_off_in_settings)
     REQUIRE(rig.wait([](const auto& g) { return WorkerRig::has_state(g, HelperLink::revoked); }));
     CHECK(!w.open("k"));
     std::this_thread::sleep_for(ms(300));
-    CHECK(!any_command(rig.commands(), "allow_listener"));
+    CHECK(!allows(rig.commands()));
     // turned on again in Settings: the channel comes back by itself
     {
         std::lock_guard lock(rig.mu);
@@ -951,6 +1182,37 @@ TEST(worker_tells_a_turn_off_in_settings)
         return !g.empty() && g.back().kind == HostNotification::Kind::State &&
                g.back().state == static_cast<int32_t>(HelperLink::connected);
     }));
+    w.stop();
+}
+
+TEST(worker_replaces_a_helper_changed_in_the_guest)
+{
+    WorkerRig rig;
+    GuestNotifications w(rig.options(), NotificationMode::on);
+    w.ready();
+    REQUIRE(rig.wait([](const auto& g) { return WorkerRig::has_state(g, HelperLink::connected); }));
+    // an update of the package in the guest (same key, other bytes): Android
+    // keeps its grant and ends the helper's process, so the channel ends
+    {
+        std::lock_guard lock(rig.mu);
+        rig.guest.apk = std::string(64, 'e');
+        rig.guest.commands.clear();
+        rig.got.clear();
+    }
+    {
+        std::lock_guard lock(rig.helper.mu);
+        rig.helper.close = true;
+    }
+    // the next state read finds another APK: replaced before the next connection
+    REQUIRE(rig.wait([](const auto& g) { return WorkerRig::has_state(g, HelperLink::connected); }));
+    {
+        std::lock_guard lock(rig.mu);
+        CHECK(rig.guest.ours() && !rig.guest.allowed_foreign);
+        CHECK(any_command(rig.guest.commands, "pm install -r"));
+        CHECK(std::count(rig.logs.begin(), rig.logs.end(),
+                         "android: notifications: the guest's helper is no longer the runtime's APK: the mode applied "
+                         "again") == 1);
+    }
     w.stop();
 }
 

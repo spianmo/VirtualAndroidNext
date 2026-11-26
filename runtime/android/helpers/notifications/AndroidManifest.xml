@@ -7,14 +7,15 @@
      build-helper.py makes its APK; versionCode is kNotificationHelperVersion
      (guest_notifications.h). No uses-permission and no launcher activity:
      the launcher then shows no icon for it, not even the "app details" one
-     Android makes for an app without a launcher activity that requests a
-     permission (LauncherAppsService: a permission requested and a launcher
-     activity enabled by default). <queries> lets it read the labels of the
-     apps a launcher shows (no permission). -->
+     Android makes for an app that requests a permission and whose manifest
+     enables a launcher activity by default (one hidden at run time;
+     LauncherAppsService.shouldShowSyntheticActivity): the helper meets
+     neither condition. <queries> lets it read the labels of the apps a
+     launcher shows (no permission). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.virtualandroidnext.notifications"
-    android:versionCode="4"
-    android:versionName="4">
+    android:versionCode="5"
+    android:versionName="5">
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
