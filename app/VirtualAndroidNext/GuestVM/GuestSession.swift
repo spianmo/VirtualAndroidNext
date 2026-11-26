@@ -1020,7 +1020,7 @@ final class VMPeripheralSink: GuestPeripheralSink, @unchecked Sendable {
         lock.unlock()
     }
 
-    private func with(_ body: (OpaquePointer) -> Void) {
+    func with(_ body: (OpaquePointer) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         if let vm { body(vm) }

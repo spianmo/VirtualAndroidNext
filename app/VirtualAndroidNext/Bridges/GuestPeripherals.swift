@@ -3,7 +3,7 @@
 // What the app's host bridges (README.md, Host bridges) offer one start of
 // a guest through van/vm.h's van_vm_host: the per-instance switches
 // (Camera, Microphone, Speaker, Location, Motion, Network, Vibration, Face ID
-// automatically) and keyboard (the iOS keyboard or the image's own Android
+// automatically, Bluetooth) and keyboard (the iOS keyboard or the image's own Android
 // keyboard, the default), the permissions settled before the boot (the
 // guest lists its cameras and sensors once per boot, so a later answer
 // could not reach it), and the plan they make. Also the
@@ -161,6 +161,11 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// finger (van_vm_host.fingerprint_request; GuestFingerprintRequests);
     /// off: only the guest screen's fingerprint button touches the sensor
     var autoFingerprint = true
+    /// The host's Bluetooth LE central behind the guest's controller
+    /// (van_vm_host.bluetooth; BluetoothBridge): the guest scans, connects
+    /// and is a GATT client of LE devices near the host; off: the guest's
+    /// Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth
+    var bluetooth = true
     /// The keys of the switches' object this build does not know, written
     /// back as they were read
     var unknown = UnknownKeys()
@@ -168,7 +173,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
     /// The switches' keys, each a field above (`unknown` holds the others);
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
-        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint
+        case camera, microphone, speaker, location, motion, network, vibration, autoFingerprint, bluetooth
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -185,6 +190,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         network = (try? c.decodeIfPresent(Bool.self, forKey: .network)) ?? true
         vibration = (try? c.decodeIfPresent(Bool.self, forKey: .vibration)) ?? true
         autoFingerprint = (try? c.decodeIfPresent(Bool.self, forKey: .autoFingerprint)) ?? true
+        bluetooth = (try? c.decodeIfPresent(Bool.self, forKey: .bluetooth)) ?? true
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -198,6 +204,7 @@ struct GuestPeripheralSwitches: Codable, Equatable, Sendable {
         try c.encode(network, forKey: .network)
         try c.encode(vibration, forKey: .vibration)
         try c.encode(autoFingerprint, forKey: .autoFingerprint)
+        try c.encode(bluetooth, forKey: .bluetooth)
         try unknown.encode(to: encoder)
     }
 }
@@ -294,6 +301,8 @@ struct GuestPermissionSnapshot: Equatable, Sendable {
     var location: GuestPermission
     /// Motion & Fitness: the barometer's (CMAltimeter)
     var motion: GuestPermission = .undecided
+    /// Bluetooth (CBManager.authorization)
+    var bluetooth: GuestPermission = .undecided
 }
 
 /// What this host has, whatever the user allows
@@ -311,6 +320,9 @@ struct GuestHostCapabilities: Equatable, Sendable {
     var hasLocation = true
     /// Face ID's or Touch ID's state for a prompt
     var biometrics = GuestBiometrics.none
+    /// Bluetooth LE (Core Bluetooth's central; none in the Simulator); it
+    /// needs the Bluetooth permission
+    var hasBluetooth = false
 
     var camerasNeedPermission: Bool { cameras.contains { !$0.synthetic } }
 }
@@ -322,6 +334,7 @@ struct GuestPermissionRequests: OptionSet, Sendable {
     static let microphone = GuestPermissionRequests(rawValue: 2)
     static let location = GuestPermissionRequests(rawValue: 4)
     static let motion = GuestPermissionRequests(rawValue: 8)
+    static let bluetooth = GuestPermissionRequests(rawValue: 16)
 }
 
 /// What one start offers the guest (van_vm_host), and why something the
@@ -339,6 +352,9 @@ struct GuestPeripheralPlan: Equatable, Sendable {
     /// The guest's fingerprint requests answered with Face ID or Touch ID
     /// (van_vm_host.fingerprint_request set)
     var fingerprintRequests = false
+    /// The host's Bluetooth LE central behind the guest's controller
+    /// (van_vm_host.bluetooth 1)
+    var bluetooth = false
     var notes: [String] = []
 
     /// van_vm_host.audio: bit 0 the speaker, bit 1 the microphone
@@ -356,6 +372,7 @@ struct GuestPeripheralPlan: Equatable, Sendable {
         parts.append(network ? "network" : "no network")
         parts.append(vibration ? "vibration" : "no vibration")
         if fingerprintRequests { parts.append("fingerprint requests") }
+        if bluetooth { parts.append("bluetooth LE") }
         return parts.joined(separator: ", ")
     }
 }
@@ -366,7 +383,8 @@ struct GuestPeripheralPlan: Equatable, Sendable {
 /// Motion & Fitness with Motion on), and once asked, the plan (on only with
 /// the permission; a denied camera lists none, so the guest keeps its own
 /// test camera; without Motion & Fitness no barometer; Motion off no
-/// sensors; the speaker and the vibration as switched, they need none).
+/// sensors; the speaker and the vibration as switched, they need none;
+/// Bluetooth LE with the Bluetooth permission, where the host has it).
 enum GuestPeripheralDecision {
     static func requests(_ switches: GuestPeripheralSwitches, _ permissions: GuestPermissionSnapshot,
                          _ host: GuestHostCapabilities) -> GuestPermissionRequests {
@@ -380,6 +398,7 @@ enum GuestPeripheralDecision {
            permissions.motion == .undecided {
             r.insert(.motion)
         }
+        if switches.bluetooth, host.hasBluetooth, permissions.bluetooth == .undecided { r.insert(.bluetooth) }
         return r
     }
 
@@ -422,6 +441,15 @@ enum GuestPeripheralDecision {
                 p.notes.append(permissions.location == .denied
                                ? "location: not allowed (Settings > Privacy > Location Services); no GPS fix"
                                : "location: not answered; no GPS fix")
+            }
+        }
+        if switches.bluetooth, host.hasBluetooth {
+            if permissions.bluetooth == .granted {
+                p.bluetooth = true
+            } else {
+                p.notes.append(permissions.bluetooth == .denied
+                               ? "bluetooth: not allowed (Settings > Privacy > Bluetooth); Android's Bluetooth finds nothing"
+                               : "bluetooth: not answered; Android's Bluetooth finds nothing")
             }
         }
         return p

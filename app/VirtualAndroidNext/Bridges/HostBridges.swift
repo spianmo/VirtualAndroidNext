@@ -9,7 +9,8 @@
 // vibrations (vibrate, host version 2) go to GuestHaptics, its
 // fingerprint requests (fingerprint_request, host version 3) to
 // GuestFingerprintAuto; the start's keyboard is host version 4's
-// (keyboard).
+// (keyboard); the host's Bluetooth LE central (bluetooth, host version 5)
+// is BluetoothBridge's.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The
@@ -36,6 +37,7 @@ final class GuestBridges: @unchecked Sendable {
     let audio: AudioBridge
     let haptics = GuestHaptics()
     let fingerprint: GuestFingerprintAuto
+    let bluetooth: BluetoothBridge
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -46,6 +48,7 @@ final class GuestBridges: @unchecked Sendable {
         camera = CameraBridge(output: output)
         audio = AudioBridge(output: output)
         fingerprint = GuestFingerprintAuto(output: output)
+        bluetooth = BluetoothBridge(output: output)
     }
 
     /// Where the pushes go (nil: dropped)
@@ -59,7 +62,8 @@ final class GuestBridges: @unchecked Sendable {
         GuestHostCapabilities(cameras: camera.available, sensors: motion.offered,
                               pressureNeedsPermission: motion.pressureNeedsPermission, hasMicrophone: true,
                               microphoneSynthetic: audio.microphoneSynthetic, hasLocation: true,
-                              biometrics: GuestFingerprintAuto.biometrics().state)
+                              biometrics: GuestFingerprintAuto.biometrics().state,
+                              hasBluetooth: BluetoothBridge.available)
     }
 
     /// The plan of the runs of the next start (before van_vm_start())
@@ -69,6 +73,7 @@ final class GuestBridges: @unchecked Sendable {
         lock.unlock()
         audio.setTakes(speaker: plan.speaker, microphone: plan.microphone)
         motion.setAllowed(plan.sensors)
+        bluetooth.setAllowed(plan.bluetooth)
     }
 
     var plan: GuestPeripheralPlan? {
@@ -84,6 +89,7 @@ final class GuestBridges: @unchecked Sendable {
         location.stopAll()
         camera.stopAll()
         audio.stopAll()
+        bluetooth.stopAll()
     }
 
     /// The application left the foreground (false) or came back: the
@@ -99,7 +105,7 @@ final class GuestBridges: @unchecked Sendable {
     var statusLines: [String] {
         let c = camera.state
         let cam = c.active.map { "camera \($0.index) \($0.width)x\($0.height) frames=\(c.pushed)" } ?? "camera idle"
-        return [motion.status, location.status, battery.status, cam, audio.status]
+        return [motion.status, location.status, battery.status, cam, audio.status, bluetooth.status]
     }
 
     static func from(_ opaque: UnsafeMutableRawPointer?) -> GuestBridges {
@@ -175,6 +181,23 @@ final class GuestBridges: @unchecked Sendable {
         if plan.fingerprintRequests {
             h.fingerprint_request = { opaque, kind in
                 GuestBridges.from(opaque).fingerprint.guestRequested(kind)
+            }
+        }
+        // Bluetooth LE: the host's central where the plan has it (else the
+        // guest's controller has no radio)
+        if plan.bluetooth {
+            h.bluetooth = 1
+            h.bluetooth_scan = { opaque, on, active in
+                GuestBridges.from(opaque).bluetooth.guestScan(on: on != 0, active: active != 0)
+            }
+            h.bluetooth_connect = { opaque, peripheral, on in
+                GuestBridges.from(opaque).bluetooth.guestConnect(peripheral, on: on != 0)
+            }
+            h.bluetooth_gatt = { opaque, request in
+                guard let r = request?.pointee else { return }
+                let value = r.value.map { Data(bytes: $0, count: Int(r.len)) } ?? Data()
+                GuestBridges.from(opaque).bluetooth.guestGatt(peripheral: r.peripheral, request: r.request, op: r.op,
+                                                              attribute: r.attribute, value: value)
             }
         }
         return h
