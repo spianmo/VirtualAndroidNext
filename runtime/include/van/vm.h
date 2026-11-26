@@ -12,7 +12,8 @@
  * every vCPU (the guest gets no shutdown: a power cut for its file systems;
  * the host flushes the disks), the guest's RAM leaves the process's
  * footprint (the renderer stays), and a later van_vm_start() boots again in
- * the same process.
+ * the same process. A pause (van_vm_pause()) holds a run where it is, as a
+ * phone's suspend to RAM, until van_vm_resume().
  *
  * Threads: the functions may be called from any thread (the guest's files
  * below: any but the callbacks' threads, as they wait for the guest). The callbacks run
@@ -84,8 +85,9 @@ extern "C" {
 /* 3: the host peripherals (van_vm_host and its pushes)
  * 4: the guest's files (van_vm_files_*, van_vm_install_apk)
  * 5: adb on the network (van_vm_adb_network_*)
- * 6: the keyboard (van_vm_set_keyboard) */
-#define VAN_VM_ABI_VERSION 6u
+ * 6: the keyboard (van_vm_set_keyboard)
+ * 7: the guest paused and resumed (van_vm_pause, van_vm_resume) */
+#define VAN_VM_ABI_VERSION 7u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -165,6 +167,14 @@ typedef struct van_vm_info {
 	char renderer[256];	/* GL_RENDERER of the renderer */
 	uint32_t vcpus;		/* vCPUs the runs are offered */
 	uint32_t vcpus_started;	/* of the run in progress or the last one, vCPU 0 included */
+	/* 1 from van_vm_pause() to van_vm_resume() (or the run's end), else 0;
+	 * the state stays the run's (BOOTING, RUNNING) meanwhile */
+	uint32_t paused;
+	uint32_t pauses;	/* pauses since van_vm_start() */
+	uint64_t paused_ms;	/* their time, a pause in progress included */
+	/* the vCPUs' engine runs of guest code in the run in progress (or the
+	 * last): it does not move while paused */
+	uint64_t engine_runs;
 } van_vm_info;
 
 /* One finger: id 0..9; x, y in display pixels (0..width, 0..height);
@@ -191,6 +201,33 @@ int van_vm_stop(van_vm *vm, uint32_t timeout_ms);
  * to end on its own (its RAM goes when its run ends) */
 void van_vm_destroy(van_vm *vm);
 int van_vm_get_info(van_vm *vm, van_vm_info *info);
+
+/* van_vm_pause()'s failures; the guest runs on as before */
+#define VAN_VM_PAUSE_E_NOT_RUNNING (-2)	/* stopped, failed or stopping: no run to pause */
+#define VAN_VM_PAUSE_E_LOADING (-3)	/* starting or between two runs (a reboot): ask again once it boots */
+#define VAN_VM_PAUSE_E_TIMEOUT (-4)	/* not every vCPU parked at once within timeout_ms */
+
+/*
+ * Pauses the guest's run (runtime/README.md, The in-process guest): every
+ * vCPU parks at a stop point of the kernel, waiting at most timeout_ms for
+ * all of them, then the device loops hold; nothing of the guest runs and
+ * the process's threads of it wait without waking up, until
+ * van_vm_resume(). The guest's monotonic clock stands still meanwhile; at
+ * the resume its boot and real-time clocks gain the time paused, as after
+ * a suspend to RAM. The host peripherals' pushes (sensors, location,
+ * camera frames) are dropped while paused (0); the frames already posted
+ * stay (no frame comes until the resume); the adb forward and adb on the
+ * network still listen, and what they pass to the guest waits. A stop
+ * (van_vm_stop(), van_vm_destroy()) while paused ends the run as from
+ * running; the run's end clears the pause. 0 once paused (also when it
+ * was); a VAN_VM_PAUSE_E_* code with the reason in error, changing
+ * nothing; -1 for a bad argument. Any thread, one pause or resume at a
+ * time (they serialize); not from the callbacks.
+ */
+int van_vm_pause(van_vm *vm, uint32_t timeout_ms, char *error, size_t error_size);
+/* Ends a pause: the device loops, then the vCPUs run on. 0, also when
+ * nothing was paused; -1 for a bad argument */
+int van_vm_resume(van_vm *vm);
 
 /* Input to the guest's virtio touchscreen and keyboard (-1 without a run
  * or for a key the stock layout does not have) */

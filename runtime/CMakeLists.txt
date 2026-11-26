@@ -459,6 +459,12 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
             van_add_test(NAME runtime-vm-darwin-image-fatal SUITE integration TIMEOUT 120
                 COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" fatal
                 REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-pause SUITE integration TIMEOUT 120
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" pause
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+            van_add_test(NAME runtime-vm-darwin-image-pause-stuck SUITE integration TIMEOUT 60
+                COMMAND van-runtime-test-vm-image "$<TARGET_FILE:van_kernel_test_image_package>" pause-stuck
+                REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         endif()
     endif()
 endif()

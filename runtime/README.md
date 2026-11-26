@@ -685,6 +685,30 @@ go on the kernel's command line quoted, as van-run's.
   power cut for its file systems). The guest's RAM then leaves the
   process's footprint, and the engine goes with the run; the renderer
   stays. `van_vm_start()` then boots again in the same process.
+- A pause (`van_vm_pause(timeout_ms)`; an application in the background)
+  holds the run where it is, as a phone's suspend to RAM: the kernel's
+  host parks every vCPU (`van_kernel_host_pause()`, The freestanding
+  kernel, below), then the device loops hold (`Runtime::pause()`); no
+  guest code runs and the threads of the guest wait without waking up
+  (the renderer's threads are the guest's work: without posts they
+  wait; no frame comes, the last one stays). The guest's monotonic
+  clock stands still; at `van_vm_resume()` (the device loops first,
+  then the vCPUs) its boot and real-time clocks gain the time paused
+  (the guest's log: `host suspended for N s: the boot and real-time
+  clocks gained it`). The state stays the run's (`BOOTING`, `RUNNING`);
+  `van_vm_info` says `paused`, counts the pauses since the start, their
+  time and the vCPUs' engine runs (which do not move while paused). The
+  host peripherals' pushes (sensors, location, camera frames) are
+  dropped while paused; the audio rings stay as they are. The adb
+  forward and adb on the network keep listening; what they pass to the
+  guest waits in its queues (a connection may wait for the resume, or
+  time out on the computer's side). A pause refused changes nothing:
+  `VAN_VM_PAUSE_E_NOT_RUNNING` (stopped, failed, stopping),
+  `VAN_VM_PAUSE_E_LOADING` (starting, or between the runs of a reboot:
+  the caller may ask again), `VAN_VM_PAUSE_E_TIMEOUT` (not every vCPU
+  parked at once in time: the guest runs on); a second pause returns 0.
+  A stop while paused ends the run as from running, and the run's end
+  ends the pause. Nothing of the guest's settings or data changes.
 - Displays: each start's display is its instance's (boot.json's skin
   and density, as prepare made them); the process's renderer takes it at
   the run's start (Android extension, above), so a start after a stop, in
