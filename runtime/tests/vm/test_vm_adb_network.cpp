@@ -100,6 +100,17 @@ struct Log {
         }
         return false;
     }
+    // The listener closes a refused connection before it counts and logs
+    // it: a line seen within 2 s
+    bool has_within(const std::string& part)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!has(part)) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return true;
+    }
 };
 
 void on_log(void* opaque, const char* line)
@@ -199,7 +210,7 @@ int main()
           "its info: listening on 127.0.0.1 at the port asked");
     check(!bindable(port), "its port taken while it listens");
     check(refused(port), "a connection without a run: closed");
-    check(log.has("Android is not running"), "refused: Android is not running");
+    check(log.has_within("Android is not running"), "refused: Android is not running");
     check(info_of(vm, &info) && info.refused >= 1 && info.accepted == 0, "counted as refused");
     check(van_vm_adb_network_set_trusted(vm, bad_keys, error, sizeof(error)) == VAN_VM_ADB_NETWORK_E_KEYS,
           "set_trusted: a bad key refused (E_KEYS)");
@@ -220,7 +231,7 @@ int main()
     check(info_of(vm, &info) && info.port == port2, "the second's port");
     check(bindable(port), "the first's port free");
     check(refused(port2), "this host's connection: closed");
-    check(log.has("this host's own address"), "refused as this host's own address");
+    check(log.has_within("this host's own address"), "refused as this host's own address");
 
     van_vm_adb_network_stop(vm);
     check(info_of(vm, &info) && info.listening == 0, "stopped: not listening");
