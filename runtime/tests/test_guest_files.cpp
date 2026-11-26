@@ -26,7 +26,8 @@
 // ending an operation within its bound; no run: refused at once. The
 // lanes, with the fake serving each connection on its own: listings, a
 // stat, the free space, mkdir, rename and a file's removal while a 200 MiB
-// push runs, each within a second and before the push's end; the
+// push runs (32 MiB under the sanitizers), each within a second and before
+// the push's end; the
 // transfers one at a time in the order of their calls, each queued one
 // told its place (Queued: the transfers ahead), a queued one's cancel
 // before it reaches the guest, a folder's removal in the order of its call
@@ -1292,7 +1293,8 @@ TEST(lanes_quick_operations_beside_a_200_mib_push)
     }
 
     const std::string big = temp_path("big.bin");
-    constexpr uint64_t kBig = 200ull << 20;
+    // 200 MiB; 32 under the sanitizers (200 take ASan's build 166 s)
+    constexpr uint64_t kBig = (kSlow > 1 ? 32ull : 200ull) << 20;
     REQUIRE(sparse_file(big, kBig));
     std::atomic<uint64_t> pushed{0};
     std::atomic<bool> push_ended{false};
@@ -1363,8 +1365,8 @@ TEST(lanes_quick_operations_beside_a_200_mib_push)
         if (q.what == "list") most = std::max(most, q.seconds);
     }
     CHECK(adbd.files.count(kRoot + "/Renamed") && !adbd.files.count(kRoot + "/Download/gone.txt"));
-    std::fprintf(stderr, "a listing alone %.3f s, beside the 200 MiB push at most %.3f s; the push %.1f s\n", alone,
-                 most, push_secs);
+    std::fprintf(stderr, "a listing alone %.3f s, beside the %u MiB push at most %.3f s; the push %.1f s\n", alone,
+                 static_cast<unsigned>(kBig >> 20), most, push_secs);
     fs::run_stopping();
     ::unlink(big.c_str());
 }
