@@ -1688,7 +1688,8 @@ keyboard stages, on 33 no bluetooth stage either: the script's header):
   connection, the ATT requests and notifications, and the host's scan and
   connection are not left on;
 - camera: `vendor.qemu.sf.fake_camera` is `none`; the ranchu provider
-  (its VINTF instance) has 1 device and Google's 0; Camera2, with its
+  (its VINTF instance; on API 33 a HIDL provider in the vendor's own
+  `manifest.xml`) has 1 device and Google's 0; Camera2, with its
   camera and location permissions granted and its first-run prompt
   answered with photo locations on, shows the bars in its preview
   (`screencap`, every bar within 3 per channel), the preview stream makes
@@ -1747,7 +1748,10 @@ keyboard stages, on 33 no bluetooth stage either: the script's header):
 - vibrate: the runtime set the guest's `vibrate_input_devices` to 1 (the
   test's fresh data never had it); three vibrations of 300 ms through
   VibratorManagerService (`cmd vibrator_manager synced -f oneshot -a 300
-  200`), which forwards them to the input devices, each reach the host's
+  200`; before API 35 as root, as those levels give the shell command's
+  vibrations the usage TOUCH, which the service ignores from a process in
+  the background, as the shell is), which forwards them to the input
+  devices, each reach the host's
   `vibrate()` as 300 ms at the amplitude asked for (200) within 100 ms of the
   service's record of the vibration (`dumpsys vibrator_manager`; the
   guest's realtime is the host's), and the keyboard's event device

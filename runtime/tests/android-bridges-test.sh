@@ -340,7 +340,9 @@
 # checks cover their keyboard); API 33's Bluetooth logs no discovery state
 # (no bluetooth stage); a caller names the others with --stages. The
 # camera providers' instances are read from an <fqname> or, on 33 and 34,
-# an interface's <instance>.
+# an interface's <instance> (33's ranchu provider from the vendor's own
+# manifest.xml); before 35 the vibrate and offs stages run cmd
+# vibrator_manager as root (vibrator_cmd).
 #
 # --bluetooth off: the synthetic host offers no LE central
 # (VAN_BRIDGES_BLUETOOTH=off), as the app's Bluetooth switch off: the
@@ -562,6 +564,16 @@ while kill -0 "$booting" 2>/dev/null; do
 done
 wait "$booting" || fail "sys.boot_completed is not 1"
 booted=$(date +%s)
+sdk=$(adb 'getprop ro.build.version.sdk' | tr -d '\r\n')
+case $sdk in ''|*[!0-9]*) fail "ro.build.version.sdk is '$sdk'" ;; esac
+# VibratorManagerService's shell command (cmd vibrator_manager): before API
+# 35 its vibrations have the usage TOUCH, which the service ignores from a
+# process in the background (status ignored_background), as the shell's
+# is: there as root, whose uid the service has no process state of (so in
+# the foreground)
+vibrator_cmd() {
+	if [ "$sdk" -lt 35 ]; then echo "su 0 cmd vibrator_manager"; else echo "cmd vibrator_manager"; fi
+}
 # The secure settings right after the runtime's keyboard haptics overlay
 # (the vibrate stage's check of Android's input method settings):
 # SettingsProvider keeps only a table's latest 20 operations, and the
@@ -685,6 +697,10 @@ stage_camera() {
 	fq_r=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml' | tr -d '\r\n' |
 		sed -n -e 's|.*<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p;t' \
 			-e 's|.*<name>ICameraProvider</name> *<instance>\([^<]*\)</instance>.*|\1|p')
+	# API 33: the ranchu provider (HIDL 2.4, legacy/0) is in the vendor's
+	# own manifest, without a fragment of its own
+	[ -n "$fq_r" ] || fq_r=$(adb 'cat /vendor/etc/vintf/manifest.xml' | tr -d '\r\n' |
+		sed -n 's|.*<name>android\.hardware\.camera\.provider</name> *<transport>hwbinder</transport> *<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p')
 	fq_g=$(adb 'cat /vendor/etc/vintf/manifest/*camera.provider*google*.xml' | tr -d '\r\n' |
 		sed -n -e 's|.*<fqname>[^<]*ICameraProvider/\([^<]*\)</fqname>.*|\1|p;t' \
 			-e 's|.*<name>ICameraProvider</name> *<instance>\([^<]*\)</instance>.*|\1|p')
@@ -957,7 +973,7 @@ stage_vibrate() {
 	probing=$!
 	sleep 4
 	for i in 1 2 3; do
-		adb 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 300 200' >"$out/vibrate-cmd-$i.txt"
+		adb "$(vibrator_cmd) synced -f -d van-bridges-test oneshot -a 300 200" >"$out/vibrate-cmd-$i.txt"
 		sleep 1
 	done
 	# Android writes each play (EV_FF) without a SYN_REPORT, and Linux
@@ -979,7 +995,7 @@ stage_vibrate() {
 	# touch and keyboard haptic feedback: Android's InputManager does not
 	# play a prebaked effect on input devices (the documented limit)
 	n0=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
-	adb 'cmd vibrator_manager synced -f -d van-bridges-test prebaked 0' >"$out/vibrate-prebaked.txt"
+	adb "$(vibrator_cmd) synced -f -d van-bridges-test prebaked 0" >"$out/vibrate-prebaked.txt"
 	sleep 2
 	n1=$(adb 'logcat -d -s InputManager:W' | grep -c "Input devices don't support segment Prebaked") || true
 	say "vibrate: a prebaked click: InputManager's 'not supported' warnings $n0 -> $n1"
@@ -2104,7 +2120,7 @@ stage_offs() {
 	# a vibration of a minute playing (its shell command waits for it, in
 	# the background), so the run's end stops that too
 	(timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 120 \
-		shell 'cmd vibrator_manager synced -f -d van-bridges-test oneshot -a 60000 200' </dev/null >/dev/null 2>&1) &
+		shell "$(vibrator_cmd) synced -f -d van-bridges-test oneshot -a 60000 200" </dev/null >/dev/null 2>&1) &
 	vibrating=$!
 	t=$(( $(date +%s) + 60 ))
 	until grep -a -q '^van-run-bridges: vibrate 60000 ms, ' "$logs/kernel.log"; do

@@ -394,8 +394,10 @@ def check_ui(path: str, what: str, nav_top: int) -> int:
 def check_providers(path: str, ranchu: str, google: str) -> int:
     text = read_text(path)
     found = {}
-    for m in re.finditer(r"== Camera Provider HAL \S*?ICameraProvider/(\S+?)-\d+ \(.*?\) static info: (\d+) devices",
-                         text):
+    # an AIDL provider as <descriptor>/<instance>-<id>, a HIDL one (API 33's
+    # ranchu provider) as <instance>-<id>
+    for m in re.finditer(r"== Camera Provider HAL (?:\S*?ICameraProvider/)?(\S+?)-\d+ \(.*?\) static info: "
+                         r"(\d+) devices", text):
         found[m.group(1)] = int(m.group(2))
     say(f"camera providers: {found}")
     ok = found.get(ranchu) == 1 and found.get(google) == 0
@@ -1910,6 +1912,16 @@ HOST_VIBRATE = re.compile(r"^van-run-bridges: vibrate (\d+) ms, amplitude (\d+),
 EV_FF = 0x15
 FF_RUMBLE = 0x50
 GUEST_TIME = re.compile(r"^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
+# before API 35 a record of dumpsys vibrator_manager is "createTime: <time>,
+# ..., status: <status>, effect: ...Step{amplitude=..., frequencyHz=...,
+# duration=<ms>}..., callerInfo: CallerInfo{ ..., reason=<reason>}"
+GUEST_TIME_OLD = re.compile(r"^createTime: (\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
+
+
+def vibration_step(line: str, duration: int) -> bool:
+    """A service record's played step of duration ms: "Step=<ms>ms(...)" or,
+    before API 35, "Step{..., duration=<ms>}"."""
+    return f"Step={duration}ms" in line or re.search(r"Step\{[^}]*\bduration=" + str(duration) + r"\}", line) is not None
 
 
 def host_vibrations(path: str) -> list[tuple[int, int, int, int]]:
@@ -1950,8 +1962,12 @@ def service_vibrations(path: str, tag: str, zone_s: int, year: int) -> list[tupl
     for line in read_text(path).splitlines():
         line = line.strip()
         m = GUEST_TIME.match(line)
-        if not m or f"reason: {tag} " not in line + " ":
+        if m and f"reason: {tag} " not in line + " ":
             continue
+        if not m:
+            m = GUEST_TIME_OLD.match(line)
+            if not m or f"reason={tag}}}" not in line:
+                continue
         mo, d, h, mi, sec, ms = (int(x) for x in m.groups())
         at = (calendar.timegm((year, mo, d, h, mi, sec, 0, 0, 0)) - zone_s) * 1000 + ms
         seen.setdefault(at, line)
@@ -1993,7 +2009,7 @@ def check_vibrate(dumpsys: str, host: str, probe: str, getevent: str, before: st
     records = service_vibrations(dumpsys, "van-bridges-test", zone_s, year)
     for at, line in records:
         say(f"VibratorManagerService at {at} ms: {line}")
-    good = [r for r in records if "forwarded_to_input_devices" in r[1] and f"Step={duration}ms" in r[1]]
+    good = [r for r in records if "forwarded_to_input_devices" in r[1] and vibration_step(r[1], duration)]
     if len(good) < count:
         say(f"FAIL: {len(good)} of the service's vibrations of {duration} ms forwarded to the input devices, "
             f"not {count}")
@@ -2068,12 +2084,21 @@ def check_keyboard_haptics(dumpsys: str, host: str, before: str, count: int, dur
     for line in read_text(dumpsys).splitlines():
         line = line.strip()
         m = GUEST_TIME.match(line)
-        if not m or f"| {LATIN_IME} (" not in line:
-            continue
-        at = m.group(0)
-        if "forwarded_to_input_devices" in line and f"played: Step={duration}ms" in line:
+        if m:
+            if f"| {LATIN_IME} (" not in line:
+                continue
+            step, baked = f"played: Step={duration}ms" in line, "played: Prebaked=" in line
+        else:
+            # before API 35: the played effect, then originalEffect
+            m = GUEST_TIME_OLD.match(line)
+            if not m or f"opPkg={LATIN_IME}," not in line:
+                continue
+            played = line.split(", originalEffect:", 1)[0]
+            step, baked = vibration_step(played, duration), "Prebaked{" in played
+        at = "{}-{} {}:{}:{}.{}".format(*m.groups())
+        if "forwarded_to_input_devices" in line and step:
             steps.setdefault(at, line)
-        elif "played: Prebaked=" in line:
+        elif baked:
             prebaked.setdefault(at, line)
     for at, line in sorted(steps.items()):
         say(f"LatinIME at {at}: {re.sub(r' +', ' ', line)[:200]}")

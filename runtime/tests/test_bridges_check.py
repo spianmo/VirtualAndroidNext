@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Tooling test of runtime/tests/bridges/bridges-check.py (the bridges boot
 test's checks) on synthetic captures of the stock image's tools: a button's
-centre above the navigation bar; the camera providers; the colour bars of a
+centre above the navigation bar; the camera providers (also API 33's HIDL
+ranchu provider); the colour bars of a
 preview (and one bar off by more than the tolerance); the preview's frame
 rate and the host's frames that reached the guest (and a host that pushed
 one frame for a preview at 30 a second, a camera started again); the
@@ -34,10 +35,12 @@ vibration stopped at the run's end, or not); the
 keyboard's event device in getevent -pl; the vibrations of a stage (and one
 call too few, a wrong duration, an amplitude of 0, a vibration not
 forwarded to the input devices, a marker the guest never saw, a call that
-came more than 100 ms after the vibration, no rumble play); the soft
+came more than 100 ms after the vibration, no rumble play; API 34's
+records, ignored in the background, of another duration); the soft
 keyboard's frame (and the hidden keyboard's bar, no keyboard); LatinIME's
 key presses as 12 ms steps at the host (and its prebaked clicks without
-the overlay, a call too few, one before the stage, an amplitude of 0); the
+the overlay, a call too few, one before the stage, an amplitude of 0; API
+34's records and prebaked clicks); the
 audio stages: a guest playback whose tone reached the host's speaker
 with the speaker's output thread out of standby (and a playback that
 failed, a speaker that got silence or noise, a speaker thread in standby,
@@ -134,6 +137,11 @@ CAMERA = """== Camera Provider HAL android.hardware.camera.provider.ICameraProvi
       Frames produced: {n}, last timestamp: {t} ns
 """
 
+# API 33: the ranchu provider is HIDL (its instance without a descriptor)
+CAMERA_33 = """== Camera Provider HAL legacy/0-0 (v2.4, remote) static info: 1 devices: ==
+== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/internal/0-1 (v2.0, remote) static info: 0 devices: ==
+"""
+
 
 def sensorservice(accel, gyro, mag, pressure) -> str:
     def block(name, rows):
@@ -228,6 +236,19 @@ VMS_LINE = ("    11-24 11:33:{s}  |   effect | forwarded_to_input_devices | dura
 # 2026-11-24 11:33:07.565 +0800
 VMS_T0 = 1795491187565
 
+# dumpsys vibrator_manager's record before API 35 (API 34; the shell's
+# command as root)
+VMS_LINE_34 = ("    createTime: 11-24 11:33:{s}, startTime: 11-24 11:33:{s}, endTime: 11-24 11:33:07.567, "
+               "durationMs: 2, status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=["
+               "Step{{amplitude=0.78431374, frequencyHz=0.0, duration=300}}], repeat=-1}}}}, originalEffect: null, "
+               "scale: 1.00, callerInfo: CallerInfo{{ attrs=VibrationAttributes: Usage=TOUCH Audio Usage= "
+               "USAGE_UNKNOWN Flags=1, uid=0, displayId=0, opPkg=com.android.shell, reason=van-bridges-test}}\n")
+
+
+def vms_34(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
+    return ("  Previous vibrations for usage TOUCH:\n" +
+            "".join(VMS_LINE_34.format(s=s).replace("forwarded_to_input_devices", status) for s in seconds))
+
 
 def vms(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
     return "Recent vibrations:\n" + "".join(VMS_LINE.format(s=s).replace("forwarded_to_input_devices", status)
@@ -245,6 +266,21 @@ LATIN_PREBAKED = ("    11-25 11:36:{s}  |   effect | forwarded_to_input_devices 
                   "com.android.inputmethod.latin (uid=10112, deviceId=0) | reason: performHapticFeedback(constant=3): "
                   "ViewRootImpl#performHapticFeedback | played: Prebaked=CLICK(MEDIUM, with fallback) | original: "
                   "null\n")
+
+# LatinIME's key presses before API 35 (API 34)
+LATIN_STEP_34 = ("    createTime: 11-25 11:39:{s}, startTime: 11-25 11:39:{s}, endTime: 11-25 11:39:{s}, durationMs: 12, "
+                 "status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=[Step{{amplitude=1.0, "
+                 "frequencyHz=0.0, duration=12}}], repeat=-1}}}}, originalEffect: Mono{{mEffect=Composed{{segments=["
+                 "Step{{amplitude=-1.0, frequencyHz=0.0, duration=12}}], repeat=-1}}}}, scale: 1.00, callerInfo: "
+                 "CallerInfo{{ attrs=VibrationAttributes: Usage=TOUCH Audio Usage= USAGE_UNKNOWN Flags=0, uid=10112, "
+                 "displayId=0, opPkg=com.android.inputmethod.latin, reason=null}}\n")
+LATIN_PREBAKED_34 = ("    createTime: 11-25 11:36:{s}, startTime: 11-25 11:36:{s}, endTime: 11-25 11:36:{s}, "
+                     "durationMs: 1, status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=["
+                     "Prebaked{{effect=CLICK, strength=MEDIUM, fallback=true, fallbackEffect=null}}], repeat=-1}}}}, "
+                     "originalEffect: null, scale: 1.00, callerInfo: CallerInfo{{ attrs=VibrationAttributes: "
+                     "Usage=IME Audio Usage= USAGE_UNKNOWN Flags=0, uid=10112, displayId=0, "
+                     "opPkg=com.android.inputmethod.latin, reason=performHapticFeedback(constant=3): "
+                     "ViewRootImpl#performHapticFeedback}}\n")
 
 
 def ime_window(visibility: str, region: str | None, frame: str = "[0,48][720,1280]") -> str:
@@ -636,6 +672,9 @@ def main() -> int:
         cam2 = write(d, "camera-2.txt", CAMERA.format(n=1820, t=358077848064))
         expect("providers", 0, ["providers", cam1, "internal/1", "internal/0"])
         expect("providers swapped", 1, ["providers", cam1, "internal/0", "internal/1"])
+        cam33 = write(d, "camera-33.txt", CAMERA_33)
+        expect("providers of API 33 (HIDL ranchu)", 0, ["providers", cam33, "legacy/0", "internal/0"])
+        expect("providers of API 33 swapped", 1, ["providers", cam33, "internal/0", "legacy/0"])
         expect("fps", 0, ["fps", cam1, cam2], "30.3 a second")
         expect("fps too low", 1, ["fps", cam1, cam2, "--min", "31"])
         expect("fps without a frame", 1, ["fps", cam1, cam1])
@@ -1058,6 +1097,17 @@ def main() -> int:
                 ev, *common], "more than 100 ms")
         expect("vibrate, no rumble", 1, ["vibrate", dump, host, seen, write(d, "ev0.txt", ""), *common],
                "0 rumble plays")
+        # API 34's records
+        expect("vibrate, API 34's records", 0,
+               ["vibrate", write(d, "vms-34.txt", vms_34("07.565", "08.970", "10.329")), host, seen, ev, *common],
+               "at most 99 ms")
+        expect("vibrate, API 34's records ignored in the background", 1,
+               ["vibrate", write(d, "vms-34-bg.txt", vms_34("07.565", "08.970", "10.329", status="ignored_background")),
+                host, seen, ev, *common], "0 of the service's vibrations of 300 ms forwarded")
+        expect("vibrate, API 34's records of another duration", 1,
+               ["vibrate", write(d, "vms-34-400.txt", vms_34("07.565", "08.970", "10.329").replace(
+                   "duration=300}", "duration=400}")), host, seen, ev, *common],
+               "0 of the service's vibrations of 300 ms forwarded")
         # the calls before the stage are left out: with the first one before
         # it, the stage has a 300 ms call too few
         expect("vibrate, earlier calls left out", 1,
@@ -1094,6 +1144,15 @@ def main() -> int:
                ["keyboard-haptics", write(d, "vms-latin0.txt", "Recent vibrations:\n" + "".join(
                    LATIN_PREBAKED.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before, "--before",
                 before], "the overlay did not take")
+        latin34 = write(d, "vms-latin-34.txt", "  Previous vibrations for usage TOUCH:\n" + "".join(
+            LATIN_STEP_34.format(s=x) for x in ("05.096", "06.471", "07.860", "09.233")) +
+            "  Previous vibrations for usage IME:\n" + LATIN_PREBAKED_34.format(s="47.303"))
+        expect("keyboard-haptics, API 34's records", 0, ["keyboard-haptics", latin34, khost, "--before", before],
+               "4 Step=12ms forwarded to the input devices, 1 prebaked")
+        expect("keyboard-haptics, API 34's prebaked clicks (no overlay)", 1,
+               ["keyboard-haptics", write(d, "vms-latin0-34.txt", "  Previous vibrations for usage IME:\n" + "".join(
+                   LATIN_PREBAKED_34.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before,
+                "--before", before], "the overlay did not take")
         expect("keyboard-haptics, a call too few", 1,
                ["keyboard-haptics", latin, write(d, "host-keys3.txt", host_vibrate(keys[:3])), "--before",
                 write(d, "host-none.txt", "")], "3 host vibrations of 12 ms")
