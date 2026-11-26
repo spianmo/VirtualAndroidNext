@@ -3,7 +3,7 @@
 """vanimg end to end on the synthetic fixtures, offline: catalog and fetch
 through a file:// mirror (curl), including recovery from bad partial
 downloads, list, show, licence gate, install (verified and --unverified), the
-store commands, prepare and mkext4."""
+store commands, prepare, mkext4, userdata and grow."""
 from __future__ import annotations
 
 import argparse
@@ -204,6 +204,25 @@ def main() -> int:
         check(b"force_debuggable\0" in blob and b"ro.hw_timeout_multiplier=20\n" in blob, "debug ramdisk overlay")
     run(v + ["prepare", str(inst2), "--out", str(out), "--selinux", "off"] + common, expect=1, env=env)
     run(v + ["prepare", str(inst2), "--out", str(out), "--debug-prop", "novalue"] + common, expect=2, env=env)
+
+    # The userdata disk's growth (--no-backup: the scratch volume may not clone)
+    r = run(v + ["userdata", str(out), "--json"] + common, env=env)
+    u = json.loads(r.stdout or "{}")
+    check(u.get("exists") is True and u.get("size") == 64 << 20 and u.get("grow") is None, f"userdata --json: {u}")
+    run(v + ["grow", str(out), "32M", "--no-backup"] + common, expect=1, env=env)
+    r = run(v + ["grow", str(out), "100M", "--no-backup"] + common, env=env)
+    check((out / "userdata.img").stat().st_size == 100 << 20 and "grows at the next boot" in r.stdout,
+          f"grow: {r.stdout!r}")
+    u = json.loads(run(v + ["userdata", str(out), "--json"] + common, env=env).stdout or "{}")
+    g = u.get("grow") or {}
+    check(g.get("from_bytes") == 64 << 20 and g.get("to_bytes") == 100 << 20 and g.get("attempts") == 0,
+          f"userdata --json after the grow: {u}")
+    r = run(v + ["grow", str(out), "--retry"] + common, env=env)
+    run(v + ["grow", str(out), "--retry", "--cancel"] + common, expect=2, env=env)
+    r = run(v + ["grow", str(out), "--cancel"] + common, env=env)
+    check((out / "userdata.img").stat().st_size == 64 << 20 and not (out / "userdata-grow.json").exists(),
+          "grow --cancel")
+    run(v + ["grow", str(out), "--retry"] + common, expect=1, env=env)
 
     f = scratch / "fs.img"
     r = run(v + ["mkext4", str(f), "48M", "--label", "x"] + common, env=env)

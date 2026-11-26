@@ -19,6 +19,7 @@
 #include "van/images/prepare.hpp"
 #include "van/images/profile.hpp"
 #include "van/images/store.hpp"
+#include "van/images/userdata.hpp"
 
 using namespace van::images;
 
@@ -80,6 +81,15 @@ template <class Fn> int guarded(van_img_error *err, Fn &&fn)
     } catch (const Cancelled &) {
         set_error(err, VAN_IMG_ERR_CANCELLED, "cancelled");
         return VAN_IMG_ERR_CANCELLED;
+    } catch (const Busy &e) {
+        set_error(err, VAN_IMG_ERR_BUSY, e.what());
+        return VAN_IMG_ERR_BUSY;
+    } catch (const NoSpace &e) {
+        set_error(err, VAN_IMG_ERR_NO_SPACE, e.what());
+        return VAN_IMG_ERR_NO_SPACE;
+    } catch (const Refused &e) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, e.what());
+        return VAN_IMG_ERR_ARGUMENT;
     } catch (const std::bad_alloc &) {
         set_error(err, VAN_IMG_ERR_FAILED, "out of memory");
         return VAN_IMG_ERR_FAILED;
@@ -676,6 +686,71 @@ int van_img_mkext4(const char *path, uint64_t size_bytes, const char *label, van
             o.label = label;
         make_ext4(path, o);
     });
+}
+
+int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, van_img_error *err)
+{
+    if (!instance_dir || !out) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "invalid argument");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    *out = van_img_userdata_info{};
+    return guarded(err, [&] {
+        const UserdataState s = userdata_state(instance_dir);
+        out->exists = s.exists;
+        out->size = s.size;
+        out->allocated = s.allocated;
+        out->backup = s.backup;
+        out->fixed = s.fixed;
+        out->available = s.available;
+        out->max_size = s.max_size;
+        out->margin = kUserdataGrowMargin;
+        out->grow_max_attempts = kUserdataGrowAttempts;
+        if (s.grow) {
+            out->grow_pending = true;
+            out->grow_failed = s.grow->failed();
+            out->grow_attempts = s.grow->attempts;
+            out->grow_from = s.grow->from_bytes;
+            out->grow_to = s.grow->to_bytes;
+            out->grow_fs_bytes = s.grow->fs_bytes;
+            out->grow_requested_at = s.grow->requested_at;
+            std::snprintf(out->grow_error, sizeof out->grow_error, "%s", s.grow->error.c_str());
+        }
+    });
+}
+
+int van_img_userdata_grow(const char *instance_dir, uint64_t new_size, uint32_t flags, uint64_t *out_size,
+                          van_img_error *err)
+{
+    if (!instance_dir || (flags & ~VAN_IMG_GROW_NO_BACKUP)) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "invalid argument");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] {
+        GrowOptions o;
+        o.no_backup = (flags & VAN_IMG_GROW_NO_BACKUP) != 0;
+        const std::uint64_t size = grow_userdata(instance_dir, new_size, o);
+        if (out_size)
+            *out_size = size;
+    });
+}
+
+int van_img_userdata_grow_retry(const char *instance_dir, van_img_error *err)
+{
+    if (!instance_dir) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "invalid argument");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] { retry_userdata_grow(instance_dir); });
+}
+
+int van_img_userdata_grow_cancel(const char *instance_dir, bool restore, van_img_error *err)
+{
+    if (!instance_dir) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "invalid argument");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] { cancel_userdata_grow(instance_dir, restore); });
 }
 
 } // extern "C"

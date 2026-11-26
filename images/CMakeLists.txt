@@ -42,6 +42,7 @@ add_library(van_images STATIC
     src/profile.cpp
     src/props.cpp
     src/store.cpp
+    src/userdata.cpp
     src/versions.cpp
     src/xml.cpp
     src/zip.cpp

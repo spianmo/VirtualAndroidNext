@@ -26,14 +26,19 @@
 extern "C" {
 #endif
 
-#define VAN_IMG_API_VERSION 4
+/* 4: van_img_profile_default
+ * 6: the userdata disk's growth (van_img_userdata_get, van_img_userdata_grow,
+ *    _grow_retry, _grow_cancel; VAN_IMG_ERR_BUSY, VAN_IMG_ERR_NO_SPACE) */
+#define VAN_IMG_API_VERSION 6
 
 enum {
     VAN_IMG_OK = 0,
     VAN_IMG_ERR_FAILED = 1,     /* I/O, format or verification failure */
     VAN_IMG_ERR_CANCELLED = 2,  /* a progress callback returned false */
-    VAN_IMG_ERR_ARGUMENT = 3,   /* invalid argument */
-    VAN_IMG_ERR_SPACE = 4       /* the output buffer is too small (checked before any work) */
+    VAN_IMG_ERR_ARGUMENT = 3,   /* invalid argument, or a request the instance refuses */
+    VAN_IMG_ERR_SPACE = 4,      /* the output buffer is too small (checked before any work) */
+    VAN_IMG_ERR_BUSY = 5,       /* the disk is in use: a run holds it (Android is running) */
+    VAN_IMG_ERR_NO_SPACE = 6    /* the volume has too little free space */
 };
 
 typedef struct van_img_error {
@@ -288,6 +293,52 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
 
 /* Empty ext4 in a sparse file of size_bytes (at least 16 MiB). */
 int van_img_mkext4(const char *path, uint64_t size_bytes, const char *label, van_img_error *err);
+
+/* ---- The userdata disk ---------------------------------------------------- */
+
+/* An instance's userdata disk grows while no run holds it (the runtime's
+ * lock on userdata.img); the runtime grows the guest's filesystem at the
+ * next boot and then deletes the record (userdata-grow.json) and the copy
+ * of the disk from before the grow (images/README.md, "Growing the
+ * userdata disk"). */
+typedef struct van_img_userdata_info {
+    bool exists;              /* userdata.img exists (made at the first start) */
+    bool grow_pending;        /* a grow waits for the runtime */
+    bool grow_failed;         /* ... and the runtime gave up after its tries */
+    bool backup;              /* the copy from before the grow exists */
+    bool fixed;               /* the image cannot grow it (whole-disk encryption) */
+    int32_t grow_attempts;    /* the runtime's tries of the pending grow */
+    int32_t grow_max_attempts;
+    uint64_t size;            /* userdata.img's length */
+    uint64_t allocated;       /* its allocated bytes (sparse) */
+    uint64_t grow_from;       /* the size before the pending grow */
+    uint64_t grow_to;         /* the size the filesystem grows to */
+    uint64_t grow_fs_bytes;   /* the filesystem's size after the last try; 0: not measured */
+    int64_t grow_requested_at;/* seconds since the epoch */
+    uint64_t available;       /* the volume's free bytes */
+    uint64_t max_size;        /* the largest size van_img_userdata_grow() accepts now */
+    uint64_t margin;          /* the free space a grow leaves on the volume */
+    char grow_error[256];     /* the runtime's last failure; "" without one */
+} van_img_userdata_info;
+
+int van_img_userdata_get(const char *instance_dir, van_img_userdata_info *out, van_img_error *err);
+
+/* Go on where the file system cannot keep a copy (a clone) of the disk */
+#define VAN_IMG_GROW_NO_BACKUP 1u
+
+/* Grows userdata.img to new_size rounded up to a whole MiB (*out_size, may
+ * be NULL) and records the filesystem's grow. VAN_IMG_ERR_ARGUMENT: no
+ * disk yet, not larger, over 1 TiB, or the image encrypts the whole disk;
+ * VAN_IMG_ERR_BUSY: a run holds the disk; VAN_IMG_ERR_NO_SPACE: the volume
+ * would keep less than the margin free. */
+int van_img_userdata_grow(const char *instance_dir, uint64_t new_size, uint32_t flags, uint64_t *out_size,
+                          van_img_error *err);
+/* The pending grow's tries start anew */
+int van_img_userdata_grow_retry(const char *instance_dir, van_img_error *err);
+/* Drops the pending grow: restore puts the copy from before the grow back
+ * (what the guest wrote since is lost); otherwise the disk shrinks back to
+ * what the filesystem can have used and the copy is deleted */
+int van_img_userdata_grow_cancel(const char *instance_dir, bool restore, van_img_error *err);
 
 #ifdef __cplusplus
 }
