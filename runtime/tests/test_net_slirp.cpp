@@ -5,7 +5,9 @@
 // guest's virtio-net would see it, and every peer is a socket on the host's
 // loopback (10.0.2.2), so the test needs no network: also bursts of
 // datagrams sent back to back, each at the host's socket at once (no wake
-// of the slirp thread lost), and a host port the backend refuses; the same
+// of the slirp thread lost), and a host port the backend refuses; the
+// virtual SIM's mobile data (a guest without DHCP at the settings of the
+// modem's data call: devices' AtModem); the same
 // guest as a Wi-Fi station through the access point (VirtioWifi, driven as
 // Linux's mac80211_hwsim: devices/tests/support/hwsim_guest.h) with the
 // backend as its uplink. Bulk downloads from the host's loopback, and
@@ -39,6 +41,7 @@
 #include "hwsim_guest.h"
 #include "net_slirp.h"
 #include "van/devices/irq.h"
+#include "van/devices/modem/at_modem.h"
 #include "van/devices/virtio/mmio_transport.h"
 #include "van/devices/virtio/wifi_hwsim.h"
 #include "van/runtime/runtime.h"
@@ -606,6 +609,98 @@ TEST(dhcp_start_is_an_option)
     Guest g(*b);
     run_dhcp(g, 0x0a000210);
     b->stop();
+}
+
+// The virtual SIM's mobile data (devices' AtModem; runtime/README.md, Host
+// bridges): the radio HAL sets the modem's data call settings on eth0, so
+// virtio-net's backend gets a guest that never asks DHCP. With the
+// settings of AT+CGCONTRDP read as the HAL reads them, the gateway answers
+// ARP, the DNS server it names answers from the host's resolver, and a
+// TCP connection through the gateway reaches the host
+TEST(mobile_data_with_the_modems_settings)
+{
+    van::devices::modem::AtModem modem(van::devices::modem::AtModem::Options{true});
+    modem.reply("AT+CFUN=1");
+    REQUIRE(modem.reply("AT+CGDCONT=1,\"IP\",\"phone\",,0,0") == "\rOK\r");
+    const std::string rdp = modem.reply("AT+CGCONTRDP=1");
+    // "+CGCONTRDP: <cid>,<bearer>,"<apn>",<address>/<prefix>,<gateway>,<dns>"
+    const std::string tag = "\r+CGCONTRDP: ";
+    REQUIRE(rdp.rfind(tag, 0) == 0);
+    const std::string line = rdp.substr(tag.size(), rdp.find('\r', tag.size()) - tag.size());
+    std::vector<std::string> f;
+    for (size_t b = 0;;) {
+        const size_t e = line.find(',', b);
+        f.push_back(line.substr(b, e == std::string::npos ? std::string::npos : e - b));
+        if (e == std::string::npos) break;
+        b = e + 1;
+    }
+    REQUIRE(f.size() == 6);
+    auto addr = [](const std::string& s) {
+        in_addr a{};
+        return ::inet_pton(AF_INET, s.c_str(), &a) == 1 ? ntohl(a.s_addr) : 0u;
+    };
+    const size_t slash = f[3].find('/');
+    REQUIRE(slash != std::string::npos);
+    const uint32_t ip = addr(f[3].substr(0, slash));
+    const uint32_t gateway = addr(f[4]);
+    const uint32_t dns = addr(f[5]);
+    CHECK_EQ(f[3].substr(slash + 1), std::string("24"));
+    CHECK_EQ(ip_text(ip), std::string("10.0.2.15"));
+    CHECK_EQ(gateway, kHost);
+    CHECK_EQ(dns, kDns);
+
+    uint16_t port = 0;
+    const int ls = bound_socket(SOCK_STREAM, port);
+    REQUIRE(ls >= 0);
+    auto b = make_backend();  // virtio-net's: DHCP from 10.0.2.15
+    std::string err;
+    REQUIRE(b->start(&err));
+    {
+        Guest g(*b);
+        g.ip = ip;
+        // the gateway's ARP, as the guest's kernel asks before its first packet
+        Frame a;
+        for (int i = 0; i < 6; i++) a.push_back(0xff);
+        a.insert(a.end(), kGuestMac, kGuestMac + 6);
+        put16(a, 0x0806);
+        put16(a, 1);
+        put16(a, 0x0800);
+        a.push_back(6);
+        a.push_back(4);
+        put16(a, 1);
+        a.insert(a.end(), kGuestMac, kGuestMac + 6);
+        put32(a, ip);
+        for (int i = 0; i < 6; i++) a.push_back(0);
+        put32(a, gateway);
+        g.send_raw(a);
+        auto r = g.wait_for([&](const Packet& p) {
+            return p.ethertype == 0x0806 && p.raw.size() >= 42 && rd16(&p.raw[20]) == 2 && rd32(&p.raw[28]) == gateway;
+        });
+        REQUIRE(r);
+        std::memcpy(g.gateway_mac, r->raw.data() + 22, 6);
+        // DNS to the server the modem named
+        g.send_udp(dns, 40011, 53, dns_query(0x5151, "localhost", 1));
+        auto d = g.wait_for([](const Packet& p) { return parse_dns(p).has_value(); });
+        REQUIRE(d);
+        CHECK_EQ(d->dst, ip);
+        const auto answer = parse_dns(*d);
+        REQUIRE(answer.has_value() && !answer->a.empty());
+        CHECK_EQ(ip_text(answer->a[0]), ip_text(kHost));
+        // TCP through the gateway to the host's listener: its SYN|ACK
+        g.send_tcp(gateway, 40210, port, 7000, 0, 0x02);
+        auto synack = g.wait_for([&](const Packet& p) { return p.proto == IPPROTO_TCP && p.dport == 40210; });
+        REQUIRE(synack);
+        CHECK_EQ(synack->dst, ip);
+        CHECK_EQ(synack->flags & 0x12, 0x12);
+        CHECK_EQ(synack->ack, 7001u);
+        REQUIRE(readable(ls, 10000));
+        const int c = ::accept(ls, nullptr, nullptr);
+        CHECK(c >= 0);
+        if (c >= 0) ::close(c);
+        g.send_tcp(gateway, 40210, port, 7001, synack->seq + 1, 0x04);  // RST
+        b->stop();
+    }
+    ::close(ls);
 }
 
 TEST(arp_and_ping_of_the_gateway_and_the_dns_address)

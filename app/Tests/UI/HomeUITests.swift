@@ -450,13 +450,13 @@ final class HomeUITests: XCTestCase {
         let skin = otherID.dropFirst("resolution.".count).split(separator: "x")
         XCTAssertTrue(skin.allSatisfy { resolution.label.contains($0) }, "\(resolution.label): \(otherID)")
 
-        // Device features: the host peripherals' nine switches (every
+        // Device features: the host peripherals' eleven switches (every
         // DeviceFeatures.ID, in the card's order), the features without one
         let camera = app.switches["device.peripheral.camera"]
         scrollTo(app, camera)
         XCTAssertTrue(app.staticTexts[labels.deviceFeatures].exists, "the Device features header")
-        let switchRows = ["camera", "microphone", "speaker", "location", "motion", "network", "vibration",
-                          "autoFingerprint", "bluetooth"]
+        let switchRows = ["camera", "microphone", "speaker", "location", "motion", "network", "cellular", "vibration",
+                          "autoFingerprint", "bluetooth", "notifications"]
         var above = -CGFloat.infinity
         for name in switchRows {
             let row = app.switches["device.peripheral.\(name)"]
@@ -491,10 +491,10 @@ final class HomeUITests: XCTestCase {
         XCTAssertEqual(keyboard.buttons.element(boundBy: 0).label, labels.iosKeyboard)
         XCTAssertEqual(keyboard.buttons.element(boundBy: 1).label, labels.androidKeyboard)
         shot("device keyboard", language)
-        let cellular = element(app, "device.feature.cellular")
-        scrollTo(app, cellular)
+        let timezone = element(app, "device.feature.timezone")
+        scrollTo(app, timezone)
         for id in ["device.feature.battery", "device.feature.fingerprint", "device.feature.clipboard",
-                   "device.feature.timezone", "device.feature.cellular"] {
+                   "device.feature.timezone"] {
             XCTAssertTrue(element(app, id).exists, id)
         }
         shot("device features without switches", language)

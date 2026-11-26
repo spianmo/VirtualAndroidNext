@@ -4,7 +4,13 @@
 // guest (the devices' console guest on fake guest memory, notifications on
 // the caller's thread): the modem on a generic port and the UWB
 // controller on a console port answer byte for byte, whatever the guest's
-// writes split; garbage gets its error and the stream stays framed; while
+// writes split (the modem also with the virtual SIM: its pushes, a data
+// call, an SMS PDU in two writes, the trace with the number and the PDU
+// left out, its counts at the stop); garbage gets its error and the
+// stream stays framed; the modem's calls on the port (a simulated call's
+// RINGs from its timer, an incoming call and a hand-off's states from the
+// host's thread, the query whether an incoming call fits, the hand-off's
+// events to the host's hook, the pushes after the stop refused); while
 // the guest reads nothing the replies wait and, past the endpoint's bound,
 // the guest's writes wait too, then all flow once it reads; the guest's
 // close drops a partial command, the waiting replies and the bytes it
@@ -12,6 +18,7 @@
 // thread reads the counts and stops the endpoints while the guest's thread
 // talks (also under ThreadSanitizer on the build server).
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
@@ -19,6 +26,8 @@
 
 #include "../src/port_models.h"
 #include "check.h"
+#include <map>
+#include <mutex>
 #include "console_guest.h"
 #include "fake_guest.h"
 #include "van/devices/irq.h"
@@ -63,11 +72,60 @@ std::string bytes(std::initializer_list<int> b)
     return s;
 }
 
+// A scheduler the test turns: due callbacks run on the test's thread at run_due()
+struct ManualScheduler final : dev::Scheduler {
+    struct Now final : dev::Clock {
+        uint64_t t = 1'000'000'000;
+        uint64_t now_ns() const override { return t; }
+    } clock_;
+    std::mutex mu;
+    std::map<uint64_t, std::pair<uint64_t, dev::TimerCallback>> timers;  // id -> (deadline, fn)
+    uint64_t next = 1;
+    const dev::Clock& clock() const override { return clock_; }
+    uint64_t schedule_at(uint64_t deadline_ns, dev::TimerCallback fn) override
+    {
+        std::lock_guard lock(mu);
+        timers[next] = {deadline_ns, std::move(fn)};
+        return next++;
+    }
+    bool cancel(uint64_t id) override
+    {
+        std::lock_guard lock(mu);
+        return timers.erase(id) > 0;
+    }
+    void advance(uint64_t ns)
+    {
+        clock_.t += ns;
+        for (;;) {
+            dev::TimerCallback fn;
+            {
+                std::lock_guard lock(mu);
+                auto it = timers.begin();
+                while (it != timers.end() && it->second.first > clock_.t) ++it;
+                if (it == timers.end()) return;
+                fn = std::move(it->second.second);
+                timers.erase(it);
+            }
+            fn();
+        }
+    }
+};
+
 struct Rig {
-    explicit Rig(size_t port_buffer = 64 * 1024)
+    explicit Rig(size_t port_buffer = 64 * 1024, bool sim = false, bool call_host = false,
+                 ManualScheduler* scheduler = nullptr)
         : con(options(port_buffer)), t(guest.memory, dev::IrqLine(&irqs, 97), &con), g(t, guest, 4)
     {
-        modem = std::make_shared<ModemEndpoint>([this](const std::string& l) { log.push_back(l); });
+        dev::modem::AtModem::Options mo;
+        mo.sim = sim;
+        mo.call_host = call_host;
+        ModemEndpoint::CallHooks hooks;
+        hooks.scheduler = scheduler;
+        hooks.events = [this](const ModemEndpoint::Calls::Event& e) { events.push_back(e); };
+        ModemEndpoint::Trace tr;
+        if (sim) tr = [this](std::string_view line, std::string_view reply) { trace.emplace_back(line, reply); };
+        modem = std::make_shared<ModemEndpoint>([this](const std::string& l) { log.push_back(l); }, mo,
+                                                std::move(tr), hooks);
         uwb = std::make_shared<UwbEndpoint>([this](const std::string& l) { log.push_back(l); });
         con.port(kModemPort)->set_handler(modem);
         modem->attached(*con.port(kModemPort));
@@ -101,6 +159,8 @@ struct Rig {
     std::shared_ptr<ModemEndpoint> modem;
     std::shared_ptr<UwbEndpoint> uwb;
     std::vector<std::string> log;
+    std::vector<std::pair<std::string, std::string>> trace;
+    std::vector<ModemEndpoint::Calls::Event> events;
     bool ok = false;
 };
 
@@ -131,6 +191,123 @@ TEST(the_modem_on_a_generic_port)
     CHECK_EQ(r.modem->commands(), uint64_t{9});
     CHECK_EQ(r.modem->unsupported(), uint64_t{2});
     CHECK_EQ(r.modem->pending(), size_t{0});
+}
+
+TEST(the_virtual_sim_on_a_generic_port)
+{
+    Rig r(64 * 1024, true);
+    REQUIRE(r.ok);
+    CHECK(r.modem->sim());
+    r.g.open_port(kModemPort, true);
+    CHECK_BYTES(r.talk(kModemPort, "ATE0Q0V1\rAT+CMEE=1\rAT+CREG=2\rAT+CPIN?\r"),
+                "\rOK\r\rOK\r\rOK\r\r+CPIN: READY\rOK\r");
+    // the radio on: the registration and the signal pushed after the result
+    CHECK_BYTES(r.talk(kModemPort, "AT+CFUN=1\r"),
+                "\rOK\r+CREG: 1,\"0001\",\"00000001\",7\r"
+                "+CSQ: 99,99,2147483647,2147483647,2147483647,2147483647,2147483647,25,85,7,150,15\r");
+    // a data call; an SMS whose PDU comes in two writes
+    CHECK_BYTES(r.talk(kModemPort, "AT+CGDCONT=1,\"IP\",\"phone\",,0,0\rAT+CGCONTRDP=1\r"),
+                "\rOK\r\r+CGCONTRDP: 1,5,\"phone\",10.0.2.15/24,10.0.2.2,10.0.2.3\rOK\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CMGS=5\r0001"), "\r> \r");
+    CHECK_BYTES(r.talk(kModemPort, "00000000\x1a\r"), "\r+CMGS: 0\rOK\r");
+    CHECK_BYTES(r.talk(kModemPort, "ATD112;\r"), "\r+CME ERROR: 30\r");
+    CHECK_EQ(r.modem->data_calls(), uint64_t{1});
+    // the trace: every line and its reply, the number and the PDU left out
+    REQUIRE(r.trace.size() == 10u);
+    CHECK(r.trace[3].first == "AT+CPIN?" && r.trace[3].second == "\r+CPIN: READY\rOK\r");
+    CHECK(r.trace[8].first == "<PDU of 12 characters>");
+    CHECK(r.trace[9].first == "ATD...");
+    r.modem->stop();
+    REQUIRE(r.log.size() == 2u);
+    CHECK_BYTES(r.log[0], std::string("modem: an emergency dial refused: no host to take it (never simulated)"));
+    CHECK_BYTES(r.log[1], std::string("modem: 9 commands (not supported 0), radio on; virtual SIM: 1 data calls, "
+                                      "1 dials, 1 SMS taken; calls: 0 simulated, 0 handed to the host (0 "
+                                      "emergency), 1 refused, 0 incoming (0 answered)"));
+}
+
+TEST(the_modems_calls_on_the_port)
+{
+    ManualScheduler sched;
+    Rig r(64 * 1024, true, true, &sched);
+    REQUIRE(r.ok);
+    // before the port is attached nothing is pushed: the rig attached it
+    r.g.open_port(kModemPort, true);
+    CHECK_BYTES(r.talk(kModemPort, "AT+CMEE=1\r"), "\rOK\r");
+    // the radio off: no incoming call
+    CHECK(!r.modem->registered());
+    CHECK(!r.modem->can_take_incoming_call());
+    CHECK(!r.modem->incoming_call("+15555550199"));
+    r.talk(kModemPort, "AT+CFUN=1\r");
+    CHECK(r.modem->registered());
+    CHECK(r.modem->can_take_incoming_call());
+    // a simulated call: its timer's RINGs reach the guest; while it dials
+    // and alerts no incoming call fits (the query says so beforehand)
+    CHECK_BYTES(r.talk(kModemPort, "ATD5555550123;\r"), "\rOK\r");
+    CHECK(!r.modem->can_take_incoming_call());
+    sched.advance(dev::modem::Calls::kDialing);
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,0,3,0,0,5555550123,129\rOK\r");
+    sched.advance(dev::modem::Calls::kAlerting);
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,0,0,0,0,5555550123,129\rOK\r");
+    CHECK(r.modem->can_take_incoming_call());  // active: a waiting call fits
+    // the other side hangs up (the host's thread)
+    CHECK(r.modem->remote_hangup());
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\rOK\r");
+    // an incoming call from the host's thread rings until answered
+    std::thread host([&] { CHECK(r.modem->incoming_call("+15555550199")); });
+    host.join();
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    sched.advance(dev::modem::Calls::kRingRepeat);
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    CHECK_BYTES(r.talk(kModemPort, "ATA\r"), "");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,1,0,0,0,15555550199,145\rOK\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CHLD=1\r"), "");
+    // a hand-off: the event to the host's hook, the host's states back
+    r.modem->set_outgoing_to_host(true);
+    CHECK_BYTES(r.talk(kModemPort, "ATD+12025550123;\r"), "\rOK\r");
+    REQUIRE(r.events.size() == 1u);
+    CHECK(r.events[0].kind == ModemEndpoint::Calls::Event::Kind::Dial);
+    CHECK(r.events[0].number == "+12025550123");
+    CHECK(r.modem->open_handoffs() == std::vector<uint32_t>({r.events[0].id}));
+    CHECK_EQ(r.modem->handoff_state(r.events[0].id, ModemEndpoint::Calls::HostState::Active), 1);
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,0,0,0,0,12025550123,145\rOK\r");
+    CHECK_BYTES(r.talk(kModemPort, "ATH\r"), "");
+    REQUIRE(r.events.size() == 2u);
+    CHECK(r.events[1].kind == ModemEndpoint::Calls::Event::Kind::GuestEnded);
+    CHECK(r.modem->open_handoffs().empty());
+    CHECK_EQ(r.modem->handoff_state(r.events[0].id, ModemEndpoint::Calls::HostState::Ended), -1);
+    // the user cancels the next one: the guest's call ends
+    CHECK_BYTES(r.talk(kModemPort, "ATD+12025550123;\r"), "\rOK\r");
+    REQUIRE(r.events.size() == 3u);
+    CHECK_EQ(r.modem->handoff_state(r.events[2].id, ModemEndpoint::Calls::HostState::Ended), 1);
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\rOK\r");
+    // while the guest has the port closed a push changes the model, sends nothing
+    CHECK(r.modem->incoming_call("+15555550199"));
+    CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
+    r.g.open_port(kModemPort, false);
+    sched.advance(dev::modem::Calls::kRingRepeat);
+    r.g.open_port(kModemPort, true);
+    CHECK_BYTES(r.g.read_port(kModemPort), "");
+    CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,1,4,0,0,15555550199,145\rOK\r");
+    // the calls' lines in the log, no number in them or in the trace
+    bool answered = false;
+    for (const auto& l : r.log) {
+        CHECK(l.find("5555550") == std::string::npos && l.find("2025550123") == std::string::npos);
+        answered = answered || l == "modem: call 1 (incoming, simulated): active (answered)";
+    }
+    CHECK(answered);
+    for (const auto& [l, rep] : r.trace) CHECK(rep.find("2025550123") == std::string::npos);
+    // the stop: its timer cancelled, nothing pushed after it
+    r.modem->stop();
+    CHECK(!r.modem->incoming_call("+15555550198"));
+    CHECK(!r.modem->remote_hangup());
+    sched.advance(60 * dev::kNsPerSec);
+    CHECK_BYTES(r.g.read_port(kModemPort), "");
+    CHECK(sched.timers.empty());
 }
 
 TEST(the_uwb_controller_on_a_console_port)
@@ -232,11 +409,15 @@ TEST(counts_and_stop_from_another_thread)
     REQUIRE(r.ok);
     r.g.open_port(kModemPort, true);
     std::atomic<bool> go{false}, stopped{false};
-    std::atomic<uint64_t> seen{0};
+    std::atomic<uint64_t> seen{0}, answered{0};
     // the host's thread: reads the counts while the guest talks, then
-    // stops both endpoints
+    // stops both endpoints; it starts once the guest's first exchange is
+    // through (on a loaded host or under a sanitizer that exchange can
+    // take longer than all of its reads; at most 10 s)
     std::thread host([&] {
         while (!go) std::this_thread::yield();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (answered == 0 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
         for (int i = 0; i < 2000; i++) {
             seen = r.modem->commands() + r.uwb->commands() + r.modem->pending() + r.uwb->reply_bytes();
             if (i % 64 == 0) std::this_thread::yield();
@@ -246,7 +427,7 @@ TEST(counts_and_stop_from_another_thread)
         stopped = true;
     });
     go = true;
-    uint64_t answered = 0, rounds = 0;
+    uint64_t rounds = 0;
     while (!stopped && rounds < 200000) {
         if (r.talk(kModemPort, "AT\r") == "\rOK\r") answered++;
         if (r.talk(kUwbPort, kUciInit) == kUciReplies) answered++;

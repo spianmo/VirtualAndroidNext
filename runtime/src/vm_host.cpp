@@ -69,12 +69,25 @@ bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why)
     }
     if (h.audio >> 2) return fail(why, "audio bits past the microphone's");
     if (h.network > 1) return fail(why, "network is 0 or 1");
+    if (h.cellular > 1) return fail(why, "cellular is 0 or 1");
+    if (h.outgoing_calls > VAN_VM_OUTGOING_HOST) {
+        return fail(why, "outgoing_calls is VAN_VM_OUTGOING_SIMULATED (0) or _HOST (1)");
+    }
+    if (h.outgoing_calls == VAN_VM_OUTGOING_HOST && !h.call_handoff) {
+        return fail(why, "outgoing_calls VAN_VM_OUTGOING_HOST needs call_handoff");
+    }
     if (h.keyboard > VAN_VM_KEYBOARD_GUEST) {
         return fail(why, "keyboard is VAN_VM_KEYBOARD_DEFAULT (0), _HOST (1) or _GUEST (2)");
     }
     if (h.bluetooth > 1) return fail(why, "bluetooth is 0 or 1");
     if (h.bluetooth && (!h.bluetooth_scan || !h.bluetooth_connect || !h.bluetooth_gatt)) {
         return fail(why, "bluetooth 1 needs bluetooth_scan, bluetooth_connect and bluetooth_gatt");
+    }
+    if (h.notifications > VAN_VM_NOTIFICATIONS_ON) {
+        return fail(why, "notifications is VAN_VM_NOTIFICATIONS_DEFAULT (0), _OFF (1) or _ON (2)");
+    }
+    if (h.notifications == VAN_VM_NOTIFICATIONS_ON && !h.notification) {
+        return fail(why, "notifications VAN_VM_NOTIFICATIONS_ON without notification");
     }
     h.size = sizeof(h);
     *out = h;

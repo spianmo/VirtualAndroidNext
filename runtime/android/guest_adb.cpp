@@ -860,4 +860,193 @@ GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing)
     return r;
 }
 
+// ---- a stream to any of adbd's services ----
+
+namespace adb {
+
+std::vector<Message> ServiceSession::start()
+{
+    return {Message{kCnxn, kVersion, kMaxPayload, std::string("host::\0", 7)}};
+}
+
+std::vector<Message> ServiceSession::flush()
+{
+    std::vector<Message> out;
+    if (!opened() || done_ || failed() || in_flight_ || pending_.empty()) return out;
+    const size_t n = std::min<size_t>(pending_.size(), max_payload_);
+    out.push_back(Message{kWrte, kLocalId, remote_, pending_.substr(0, n)});
+    pending_.erase(0, n);
+    in_flight_ = n;
+    return out;
+}
+
+std::vector<Message> ServiceSession::write(std::string_view bytes)
+{
+    if (done_ || failed()) return {};
+    pending_.append(bytes);
+    return flush();
+}
+
+std::vector<Message> ServiceSession::on_message(const Message& m)
+{
+    std::vector<Message> out;
+    if (done_ || failed()) return out;
+    switch (m.command) {
+    case kAuth:
+        error_ = "the guest's adbd wants authentication (ro.adb.secure=1)";
+        break;
+    case kCnxn:
+        if (!connected_) {
+            connected_ = true;
+            max_payload_ = m.arg1 ? m.arg1 : 4096;
+            std::string open = service_;
+            open.push_back('\0');
+            if (open.size() > max_payload_) {
+                error_ = "the service's name (" + std::to_string(open.size()) +
+                         " bytes) is longer than the guest's adbd takes (" + std::to_string(max_payload_) + ")";
+                break;
+            }
+            out.push_back(Message{kOpen, kLocalId, 0, std::move(open)});
+        }
+        break;
+    case kOkay:
+        if (m.arg1 != kLocalId) break;
+        if (!remote_) {
+            remote_ = m.arg0;
+        } else {
+            in_flight_ = 0;
+        }
+        out = flush();
+        break;
+    case kWrte:
+        if (m.arg1 == kLocalId) {
+            output_ += m.data;
+            out.push_back(Message{kOkay, kLocalId, m.arg0, {}});
+        }
+        break;
+    case kClse:
+        if (m.arg1 == kLocalId || m.arg1 == 0) {
+            if (!remote_) {
+                error_ = "the guest's adbd refused the stream";
+                break;
+            }
+            out.push_back(Message{kClse, kLocalId, remote_, {}});
+            done_ = true;
+        }
+        break;
+    default:
+        break;
+    }
+    return out;
+}
+
+}  // namespace adb
+
+bool guest_service_stream(dv::VirtioVsock& vsock, uint32_t port, const std::string& service,
+                          const ServiceStream& opts, const std::atomic<bool>& cancel, std::string* why)
+{
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    const auto open_deadline = t0 + opts.open_timeout;
+    const auto run_deadline = opts.run_timeout.count() > 0 ? t0 + opts.run_timeout : Clock::time_point::max();
+    auto fail = [why](const std::string& w) {
+        if (why) *why = w;
+        return false;
+    };
+    auto client = std::make_shared<Client>();
+    std::shared_ptr<dv::VsockStream> stream = vsock.connect(port, client);
+    if (!stream) return fail("the guest's vsock driver is not live");
+    adb::ServiceSession session(service);
+    auto deadline = [&] { return session.opened() ? run_deadline : std::min(open_deadline, run_deadline); };
+    auto timeout_ms = [&] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(deadline() - t0).count();
+    };
+    bool ticking = static_cast<bool>(opts.on_tick);
+    const auto idle = std::max(kSlice, opts.idle_slice);
+    auto send = [&](const std::string& bytes) {
+        size_t done = 0;
+        while (done < bytes.size()) {
+            {
+                std::lock_guard lock(client->mu);
+                client->writable = false;
+            }
+            done += stream->write(bytes.data() + done, bytes.size() - done);
+            if (done == bytes.size()) break;
+            std::unique_lock lock(client->mu);
+            while (!client->writable && !client->closed) {
+                if (cancel.load() || Clock::now() >= deadline()) return false;
+                client->cv.wait_for(lock, kSlice);
+            }
+            if (client->closed) return false;
+        }
+        return true;
+    };
+    std::string reason;
+    {
+        std::unique_lock lock(client->mu);
+        while (!client->connected && !client->closed) {
+            if (cancel.load() || Clock::now() >= deadline()) break;
+            client->cv.wait_for(lock, kSlice);
+        }
+        if (!client->connected) {
+            reason = cancel.load() ? "cancelled" : "the guest did not accept vsock port " + std::to_string(port);
+        }
+    }
+    auto send_all = [&](const std::vector<adb::Message>& ms) {
+        for (const auto& m : ms) {
+            if (!send(adb::encode(m))) {
+                reason = "the connection closed";
+                return;
+            }
+        }
+    };
+    if (reason.empty()) send_all(session.start());
+    adb::Reader reader;
+    bool told_open = false;
+    while (reason.empty() && !session.done()) {
+        std::string got;
+        bool closed = false;
+        {
+            std::unique_lock lock(client->mu);
+            if (client->in.empty() && !client->closed) client->cv.wait_for(lock, ticking ? kSlice : idle);
+            got.swap(client->in);
+            closed = client->closed;
+        }
+        if (cancel.load()) {
+            reason = "cancelled";
+            break;
+        }
+        if (!got.empty()) {
+            reader.feed(reinterpret_cast<const uint8_t*>(got.data()), got.size());
+            adb::Message m;
+            while (reason.empty() && reader.next(m)) {
+                send_all(session.on_message(m));
+                if (session.opened() && !told_open) {
+                    told_open = true;
+                    if (opts.on_open) opts.on_open();
+                }
+                if (opts.on_output && !session.output().empty()) opts.on_output(session.take_output());
+                if (session.failed()) reason = session.error();
+                if (session.done()) break;
+            }
+            if (reader.bad()) reason = "a malformed adb message";
+        } else if (closed) {
+            reason = "the guest closed the connection";
+        }
+        if (!reason.empty() || session.done()) break;
+        if (ticking) ticking = opts.on_tick();
+        if (session.opened() && opts.input) {
+            const std::string bytes = opts.input();
+            if (!bytes.empty()) send_all(session.write(bytes));
+        }
+        if (reason.empty() && Clock::now() >= deadline()) {
+            reason = "no answer within " + std::to_string(timeout_ms()) + " ms";
+        }
+    }
+    const bool ok = reason.empty() && session.done();
+    stream->close();
+    if (!ok) return fail(reason.empty() ? "the stream did not finish" : reason);
+    return true;
+}
+
 }  // namespace van::runtime::android

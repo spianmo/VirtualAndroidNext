@@ -437,6 +437,12 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     // the host's network: the Wi-Fi access point's uplink (runtime/README.md,
     // The Wi-Fi), else the access point is off
     if (vm->has_host && vm->host.network) io.option.push_back("wifi.backend=slirp");
+    // the modem's virtual SIM, its mobile data on virtio-net's own slirp
+    // network (runtime/README.md, Host bridges), else no SIM card
+    if (vm->has_host && vm->host.cellular) {
+        io.option.push_back("net.backend=slirp");
+        io.ext.push_back("android.sim=on");
+    }
     van::runtime::InstancePlan plan;
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) {
@@ -508,6 +514,10 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     g_host = vm->host;
     g_embedder.host = vm->has_host ? &g_host : nullptr;
     android::set_keyboard(vm->has_host ? vm->host.keyboard : uint32_t{VAN_VM_KEYBOARD_DEFAULT});
+    // and its outgoing calls (van_vm_modem_set_outgoing_calls() changes them)
+    android::set_outgoing_calls(vm->has_host ? vm->host.outgoing_calls : uint32_t{VAN_VM_OUTGOING_SIMULATED});
+    // and its notifications (van_vm_set_notifications() changes them)
+    android::set_notifications(vm->has_host ? vm->host.notifications : uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT});
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;
@@ -783,6 +793,10 @@ VAN_VM_EXPORT int van_vm_set_host(van_vm* vm, const van_vm_host* host, char* err
         set_error(error, error_size, "network: this build has no network (libslirp)");
         return -1;
     }
+    if (h.cellular) {
+        set_error(error, error_size, "cellular: this build has no network (libslirp) for the mobile data");
+        return -1;
+    }
 #endif
     vm->host = h;
     vm->has_host = true;
@@ -865,6 +879,33 @@ VAN_VM_EXPORT int van_vm_bluetooth_notification(van_vm* vm, uint64_t peripheral,
                                                 const uint8_t* value, size_t len)
 {
     return vm && android::bluetooth_notification(peripheral, attribute, value, len) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_modem_incoming_call(van_vm* vm, const char* number)
+{
+    return vm && android::modem_incoming_call(number ? number : "") ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_modem_handoff_state(van_vm* vm, uint32_t id, int32_t state)
+{
+    return vm && android::modem_handoff_state(id, state) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_modem_set_outgoing_calls(van_vm* vm, uint32_t outgoing)
+{
+    return vm && android::set_outgoing_calls(outgoing) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_set_notifications(van_vm* vm, uint32_t notifications)
+{
+    // on only where the start's host (or the next one's) takes them
+    if (!vm || (notifications == VAN_VM_NOTIFICATIONS_ON && !(vm->has_host && vm->host.notification))) return -1;
+    return android::set_notifications(notifications) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_notification_open(van_vm* vm, const char* key)
+{
+    return vm && key && *key && android::notification_open(key) ? 0 : -1;
 }
 
 // ---- adb on the network ----

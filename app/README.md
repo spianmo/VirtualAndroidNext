@@ -24,7 +24,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `VirtualAndroidNext/UI/`, `App/` | SwiftUI screens: Images (`LibraryView`, `ImageDetailView`, `Images/Downloads.swift`), Installed, Device (`Device/`, one file per card and sheet), Settings; the look (`Theme.swift`) and the shared views (`Components.swift`, Look and UI components) |
 | `VirtualAndroidNext/Guest/` | host input and logs for a guest, shared by the iOS app and the viewer (Foundation and CoreGraphics only): `GuestKeys.swift` (macOS key codes and HID usages to the stock qwerty2.kl's keys), `GuestTouch.swift` (the display's aspect-fit geometry, host touches as fingers, a scroll as a drag, a pinch and a rotation as two fingers), `GuestComposition.swift` (an input method's composition and what it commits, the hardware keys that go to the guest), `GuestInputLanes.swift` (the input's two lanes off the main thread: touches, and keys and text in order), `GuestPanel.swift` (the guest screen's panel: its collapse, its track, its icons' angle), `GuestStats.swift` (the guest screen's statistics: samples of the process, CPU share, memory, frame rate), `LogBundle.swift` (the log bundle zip) |
 | `VirtualAndroidNext/GuestVM/` | `GuestSession.swift`: one guest through `van/vm.h` (module `VanVM`), shared by the iOS app and the viewer: start (the caller's prepare, the host's permissions, then the boot), state, frames to a `GuestFrameSink`, input, the clipboard, the host bridges' `van_vm_host` and pushes, the fingerprint sensor and the guest's requests for a finger, the restart, the renderer's readback, `session.log`, the log bundle; compiles without `VanVM` (a core without the guest for the SDK), where a start fails; `GuestAdbNetwork.swift`: ADB over the network (Guest screen), the runtime's listener on the Wi-Fi's address, its settings' types, the address and the status line's decision |
-| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md), `BluetoothBridge.swift` (the host's Bluetooth LE central: Core Bluetooth; its pushes' types, the advertisement's and the database's conversions); `GuestVM/VMBluetoothSink.swift` the Bluetooth pushes over `van/vm.h` |
+| `VirtualAndroidNext/Bridges/` | the host bridges (Host bridges), shared by the iOS app and the viewer: `GuestPeripherals.swift` (the per-instance switches, the decision before a boot, the pushes' types and sink), `GuestPermissions.swift` (the permissions settled before the boot), `HostBridges.swift` (`GuestBridges`: the `van_vm_host` of a plan, its callbacks), `GuestHaptics.swift` (the guest's vibrations to the haptics while its runs last), `GuestFingerprint.swift` (the guest screen panel's fingerprint key: Face ID or Touch ID decides whose finger touches the guest's sensor; `GuestFingerprintAuto`: Face ID automatically), `GuestFingerprintRequests.swift` (Face ID automatically's state machine, pure), `GuestNotifications.swift` (Android's notifications in iOS's Notification Centre: the decisions, pure, `GuestNotificationModel`; the bridge; iOS's centre, its permission and the taps' delegate), `CameraBridge`, `MotionBridge`, `LocationBridge`, `BatteryBridge`, `AudioBridge`, `HapticsBridge` (ported from the user's earlier VirtualAndroid app, Apache-2.0: LICENSES/README.md), `BluetoothBridge.swift` (the host's Bluetooth LE central: Core Bluetooth; its pushes' types, the advertisement's and the database's conversions); `GuestVM/VMBluetoothSink.swift` the Bluetooth pushes over `van/vm.h` |
 | `VirtualAndroidNext/UI/GuestScreen.swift`, `GuestControlPanel.swift`, `GuestSettingsSheet.swift`, `GuestOrientation.swift`, `GuestScreenMetrics.swift`, `GuestStatsViews.swift`, `GuestAdbNetworkViews.swift`, `GuestDisplayUIView.swift`, `GuestTextInput.swift` | the running guest on iOS (Guest screen, under Contracts): the full-screen guest screen, its control panel, its settings sheet, the portrait lock, the window's metrics for Fit this screen, the statistics on screen, the sheet's Developer section and the ADB approval prompt, the display view (Metal blit of the frame's IOSurface, touches) and the text input (`UITextInput` with marked text, hardware keys) |
 | `Viewer/` | the macOS viewer: `ViewerApp.swift` (window, image, its instance's prepare, start and stop, log export), `GuestDisplayView.swift` (the IOSurface layer, mouse, gestures, keys, `NSTextInputClient`) |
 | `VirtualAndroidNext/Guest/GuestFileModel.swift`, `GuestFilesService.swift`, `GuestFolderModel.swift`, `GuestTransfers.swift`, `GuestVM/GuestStorage.swift`, `UI/GuestFiles/` | the guest's files (`van/vm.h`, The guest's files; Guest screen: Apps and the file browser): entries, paths, sort, import names, symbols, the installer's words, an APK's dex size (`GuestFileModel`); the operations' protocol and the session's proxy of them (`GuestFilesService`, `GuestSession.files`); the browser's and the installer's models (`GuestFolderModel`); the transfers' queue (`GuestTransfers`); the operations on `van/vm.h` (`GuestStorage`, `VMFileService`); the sheet's two sections, the sheet root's pickers, share sheets and queue (`GuestSheetPresenter`), the browser, its transfers' list and the document picker (`UI/GuestFiles/`) |
@@ -173,9 +173,10 @@ microphone at real time with coalesced timer fires and after a stall,
 the decision before a boot (what is asked, the plan, the fingerprint's
 finger and its button's check by the device's biometrics: at once only
 without Face ID or Touch ID set up, the passcode after a lockout, no
-touch where iOS Settings refuse them; Speaker, Motion and Vibration
-off), the
-`van_vm_host` of a plan and its callbacks reaching the bridges with
+touch where iOS Settings refuse them; Speaker, Motion, Vibration and the
+virtual SIM off), the
+`van_vm_host` of a plan (`cellular` version 6's; `outgoing_calls` and
+`call_handoff` version 7's, the hand-offs taken by every plan) and its callbacks reaching the bridges with
 everything off after a run's end, the switches' offs in it, the
 battery's, location's and haptics' conversions (a vibration under 30
 ms a transient, a longer one continuous, the intensity the amplitude's),
@@ -187,7 +188,18 @@ last, with the vibration in the plan and in the foreground, a vibration still pl
 runs' end and in the background, the session log's lines with each
 vibration's kind, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
-`GuestFingerprintTests` (Face ID automatically's state machine: one
+`GuestNotificationsTests` (Android's notifications without a guest: one
+thread per app, the key replaced, the same content once, removals, the
+channel's list and the helper off, turned off in Android's Settings or
+the run's end removing every copy, nothing while Android's screen shows
+or iOS refuses nor of what was there before the channel connected, the
+rate limit, a tap's key, Android's image checked (PNG or JPEG, the
+bound, vm.h's kinds), its attachment file written, each delivery with
+its image and its id part of the content, `van_vm_notification`'s fields
+with the image copied (none past the bound or without the fields), the bridge to
+a fake centre from another thread, the switch off by default with its
+plan only with iOS's permission, the `van_vm_host` of a plan and the
+card's line), `GuestFingerprintTests` (Face ID automatically's state machine: one
 prompt per request, only with the guest screen up and the app active, a
 request from the background asked once on the return, passed finger 1,
 not matched finger 2, else none, the guest's end of its request and
@@ -209,6 +221,18 @@ errors as outcomes and as the device's biometrics; the switch in
 `settings.json` from before it, the plan (a lockout answers, not set up,
 refused or none not), the card's state line, the `van_vm_host` of a plan
 with `fingerprint_request` only when the plan answers requests),
+`GuestCallsTests` (the hand-off's state machine without a guest or a
+phone: iOS's prompt cancelled by its answer and by the return with no
+call, a call iOS connected and ended as its observer reports it, the
+return's grace and a check made stale by leaving again, the return
+deciding alone without the observer, Android's end while iOS's call or
+its prompt goes on, another dial, an uncallable number and a dial in the
+background ended at once, an emergency number a hand-off like any other
+and never refused (during another hand-off, prompting, connected or
+ended on Android's side, and in the background: `tel:` opened);
+the bridge opening `tel:` and pushing the states; the choice in
+`settings.json` (written only once chosen, an unknown value never
+chosen) and in `van_vm_host`; a simulated incoming call's numbers),
 `AdbNetworkTests` (ADB over the network without a guest: the switch off
 by default and kept per device, the computers allowed always (a broken one
 dropped alone, a settings.json from before them), set, remembered and
@@ -903,12 +927,15 @@ to the run in progress.
   silence), the location with When In Use (else no fix), the motion
   sensors as switched and among them the barometer with Motion & Fitness
   (asked with Motion on where the device has an altimeter; else the
-  guest's barometer stays at rest), the speaker, the network and the
-  vibration as switched (they need no permission), Bluetooth LE with the
-  Bluetooth permission (asked with the Bluetooth switch on where the
-  device has Bluetooth: a central manager made then shows iOS's prompt;
-  refused or unanswered, the guest's Bluetooth controller has no radio;
-  none in the Simulator).
+  guest's barometer stays at rest), the speaker, the network, the
+  virtual SIM and the vibration as switched (they need no permission),
+  Bluetooth LE with the Bluetooth permission (asked with the Bluetooth
+  switch on where the device has Bluetooth: a central manager made then
+  shows iOS's prompt; refused or unanswered, the guest's Bluetooth
+  controller has no radio; none in the Simulator), and Android's
+  notifications with iOS's notification permission (asked when the
+  switch is turned on, or here where it is on and unanswered; refused or
+  unanswered, the helper is removed: Notifications, below).
   While the guest runs nothing asks but iOS's local network prompt, which
   iOS shows at the guest's first connection to a local device and no API
   asks for ahead (Network, below). A build without the guest asks
@@ -916,10 +943,12 @@ to the run in progress.
   why something is off.
 - Switches (`GuestPeripheralSwitches`, the device's
   `DeviceSettings.peripherals` in `settings.json`; the Device tab's
-  Device features card, Device screen), each on by default, also when
+  Device features card, Device screen), each on by default (but
+  `notifications`, below), also when
   `settings.json` has no value for it (a device saved before the switch
   existed, or the old per-instance `peripherals` key, which is read and
-  never written); a change takes effect at the next start. Off means:
+  never written); a change takes effect at the next start (but
+  `notifications`'s, at once). Off means:
   `camera` the guest lists no host camera (its own test scene),
   `microphone` it records silence, `speaker` `van_vm_host.audio` without
   the speaker, so the guest's sound card plays to paced silence and no
@@ -927,7 +956,10 @@ to the run in progress.
   the guest's sensors keep the stock values at rest and Motion & Fitness
   is not asked, `network` the guest's Wi-Fi finds no access point (and
   the runtime makes neither of the Wi-Fi's guest changes, the captive
-  portal mode and the rejoin: runtime/README.md, Guest settings),
+  portal mode and the rejoin: runtime/README.md, Guest settings; the
+  virtual SIM's mobile data stays while `cellular` is on),
+  `cellular` the guest's modem has no SIM card (`van_vm_host.cellular` 0:
+  "No service", the runtime's modem without a SIM),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
   them; `van_vm_host.vibrate` stays, so the runtime still makes the
   guest's haptics changes, `vibrate_input_devices` and the keyboard
@@ -935,7 +967,11 @@ to the run in progress.
   `autoFingerprint` no Face ID automatically (below: the guest's
   requests are not read; the panel's key still touches the sensor),
   `bluetooth` no host Bluetooth (`van_vm_host.bluetooth` 0: Android's
-  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth). The card
+  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth),
+  `notifications` (the one switch off by default, also for a device
+  saved before it, and the one that applies at once) no copies of
+  Android's notifications in iOS's Notification Centre and Android's
+  notification helper removed (Notifications, below). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera and front camera,
@@ -1011,7 +1047,8 @@ to the run in progress.
   runtime/README.md, Sound).
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
-  1; runtime/README.md, The Wi-Fi); off, its radio finds no network. The
+  1; runtime/README.md, The Wi-Fi); off, its radio finds no network (the
+  virtual SIM's mobile data, below, stays while that switch is on). The
   guest's first connection to a device on the local network brings iOS's
   local network prompt (`NSLocalNetworkUsageDescription`); without it the
   guest reaches the internet but no local device. With the network the
@@ -1024,6 +1061,70 @@ to the run in progress.
   again, once per boot, while the guest's Wi-Fi is on and where the join
   changes nothing else of the network). The guest detects no captive
   portal; iOS handles a portal of the iPhone's own network.
+- Virtual SIM (the switch `cellular`): on, the guest's modem has the
+  runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
+  runtime/README.md, Host bridges): a SIM ("Virtual SIM" on "Virtual
+  Network", the stock emulator's network code 310 260; its IMSI, a
+  made-up ICCID and a number of a fiction range; Android shows the
+  SIM's operator as T-Mobile, the image's carrier configuration for
+  310 260), registered at home over LTE with full bars, and mobile data
+  on the guest's eth0 through a slirp network of its own, so Android
+  has the iPhone's connection as cellular data too (also with its Wi-Fi
+  off, and with the Wi-Fi network switch off); its calls as Calls
+  (below) has them; no SMS: an SMS is taken and dropped (Android shows
+  it sent). The captive portal mode is the Wi-Fi network's guest change
+  only: where the guest's data never had it (no start with the Wi-Fi
+  network on), Android validates the mobile data with Google's probes,
+  and where those cannot reach Google it stays unvalidated (still
+  carrying the traffic). Off, no SIM card: "No service", as without the
+  modem's SIM (an emergency number's call still goes to the iPhone).
+- Calls (`van_vm_host` version 7; runtime/README.md, Host bridges:
+  calls): the instance's choice of its outgoing calls
+  (`DeviceSettings.outgoingCalls`, `GuestOutgoingCalls`: Simulated, the
+  default, or Call with the iPhone; the Device features card's Calls row
+  and the guest screen's settings; taken at once, during a run too, as
+  `van_vm_host.outgoing_calls` at each start and
+  `van_vm_modem_set_outgoing_calls()` at a change). Simulated calls are
+  the modem's on the virtual SIM's network: an outgoing one dials, the
+  other side rings, then answers; the guest settings' Simulate incoming
+  call rings Android (`van_vm_modem_incoming_call()`, from the number
+  typed there, '+' and up to 20 digits with spaces and dashes left out,
+  or none for an unknown caller; refused while another call rings or is
+  being set up, or with 7 calls) until it is answered, rejected or 30 s
+  pass; the other side is silent (they are for testing apps). With Call
+  with the iPhone every outgoing call, and an emergency number's always
+  (110 119 120 122 112 911 999 000 08 118, and every number Android
+  dials as one; whatever the choice, with the virtual SIM or without; it
+  is never simulated), reaches `call_handoff` (`GuestCallBridge`; the
+  state machine `GuestCallHandoff`): the app opens `tel:<number>` with
+  `UIApplication.open`, for which iOS shows its own confirmation, and
+  the call runs in iOS's Phone with the iPhone's SIM; nothing places a
+  call without that confirmation, and Android's call is never active
+  unless iOS reported the call connected. Android's call follows
+  (`van_vm_modem_handoff_state()`): dialling until iOS's call connects,
+  active while it lasts, ended when it ends, as CallKit's
+  `CXCallObserver` reports iOS's calls (made at the first hand-off; it
+  needs no entitlement; the first outgoing call iOS lists after the
+  prompt is the hand-off's); ended when iOS does not take the URL or the
+  app is active again for 2 s with no call of iOS's (the prompt
+  cancelled: Android shows a normal end, its radio HAL reports no busy).
+  Without the observer the return alone decides (ended). CallKit's
+  observer works on devices in China; App Review rejects App Store apps
+  with CallKit functionality, an observer alone included, on the China
+  storefront (since 2018): an App Store build for China would leave it
+  out, and the return would then decide alone. One hand-off at a time
+  (another dial meanwhile ends at once); a number with `*`, `#` or
+  letters (a supplementary service code), which iOS does not call for an
+  app, and a dial while the app is in the background end at once. An
+  emergency number is never refused: during another hand-off that one is
+  followed no more (Android's side of it ended, iOS's call, if any, goes
+  on) and the emergency number's `tel:` opens; in the background its
+  `tel:` opens too and iOS's answer decides (refused: ended). No API
+  ends a phone call of iOS's: hanging up in Android ends only Android's
+  side, and the in-call state line (over the guest screen, in the guest
+  settings' Calls section and in the Calls row) says so while a hand-off
+  runs; the call's sound stays on the iPhone. `session.log` has each
+  hand-off's steps without its number (`calls: call hand-off <id>: ...`).
 - Fingerprint: the fingerprint key of the guest screen's panel
   (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
   the guest's sensor (`van_vm_fingerprint_touch()`, half a second), as
@@ -1187,6 +1288,78 @@ to the run in progress.
   random addresses of the runtime's, new at each boot, and never a name
   or address of this device. `session.log` has the bridge's counts at the
   end of a run.
+- Notifications (`GuestNotifications`, the switch Notifications to
+  iPhone, off by default): turning the switch on asks iOS for the app's
+  notification permission at that moment (alerts, sounds, badges; a
+  start with the switch on and no answer yet asks before the boot, as the
+  other permissions); the plan has them only with the permission (else a
+  note, and `VAN_VM_NOTIFICATIONS_OFF`). Every plan gives
+  `van_vm_host.notifications` (van_vm_host version 8): `ON` with the
+  plan's notifications, else `OFF` (the macOS viewer, which has no
+  notification centre: `DEFAULT`, the guest's helper left as it is), so
+  the runtime installs and allows
+  Android's notification helper, "VirtualAndroid notifications", or
+  removes it (runtime/README.md, Guest settings: a guest change the user
+  approved; no icon on Android's home screen, listed in Android's
+  Settings under Apps and Notification access); a change of the switch
+  while Android runs applies at once (`van_vm_set_notifications()`). The
+  runtime's `notification` calls (its thread) hop to the main queue,
+  where `GuestNotificationModel` decides: a copy only while Android's
+  screen does not show (the guest screen not up, or the app not active:
+  another tab, or the brief time in the background before iOS suspends
+  the app and Android pauses), with iOS's permission, and not of what
+  Android showed already when the helper's channel connected (after a
+  boot those are old); one thread per Android app (`threadIdentifier`
+  the package), the app's name the title, the notification's title the
+  subtitle, its text the body, and Android's image of it
+  (`van_vm_notification.image`: a big-picture notification's picture,
+  else its large icon, its conversation's sender's avatar or the Android
+  app's icon; runtime/README.md, Host bridges) as the attachment
+  (`GuestNotificationImage`: a PNG or JPEG of at most 65535 bytes written
+  to a file in the app's temporary directory, `android-notification-images`,
+  which iOS moves into its store; iOS shows it on the right and larger
+  when the notification is expanded; the left icon is always this app's:
+  iOS has no other); a missing, oversized or unreadable image, or one
+  iOS refuses (the request is sent again without it), leaves the copy
+  without one; the same key replaced (its identifier
+  `van.notification.<key>`), the same content (its image's id with it)
+  once; per Android app and
+  minute at most 5 alerting copies (a banner and a sound), the rest of
+  its first 20 quiet (`interruptionLevel` passive: into the list only),
+  any more dropped; Android's silent ones (low importance, Do Not
+  Disturb) and an update of an alert-once one quiet. Android's removal
+  removes the copy; the helper's list at a (re)connection removes the
+  copies of notifications no longer in it; the helper off or turned off
+  in Android's Settings, the run's end and the app's launch (an earlier
+  process's copies, and the images' files left) remove every copy. iOS's
+  communication notifications (the sender's avatar on the left) are not
+  used: they need the Communication Notifications capability in the
+  team's provisioning profile. In the foreground on another tab
+  a copy shows as a banner (`GuestNotificationTaps`, the app's one
+  notification delegate, installed in the app's `init`:
+  `GuestNotificationModel.foreground` decides, Android's copies as above,
+  any other local notification of the app as iOS shows it in the
+  background, banner, list, sound and badge; a later bridge's
+  notifications and taps go through this delegate, never a second one). A tap on a copy
+  opens the Device tab and Android's screen and passes the key to the
+  runtime (`van_vm_notification_open()`, retried for 30 s while the
+  helper's channel is not up, as Android resumes): Android wakes and fires
+  the notification's content intent as a tap in its shade does (a locked
+  Android asks for its PIN first). The Device features card's state line
+  says when the helper's access was turned off in Android's Settings
+  (`Turned off in Android Settings`: the runtime does not turn it on
+  again; Android's Settings > Notifications > Device & app notifications
+  turns it back on) or Android cannot take the helper (`Not available in
+  this Android`); the session log has the helper's state, each of the
+  first 10 notifications (package, flags and its image's kind, format and
+  size, no content), the count in
+  iOS's centre after each copy (its delivered list), taps and their
+  outcomes (a key as its package and the 8 hex digits of its FNV-1a,
+  `GuestNotificationModel.logLabel`, as the runtime logs it: never the
+  key, whose tag is the posting app's own string). Notifications arrive
+  only while Android runs: it pauses 2 s after the app goes to the
+  background (The guest on the iPhone, Background), and iOS then
+  suspends the app.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
   on, and no vibration plays (Bluetooth's scan and links are iOS's to
@@ -1477,7 +1650,12 @@ is cards (`UI/Device/`, one file each):
   the barometer is off in iOS's Settings, with Open Settings), Wi-Fi
   network (with the note that the guest's captive portal detection is
   off, so the Wi-Fi validates and stays connected also where Google
-  cannot be reached: runtime/README.md, Guest settings), Vibration
+  cannot be reached: runtime/README.md, Guest settings, and that off
+  leaves the Virtual SIM's mobile data), Virtual SIM
+  (with the note that it is a virtual SIM whose mobile data goes
+  through this iPhone's connection, that its calls are simulated or made
+  with this iPhone (Calls, below the switches), and that it sends no
+  SMS: Virtual SIM, above), Vibration
   (with the note that the guest's keyboard's key presses play as taps:
   Host bridges, Haptics and Switches), Face ID automatically and Bluetooth (below);
   each with a state line: off in iOS's Settings with an Open Settings link when iOS refused the
@@ -1500,16 +1678,33 @@ is cards (`UI/Device/`, one file each):
   off, Android's Bluetooth is on and finds nothing), its state line as the
   other permissions' (off in iOS's Settings with Open Settings when iOS
   refused Bluetooth, asked at the next start while unanswered).
+  Notifications to iPhone (`DeviceFeatures.ID.notifications`, the last
+  switch, after Bluetooth; Host bridges, Notifications): off by default; turned
+  on it asks iOS for the notification permission, and unlike the other
+  switches it applies at once, to the running Android too
+  (`AppModel.setNotifications`); its footnote says that Android's
+  Settings list the helper under Apps and Notification access, and that
+  notifications arrive only while Android runs; besides the usual state
+  lines (off in iOS's Settings, in use) it says `Turned off in Android
+  Settings` or `Not available in this Android` from the running
+  Android's helper (`DeviceFeatures.notificationsLine`).
   Under the switches, Keyboard (`DeviceFeatures.keyboard`, the device's
   `DeviceSettings.keyboard`): the iOS keyboard or the Android keyboard,
   a segmented choice shown as the Android keyboard, the app's default,
   while none was made, that applies at once, to the running Android too
-  (Keyboard).
+  (Keyboard). Under it, Calls (`DeviceCallsRow`, `device.calls`, the
+  device's `DeviceSettings.outgoingCalls`): Simulated (the default) or
+  Call with the iPhone, at once, to the running Android too; its
+  footnote says simulated calls ring and connect with a silent other
+  side, that with the iPhone iOS asks and then the iPhone calls, that
+  hanging up in Android does not end that call, and that emergency
+  numbers always go to the iPhone; while a call is handed to the iPhone
+  its in-call state line (`device.calls.state`; Host bridges, Calls).
   Rows without a switch: Battery (follows the iPhone's), Fingerprint (a
   button of the guest screen's panel, after Face ID or Touch ID where the
   iPhone has them), Clipboard (Android's copies reach iOS; the guest
-  screen's settings paste iOS's text), Time zone (the iPhone's, set at
-  each start) and Cellular (no SIM: the modem answers, no carrier).
+  screen's settings paste iOS's text) and Time zone (the iPhone's, set at
+  each start).
   Android's Bluetooth is always on (without its controller Android's
   Bluetooth HAL aborts again and again); the Bluetooth switch only gives
   it this iPhone's LE central or not.
@@ -1680,11 +1875,11 @@ Storage sheet: `storage.size`, `storage.slider`, `storage.usage`,
 `storage.growing`, `storage.noRoot`, `storage.noSpace`, `storage.error`),
 `device.details`,
 `device.peripheral.<camera, microphone, speaker, location, motion,
-network, vibration, autoFingerprint, bluetooth>` (the switches; `.state` their state lines,
+network, cellular, vibration, autoFingerprint, bluetooth, notifications>` (the switches; `.state` their state lines,
 `device.peripheral.motion.barometer` the barometer's), `device.keyboard` (its
 choices in GuestKeyboardChoice's order: the iOS keyboard, the Android
 keyboard), `device.feature.<battery, fingerprint, clipboard,
-timezone, cellular>`,
+timezone>`,
 `device.snapshots`, `device.manageSnapshots`,
 `device.backup`, `device.erase` (`.confirm`, `.cancel`), `device.about`,
 `device.noImage`, `device.openImages`, `device.startReason`,
@@ -1973,7 +2168,16 @@ tabs), as on a phone whose whole screen is Android's:
   again); Keyboard: the instance's keyboard, at once
   (`guest.settings.keyboard`; Keyboard); Clipboard: Paste the clipboard;
   Diagnostics: Export log bundle, Save screenshot; the host bridges'
-  sections join there (`hostSections`, none yet); then Restart, Stop
+  sections join there (`hostSections`): Calls (`UI/GuestCallsViews.swift`,
+  `GuestCallsSection`: the outgoing calls' choice, at once
+  (`guest.settings.calls.outgoing`), the in-call state line while a call
+  is handed to the iPhone (`guest.settings.calls.state`), the caller's
+  number (`guest.settings.calls.number`, the phone pad; empty: an unknown
+  caller) and Simulate incoming call (`guest.settings.calls.incoming`,
+  while Android runs; its result under it, `guest.settings.calls.result`:
+  Android's phone rings (the modem took it), or what it needs: the
+  virtual SIM registered, no other call ringing or being set up, a number
+  of up to 20 digits); Host bridges, Calls); then Restart, Stop
   (confirmed) and Close. Developer (below) follows Statistics.
 - Developer (`UI/GuestAdbNetworkViews.swift`, `GuestVM/GuestAdbNetwork.swift`;
   the runtime's adb on the network, `runtime/README.md`): ADB over the
@@ -2014,6 +2218,11 @@ tabs), as on a phone whose whole screen is Android's:
   dot beside the collapsed handles), and a banner at the top for a few
   seconds when a computer comes in (`guest.adb.arrival`, `<name> connected
   with ADB`, also announced to VoiceOver).
+- In-call state line (`guestCallBanner`, `guest.call.state`): while a call
+  is handed to the iPhone, at the guest screen's top, what it is
+  (confirm in iOS's prompt, calling, in a call, or that Android ended the
+  call while the iPhone's goes on) with the note that hanging up in
+  Android does not end the iPhone's call (Host bridges, Calls).
 - ADB approval prompt (`AdbPromptPresenter`, `guest.adb.prompt`): a
   computer whose key the device does not trust brings up a card presented
   over whatever is on screen (the tabs, the guest screen, its settings
@@ -2199,6 +2408,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANSnapshotTake <name>`, `-VANSnapshotRestore <name>`, `-VANSnapshotDelete <name>` | at launch, before `-VANAutoStart`'s start, on the Device tab's device, in this order: a snapshot taken with that name, the newest snapshot of that name restored, every snapshot of that name deleted (`DeviceSnapshots.runLaunchActions`; their lines in `snapshots.log`) |
 | `-VANSnapshotWhileRunning YES` | the snapshot actions once Android runs after `-VANAutoStart`'s start (up to 10 minutes), with the session: take and restore stop Android first, as the Snapshots sheet's do (a power cut) |
 | `-VANForgetKeyboards YES` | every instance's keyboard choice dropped at launch and from `settings.json` (never chosen again, so the app's default, the Android keyboard: Keyboard) |
+| `-VANIncomingCall <number>` | a simulated incoming call from `<number>` (`unknown`: no number) once Android of a start from the app runs (waited for an hour at most), after `-VANIncomingCallDelay` seconds (default 60; Host bridges, Calls) |
 | `-VANSimulatorMic YES` | (Simulator) the guest's microphone is the Mac's instead of a tone (Host bridges) |
 | `-VANPickerDirectory <path>` | the guest screen's document pickers (Install APK…, the file browser's Import) take the files of `<path>` (a relative path is below the app's temporary directory) instead of asking: the first `.apk` by name for an install, every file for an import (`GuestFilesUITests`) |
 | `-VANPickerSystemFirst YES` | with `-VANPickerDirectory`: the first Install APK… and the first Import show the system's document picker all the same (`GuestFilesUITests`' check that it stays) |

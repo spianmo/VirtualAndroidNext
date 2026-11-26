@@ -5,10 +5,15 @@
 // extra bytes not read; a version 1 caller's struct, which ends before
 // vibrate, gives vibrate as 0, a version 2 caller's fingerprint_request,
 // a caller's of the version before the keyboard's (kHostKeyboardVersion),
-// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT), refused for a
-// version outside 1 to this runtime's, a size below its version's, a
+// which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT, of the version
+// before the cellular's no virtual SIM, of the version before the calls'
+// simulated calls without a hand-off, and of the version before the
+// notifications' VAN_VM_NOTIFICATIONS_DEFAULT without a callback), refused
+// for a version outside 1 to this runtime's, a size below its version's, a
 // sensor the guest's HAL lacks and each bad value (a keyboard past the
-// guest's among them); the host sensor of each guest sensor (the
+// guest's, a cellular past 1, an outgoing_calls past 1 or of the host
+// without call_handoff, notifications past ON or ON without the callback
+// among them); the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
@@ -156,6 +161,96 @@ TEST(host_copied_by_size)
     CHECK(refused(with, "keyboard is"));
     with.keyboard = UINT32_MAX;
     CHECK(refused(with, "keyboard is"));
+    // the struct of the version before the cellular's (the bluetooth's)
+    // ends before cellular: no virtual SIM; the cellular's version needs
+    // its whole struct; cellular is 0 or 1
+    constexpr uint32_t cv = kHostCellularVersion;
+    static_assert(kHostSizes[cv - 1] == offsetof(van_vm_host, bluetooth_gatt) + sizeof(void*));
+    van_vm_host no_sim = h;
+    no_sim.version = cv - 1;
+    no_sim.size = kHostSizes[cv - 1];
+    no_sim.cellular = 1;
+    REQUIRE(copy_host(no_sim, &out, &why));
+    CHECK_EQ(out.cellular, 0u);
+    CHECK_EQ(out.camera_count, 1u);
+    van_vm_host sim = no_sim;
+    sim.version = cv;
+    CHECK(refused(sim, ("smaller than version " + std::to_string(cv) + "'s").c_str()));
+    sim.size = kHostSizes[cv];
+    REQUIRE(copy_host(sim, &out, &why));
+    CHECK_EQ(out.cellular, 1u);
+    sim.cellular = 0;
+    REQUIRE(copy_host(sim, &out, &why));
+    CHECK_EQ(out.cellular, 0u);
+    sim.cellular = 2;
+    CHECK(refused(sim, "cellular is"));
+    // the struct of the version before the calls' ends before
+    // outgoing_calls: simulated calls, no hand-off; the calls' version
+    // needs its whole struct; outgoing_calls is 0 or 1, 1 only with
+    // call_handoff
+    constexpr uint32_t kv = kHostCallsVersion;
+    van_vm_host pre_calls = h;
+    pre_calls.version = kv - 1;
+    pre_calls.size = kHostSizes[kv - 1];
+    pre_calls.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    pre_calls.call_handoff = [](void*, int32_t, uint32_t, const char*, int32_t) {};
+    REQUIRE(copy_host(pre_calls, &out, &why));
+    CHECK_EQ(out.outgoing_calls, 0u);
+    CHECK(out.call_handoff == nullptr);
+    van_vm_host calls = pre_calls;
+    calls.version = kv;
+    CHECK(refused(calls, ("smaller than version " + std::to_string(kv) + "'s").c_str()));
+    calls.size = kHostSizes[kv];
+    REQUIRE(copy_host(calls, &out, &why));
+    CHECK_EQ(out.outgoing_calls, uint32_t{VAN_VM_OUTGOING_HOST});
+    CHECK(out.call_handoff == calls.call_handoff);
+    calls.outgoing_calls = 2;
+    CHECK(refused(calls, "outgoing_calls is"));
+    calls.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    calls.call_handoff = nullptr;
+    CHECK(refused(calls, "needs call_handoff"));
+    calls.outgoing_calls = VAN_VM_OUTGOING_SIMULATED;
+    REQUIRE(copy_host(calls, &out, &why));
+    CHECK(out.call_handoff == nullptr);
+    // the struct of the version before the notifications' (the calls')
+    // ends before notifications: the default without a callback, the
+    // calls' fields read; the notifications' version needs its whole
+    // struct; notifications is DEFAULT, OFF or ON, ON only with
+    // notification
+    constexpr uint32_t nv = kHostNotificationsVersion;
+    static_assert(kHostSizes[nv - 1] == offsetof(van_vm_host, call_handoff) + sizeof(void*));
+    van_vm_host pre = calls;
+    pre.keyboard = VAN_VM_KEYBOARD_HOST;
+    pre.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    pre.call_handoff = [](void*, int32_t, uint32_t, const char*, int32_t) {};
+    pre.version = nv - 1;
+    pre.size = kHostSizes[nv - 1];
+    pre.notifications = VAN_VM_NOTIFICATIONS_ON;
+    pre.notification = [](void*, const van_vm_notification*) {};
+    REQUIRE(copy_host(pre, &out, &why));
+    CHECK_EQ(out.notifications, uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT});
+    CHECK(out.notification == nullptr);
+    CHECK_EQ(out.keyboard, uint32_t{VAN_VM_KEYBOARD_HOST});
+    CHECK_EQ(out.outgoing_calls, uint32_t{VAN_VM_OUTGOING_HOST});
+    CHECK(out.call_handoff == pre.call_handoff);
+    van_vm_host n8 = pre;
+    n8.version = nv;
+    CHECK(refused(n8, ("smaller than version " + std::to_string(nv) + "'s").c_str()));
+    n8.size = kHostSizes[nv];
+    for (const uint32_t m : {VAN_VM_NOTIFICATIONS_DEFAULT, VAN_VM_NOTIFICATIONS_OFF, VAN_VM_NOTIFICATIONS_ON}) {
+        n8.notifications = m;
+        REQUIRE(copy_host(n8, &out, &why));
+        CHECK_EQ(out.notifications, m);
+        CHECK(out.notification == n8.notification);
+    }
+    n8.notifications = 3;
+    CHECK(refused(n8, "notifications is"));
+    // on needs the callback; off and the default do not
+    n8.notifications = VAN_VM_NOTIFICATIONS_ON;
+    n8.notification = nullptr;
+    CHECK(refused(n8, "without notification"));
+    n8.notifications = VAN_VM_NOTIFICATIONS_OFF;
+    CHECK(copy_host(n8, &out, &why));
 }
 
 TEST(vibrator_calls)
@@ -447,8 +542,12 @@ TEST(host_bluetooth)
     REQUIRE(copy_host(v4, &out, &why));
     CHECK(out.bluetooth == 0 && !out.bluetooth_scan && !out.bluetooth_connect && !out.bluetooth_gatt);
     van_vm_host v5 = h;
+    v5.version = kHostBluetoothVersion;
     v5.size = kHostSizeV4;
     CHECK(refused(v5, "smaller than version 5"));
+    v5.size = kHostSizeV5;
+    REQUIRE(copy_host(v5, &out, &why));
+    CHECK(out.bluetooth == 1 && out.bluetooth_gatt == h.bluetooth_gatt);
     van_vm_host bad = h;
     bad.bluetooth = 2;
     CHECK(refused(bad, "bluetooth is 0 or 1"));

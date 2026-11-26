@@ -18,6 +18,8 @@
 //   screenshot           write the last posted frame of display 0 to this PNG
 //   screenshot_period    seconds between checks for a new frame (default 30)
 //   sensors_min_period   fastest sensor report period in ms (default 10)
+//   sim                  on: the modem's virtual SIM (its virtual network,
+//                        mobile data on eth0); off (default): no SIM card
 //
 // Runs: the pipe services belong to one run (a Runtime: from init to its
 // stop; destroyed at the next init, when that run's board is gone). The
@@ -111,6 +113,17 @@
 // resize2fs through the guest's adbd, then deletes the record and the
 // clone from before the grow, or records the try's failure.
 //
+// Notifications (guest_notifications.h): the guest's notifications (the
+// process's until the next set_notifications(), android_host.h) are
+// applied by each run's worker from the guest's boot completion on: the
+// notification helper installed, allowed or removed through the guest's
+// adbd (one of the guest changes the user approved: runtime/README.md,
+// Guest settings), and while on its channel (adbd's localabstract: stream
+// to the helper's socket) read and its notifications passed to the host's
+// notification(), from init (with one) to the balanced off; a tap
+// (notification_open()) goes back through the channel. The worker stops
+// at the run's stop, as the keyboard's.
+//
 // Guest files (guest_files.h): from the run's start to its stop, the
 // embedder's file operations through the guest's adbd. Each of these users
 // of the guest's adbd opens its own vsock connections; none waits on
@@ -119,6 +132,13 @@
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
 // has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
+//
+// Calls (van_vm_host version 7): the modem's calls' timers run on the
+// device models' event loop; its events for the host (a call handed to it,
+// the guest's end of one) are posted there and reach the host's
+// call_handoff in order; the host's pushes (an incoming call, a hand-off's
+// state, the outgoing calls' choice) are posted there too and taken by the
+// run's modem. A hand-off still open is ended at the run's end.
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -137,6 +157,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -152,6 +173,7 @@
 #include "guest_cutout.h"
 #include "guest_files.h"
 #include "guest_keyboard.h"
+#include "guest_notifications.h"
 #include "bluetooth.h"
 #include "guest_vulkan.h"
 #include "userdata_grow.h"
@@ -354,6 +376,35 @@ struct Process {
     void (*fp_fn)(void*, int32_t) = nullptr;
     void* fp_opaque = nullptr;
     int32_t fp_reported = VAN_VM_FINGERPRINT_NONE;
+    // the modem's calls: the guest's outgoing calls for every run
+    // (set_outgoing_calls()), and the run's modem and runtime, whose event
+    // loop takes the host's pushes (from add_port_models() to the balanced
+    // off); under calls_state_mu, which the pushes hold only to post
+    std::mutex calls_state_mu;
+    uint32_t outgoing_calls = VAN_VM_OUTGOING_SIMULATED;
+    std::shared_ptr<van::runtime::ModemEndpoint> modem;
+    Runtime* calls_rt = nullptr;
+    // the hand-offs to the host's call_handoff(): from init (with one) to
+    // the balanced off, the hand-offs open (by id: emergency); under
+    // calls_mu, which a delivery holds while it calls the host
+    std::timed_mutex calls_mu;
+    bool calls_forwarding = false;
+    void (*call_fn)(void*, int32_t, uint32_t, const char*, int32_t) = nullptr;
+    void* call_opaque = nullptr;
+    std::map<uint32_t, bool> handoffs_open;
+    // the guest's notifications for every run (set_notifications()), and
+    // the worker of the run in progress that applies them, as the
+    // keyboard's: under notif_mu, which set_notifications() and
+    // notification_open() hold only to pass them on (no I/O)
+    std::mutex notif_mu;
+    uint32_t notifications = VAN_VM_NOTIFICATIONS_DEFAULT;
+    van::runtime::android::GuestNotifications* notif_worker = nullptr;
+    // the worker's deliveries to the host's notification(): from init
+    // (with one) to the balanced off; under notif_fwd_mu
+    std::timed_mutex notif_fwd_mu;
+    bool notif_forwarding = false;
+    void (*notif_fn)(void*, const van_vm_notification*) = nullptr;
+    void* notif_opaque = nullptr;
 };
 
 Process& proc()
@@ -373,6 +424,7 @@ struct State {
     uint32_t dpi = 320;
     std::string screenshot;
     unsigned screenshot_period_s = 30;
+    bool sim = false;  // the modem's virtual SIM (ext.android.sim)
     VanServicesHost services_host{};  // the services copy it
 
     std::mutex mu;
@@ -381,6 +433,8 @@ struct State {
     std::thread screenshot_thread;
     // the guest's keyboard's worker (guest_keyboard.h), made at init
     std::unique_ptr<van::runtime::android::GuestKeyboard> keyboard;
+    // the guest's notifications' worker (guest_notifications.h), made at init
+    std::unique_ptr<van::runtime::android::GuestNotifications> notifications;
     // the guest changes this run makes once the boot completed (set at
     // init): the settings it keeps, whether it sees to the Wi-Fi's saved
     // network and to the keyboard haptics overlay
@@ -1198,6 +1252,105 @@ void start_guest_keyboard(Runtime& rt)
     });
 }
 
+// ---- the guest's notifications (guest_notifications.h) ----
+
+// One of the worker's messages to the host while the run forwards them
+void deliver_notification(const van::runtime::android::HostNotification& n)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.notif_fwd_mu);
+    if (!p.notif_forwarding) return;
+    van_vm_notification v{};
+    v.size = sizeof(v);
+    v.kind = static_cast<int32_t>(n.kind);
+    v.state = n.state;
+    v.flags = n.flags;
+    v.reason = n.reason;
+    v.post_time_ms = n.post_time_ms;
+    v.count = n.count;
+    v.key = n.key.c_str();
+    v.package = n.package.c_str();
+    v.app = n.app.c_str();
+    v.title = n.title.c_str();
+    v.text = n.text.c_str();
+    v.detail = n.detail.c_str();
+    v.image = n.image.empty() ? nullptr : reinterpret_cast<const uint8_t*>(n.image.data());
+    v.image_size = n.image.size();
+    v.image_id = n.image_id.c_str();
+    v.image_kind = static_cast<uint32_t>(n.image_kind);
+    p.notif_fn(p.notif_opaque, &v);
+}
+
+// At init: the run's worker, with the process's notifications; it gets
+// no change before publish_notifications()
+void make_notifications(Runtime& rt)
+{
+    namespace ga = van::runtime::android;
+    Process& p = proc();
+    Runtime* r = &rt;
+    const uint32_t port = rt.config().adb_port;
+    ga::GuestNotifications::Options o;
+    o.shell = [r, port](const std::string& command, std::chrono::milliseconds timeout,
+                        const std::atomic<bool>& cancel, std::string* output, std::string* why) {
+        auto* vsock = r->board().vsock();
+        if (!vsock) {
+            *why = "no vsock";
+            return false;
+        }
+        return ga::guest_shell(*vsock, port, command, timeout, cancel, output, why);
+    };
+    o.stream = [r, port](const std::string& service, const ga::ServiceStream& stream,
+                         const std::atomic<bool>& cancel, std::string* why) {
+        auto* vsock = r->board().vsock();
+        if (!vsock) {
+            *why = "no vsock";
+            return false;
+        }
+        return ga::guest_service_stream(*vsock, port, service, stream, cancel, why);
+    };
+    o.deliver = deliver_notification;
+    o.log = [r](const std::string& line) { r->log("%s", line.c_str()); };
+    o.start_thread = [](std::function<void()> body) { return van::runtime::start_host_thread(std::move(body)); };
+    uint32_t n;
+    {
+        std::lock_guard lock(p.notif_mu);
+        n = p.notifications;
+    }
+    {
+        std::lock_guard lock(p.notif_fwd_mu);
+        p.notif_fn = p.bridges.have ? p.bridges.host.notification : nullptr;
+        p.notif_opaque = p.bridges.host.opaque;
+        p.notif_forwarding = p.notif_fn != nullptr;
+    }
+    const ga::NotificationMode mode = ga::notification_mode_from(n).value_or(ga::NotificationMode::untouched);
+    g->notifications = std::make_unique<ga::GuestNotifications>(std::move(o), mode);
+    static const char* names[] = {"untouched", "off", "on"};
+    rt.log("android: guest notifications: %s", names[static_cast<int>(mode)]);
+}
+
+// At the end of an init that succeeded: changes and taps reach the run's
+// worker, the one made at init with the latest change
+void publish_notifications()
+{
+    namespace ga = van::runtime::android;
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    g->notifications->set(ga::notification_mode_from(p.notifications).value_or(ga::NotificationMode::untouched));
+    p.notif_worker = g->notifications.get();
+}
+
+// The guest's boot completed (on a vCPU with the pipe lock held): the
+// worker's thread, started from the device models' event loop
+void start_guest_notifications(Runtime& rt)
+{
+    if (!g || !g->notifications) return;
+    State* s = g;
+    rt.loop().post([s] {
+        std::lock_guard lock(s->mu);
+        if (!s->stopping) s->notifications->ready();
+    });
+}
+
 const std::string* option(const Runtime& rt, const char* key)
 {
     const auto& opts = rt.config().extension_options;
@@ -1240,6 +1393,7 @@ void guest_event(void* opaque, VanGuestEvent event)
         guest_cutout_booted(*rt);
         start_guest_keyboard(*rt);
         start_userdata_grow(*rt);
+        start_guest_notifications(*rt);
         break;
     case VAN_GUEST_EVENT_CLIPBOARD_CONNECTED:
         rt->debug("android: guest clipboard monitor connected");
@@ -1457,15 +1611,93 @@ bool take_host(Runtime& rt, std::string* error)
     return true;
 }
 
+// A modem reply for the log: its CRs as \r
+std::string visible_reply(std::string_view reply)
+{
+    std::string s;
+    for (char c : reply) {
+        if (c == '\r') s += "\\r";
+        else if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) s += '?';
+        else s += c;
+    }
+    return s;
+}
+
+// ---- the modem's calls (van_vm_host version 7) ----
+
+// A modem event for the host, on the device models' event loop: to its
+// call_handoff while the run forwards them (no number in the log)
+void deliver_call_event(Runtime* rt, const van::devices::modem::Calls::Event& e)
+{
+    using Kind = van::devices::modem::Calls::Event::Kind;
+    Process& p = proc();
+    std::lock_guard lock(p.calls_mu);
+    if (!p.calls_forwarding) return;
+    if (e.kind == Kind::Dial) {
+        p.handoffs_open[e.id] = e.emergency;
+        rt->log("android: call hand-off %u: the guest dialled%s, to the host", e.id,
+                e.emergency ? " an emergency number" : "");
+        p.call_fn(p.call_opaque, VAN_VM_CALL_DIAL, e.id, e.number.c_str(), e.emergency ? 1 : 0);
+    } else {
+        const auto it = p.handoffs_open.find(e.id);
+        if (it == p.handoffs_open.end()) return;  // the host ended it first
+        const bool emergency = it->second;
+        p.handoffs_open.erase(it);
+        rt->log("android: call hand-off %u: the guest ended its side", e.id);
+        p.call_fn(p.call_opaque, VAN_VM_CALL_GUEST_ENDED, e.id, nullptr, emergency ? 1 : 0);
+    }
+}
+
+// A host push for the run's modem, posted to its event loop: false
+// without a run's modem
+bool post_to_modem(std::function<void(Runtime&, van::runtime::ModemEndpoint&)> fn)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.calls_state_mu);
+    if (!p.modem || !p.calls_rt) return false;
+    Runtime* rt = p.calls_rt;
+    std::shared_ptr<van::runtime::ModemEndpoint> modem = p.modem;
+    rt->loop().post([rt, modem, fn = std::move(fn)] { fn(*rt, *modem); });
+    return true;
+}
+
 // The host ends of the stock HALs' console ports on the ports the board
 // has (runtime/README.md, Android extension): the radio HAL's modem on
-// "modem", the UWB HAL's controller on "uwb". A port the option file gives
-// a sink keeps it (logged).
-void add_port_models(Runtime& rt)
+// "modem" (with sim the virtual SIM; with log.level debug each command and
+// its reply in the log), the UWB HAL's controller on "uwb". A port the
+// option file gives a sink keeps it (logged).
+void add_port_models(Runtime& rt, bool sim)
 {
     auto log = [&rt](const std::string& line) { rt.log("android: %s", line.c_str()); };
+    van::runtime::ModemEndpoint::Trace trace;
+    if (rt.config().log_debug) {
+        trace = [&rt](std::string_view line, std::string_view reply) {
+            rt.debug("android: modem: %.*s -> %s", static_cast<int>(line.size()), line.data(),
+                     visible_reply(reply).c_str());
+        };
+    }
+    van::devices::modem::AtModem::Options modem;
+    modem.sim = sim;
+    Process& p = proc();
+    {
+        // the calls: to the host where it takes them (its call_handoff),
+        // every outgoing one there with its choice
+        std::lock_guard calls(p.calls_mu);
+        modem.call_host = p.calls_forwarding;
+    }
+    {
+        std::lock_guard state(p.calls_state_mu);
+        modem.outgoing_to_host = modem.call_host && p.outgoing_calls == VAN_VM_OUTGOING_HOST;
+    }
+    van::runtime::ModemEndpoint::CallHooks hooks;
+    hooks.scheduler = &rt.loop();
+    Runtime* r = &rt;
+    hooks.events = [r](const van::devices::modem::Calls::Event& e) {
+        r->loop().post([r, e] { deliver_call_event(r, e); });
+    };
+    auto modem_endpoint = std::make_shared<van::runtime::ModemEndpoint>(log, modem, std::move(trace), hooks);
     const std::pair<const char*, std::shared_ptr<van::runtime::PortEndpoint>> models[] = {
-        {"modem", std::make_shared<van::runtime::ModemEndpoint>(log)},
+        {"modem", modem_endpoint},
         {"uwb", std::make_shared<van::runtime::UwbEndpoint>(log)},
     };
     std::string names;
@@ -1476,6 +1708,27 @@ void add_port_models(Runtime& rt)
         std::string why;
         if (rt.add_port_endpoint(name, endpoint, &why)) {
             names += std::string(" ") + name;
+            if (std::string_view(name) == "modem") {
+                std::lock_guard state(p.calls_state_mu);
+                p.modem = modem_endpoint;
+                p.calls_rt = &rt;
+                rt.log("android: modem: calls %s; %s",
+                       !sim                     ? "none without a SIM"
+                       : modem.outgoing_to_host ? "simulated, the outgoing ones to the host"
+                                                : "simulated",
+                       modem.call_host ? "emergency numbers to the host"
+                                       : "no host takes calls (an emergency call fails at once)");
+            }
+            if (std::string_view(name) == "modem" && sim) {
+                using AtModem = van::devices::modem::AtModem;
+                const auto& cfg = rt.config();
+                const std::string data = cfg.net && !cfg.net_backend.empty()
+                                             ? "mobile data on eth0 through net.backend " + cfg.net_backend
+                                             : std::string("no mobile data (virtio-net has no network: net.backend none)");
+                rt.log("android: modem: virtual SIM on network %.*s (%.*s), %s",
+                       static_cast<int>(AtModem::kOperatorNumeric.size()), AtModem::kOperatorNumeric.data(),
+                       static_cast<int>(AtModem::kOperatorLong.size()), AtModem::kOperatorLong.data(), data.c_str());
+            }
         } else {
             rt.log("android: %s", why.c_str());
         }
@@ -1530,6 +1783,36 @@ bool balanced_off(Runtime& rt)
         p.fp_mu.unlock();
     } else {
         rt.log("android: the host's fingerprint_request() did not return for %lld s: its request is not ended",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // the modem's calls: no push reaches the run's modem, nothing more
+    // reaches the host; a hand-off still open is ended (the guest's side
+    // goes with the run)
+    {
+        std::lock_guard lock(p.calls_state_mu);
+        p.modem.reset();
+        p.calls_rt = nullptr;
+    }
+    if (p.calls_mu.try_lock_for(kOffWait)) {
+        if (p.calls_forwarding) {
+            p.calls_forwarding = false;
+            for (const auto& [id, emergency] : p.handoffs_open) {
+                rt.log("android: call hand-off %u ended at the run's end", id);
+                p.call_fn(p.call_opaque, VAN_VM_CALL_GUEST_ENDED, id, nullptr, emergency ? 1 : 0);
+            }
+            p.handoffs_open.clear();
+        }
+        p.calls_mu.unlock();
+    } else {
+        rt.log("android: the host's call_handoff() did not return for %lld s: its hand-offs are not ended",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // the guest's notifications: nothing more delivered
+    if (p.notif_fwd_mu.try_lock_for(kOffWait)) {
+        p.notif_forwarding = false;
+        p.notif_fwd_mu.unlock();
+    } else {
+        rt.log("android: the host's notification() did not return for %lld s",
                static_cast<long long>(kOffWait.count()));
     }
     // a guest call that comes after this forwards nothing; one in progress
@@ -1890,6 +2173,10 @@ bool android_init(Runtime& rt, std::string* error)
         std::lock_guard lock(p.kbd_mu);
         p.kbd_worker = nullptr;
     }
+    {
+        std::lock_guard lock(p.notif_mu);
+        p.notif_worker = nullptr;
+    }
     // the last run's: stopped, its board gone
     delete g;
     g = new State;
@@ -1905,6 +2192,13 @@ bool android_init(Runtime& rt, std::string* error)
             if (error) *error = "android: gfx_log is error, warning, info or debug";
             return false;
         }
+    }
+    if (const auto* v = option(rt, "sim")) {
+        if (*v != "on" && *v != "off") {
+            if (error) *error = "android: sim is on or off";
+            return false;
+        }
+        g->sim = *v == "on";
     }
     if (const auto* v = option(rt, "screenshot")) g->screenshot = *v;
     if (const auto* v = option(rt, "screenshot_period")) {
@@ -1990,9 +2284,18 @@ bool android_init(Runtime& rt, std::string* error)
         p.fp_forwarding = p.fp_fn != nullptr;
         p.fp_reported = VAN_VM_FINGERPRINT_NONE;
     }
+    {
+        // the calls handed to the host (the modem's, add_port_models())
+        std::lock_guard lock(p.calls_mu);
+        p.call_fn = p.bridges.have ? p.bridges.host.call_handoff : nullptr;
+        p.call_opaque = p.bridges.host.opaque;
+        p.calls_forwarding = p.call_fn != nullptr;
+        p.handoffs_open.clear();
+    }
     plan_guest_cutout(rt);
     plan_userdata_grow(rt);
     make_keyboard(rt);
+    make_notifications(rt);
     g->services_host = services_host(rt);
     {
         std::unique_lock lock(p.services_mu);
@@ -2016,7 +2319,7 @@ bool android_init(Runtime& rt, std::string* error)
         p.forwarding.store(p.bridges.have);
     }
     p.pushes_open.store(true);
-    add_port_models(rt);
+    add_port_models(rt, g->sim);
     // the Bluetooth controller on the console port "bluetooth", with the
     // host's LE central where the host has one
     van::runtime::android::add_bluetooth(rt, p.bridges.have ? &p.bridges.host : nullptr);
@@ -2026,6 +2329,7 @@ bool android_init(Runtime& rt, std::string* error)
         setenv("EGL_PLATFORM", "surfaceless", 0);
     }
     publish_keyboard();
+    publish_notifications();
     return true;
 }
 
@@ -2131,6 +2435,12 @@ void android_stop(Runtime& rt)
         if (p.kbd_worker == g->keyboard.get()) p.kbd_worker = nullptr;
     }
     if (g->keyboard) g->keyboard->stop();
+    {
+        // the notifications' worker the same way
+        std::lock_guard lock(p.notif_mu);
+        if (p.notif_worker == g->notifications.get()) p.notif_worker = nullptr;
+    }
+    if (g->notifications) g->notifications->stop();
     {
         // the renderer's callbacks reach no run from here on
         std::unique_lock lock(p.rt_mu);
@@ -2254,6 +2564,11 @@ bool stop_host_peripherals()
         if (p.kbd_worker) p.kbd_worker->cancel();
         p.kbd_worker = nullptr;
     }
+    {
+        std::lock_guard lock(p.notif_mu);
+        if (p.notif_worker) p.notif_worker->cancel();
+        p.notif_worker = nullptr;
+    }
     Runtime* rt = nullptr;
     {
         std::shared_lock lock(p.rt_mu);
@@ -2293,6 +2608,119 @@ uint32_t keyboard()
     Process& p = proc();
     std::lock_guard lock(p.kbd_mu);
     return p.keyboard;
+}
+
+bool set_outgoing_calls(uint32_t outgoing)
+{
+    if (outgoing > VAN_VM_OUTGOING_HOST) return false;
+    Process& p = proc();
+    {
+        std::lock_guard lock(p.calls_state_mu);
+        if (p.outgoing_calls == outgoing) return true;
+        p.outgoing_calls = outgoing;
+    }
+    post_to_modem([outgoing](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        Process& q = proc();
+        bool host = false;
+        {
+            std::lock_guard lock(q.calls_mu);
+            host = q.calls_forwarding && outgoing == VAN_VM_OUTGOING_HOST;
+        }
+        modem.set_outgoing_to_host(host);
+        rt.log("android: modem: outgoing calls %s from now on", host ? "to the host" : "simulated");
+    });
+    return true;
+}
+
+uint32_t outgoing_calls()
+{
+    Process& p = proc();
+    std::lock_guard lock(p.calls_state_mu);
+    return p.outgoing_calls;
+}
+
+bool modem_incoming_call(std::string_view number)
+{
+    std::string_view digits = number;
+    if (!digits.empty() && digits[0] == '+') {
+        digits.remove_prefix(1);
+        if (digits.empty()) return false;
+    }
+    if (digits.size() > 20) return false;
+    for (char c : digits)
+        if (c < '0' || c > '9') return false;
+    Process& p = proc();
+    {
+        // refused now where the modem would drop it (its state at this
+        // call; a change before the modem takes it still drops it, logged)
+        std::lock_guard lock(p.calls_state_mu);
+        if (!p.modem || !p.modem->registered()) return false;
+        if (!p.modem->can_take_incoming_call()) {
+            if (p.calls_rt) p.calls_rt->log("android: modem: the host's incoming call refused (a call rings or is "
+                                            "being set up, or 7 calls)");
+            return false;
+        }
+    }
+    return post_to_modem([n = std::string(number)](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        const bool ok = modem.incoming_call(n);
+        rt.log("android: modem: the host's incoming call %s", ok ? "rings" : "dropped (a call rings or is being set "
+                                                                          "up, 7 calls, or no network)");
+    });
+}
+
+bool modem_handoff_state(uint32_t id, int32_t state)
+{
+    using HostState = van::devices::modem::Calls::HostState;
+    if (state < VAN_VM_HANDOFF_DIALING || state > VAN_VM_HANDOFF_ENDED) return false;
+    return post_to_modem([id, state](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        static const char* const kNames[] = {"dialling", "active", "ended"};
+        if (state == VAN_VM_HANDOFF_ENDED) {
+            // ended by the host: no end of the guest's to report at the run's end
+            Process& q = proc();
+            std::lock_guard lock(q.calls_mu);
+            q.handoffs_open.erase(id);
+        }
+        const int rc = modem.handoff_state(id, static_cast<HostState>(state));
+        if (rc < 0) {
+            rt.log("android: call hand-off %u: the host's %s ignored (the guest has no such call)", id,
+                   kNames[static_cast<size_t>(state)]);
+        } else {
+            rt.log("android: call hand-off %u: the host's call %s", id, kNames[static_cast<size_t>(state)]);
+        }
+    });
+}
+
+bool modem_remote_hangup()
+{
+    return post_to_modem([](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        const bool ended = modem.remote_hangup();
+        rt.log("android: modem: the other side hung up%s", ended ? "" : " (no simulated call)");
+    });
+}
+
+bool set_notifications(uint32_t notifications)
+{
+    const auto mode = notification_mode_from(notifications);
+    if (!mode) return false;
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    p.notifications = notifications;
+    if (p.notif_worker) p.notif_worker->set(*mode);
+    return true;
+}
+
+uint32_t notifications()
+{
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    return p.notifications;
+}
+
+bool notification_open(std::string_view key)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.notif_mu);
+    return p.notif_worker && p.notif_worker->open(std::string(key));
 }
 
 }  // namespace van::runtime::android

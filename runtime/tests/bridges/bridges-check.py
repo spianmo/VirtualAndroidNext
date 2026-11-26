@@ -41,15 +41,62 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the samples, in order, go through the host's four steps (80 %
         discharging, 50 % charging, 100 % on external power, 15 %
         discharging) in their cyclic order, each seen
-    bridges-check.py modem <logcat> <crash log> <getprop> <getprop later>
+    bridges-check.py modem <logcat> <crash log> <getprop> <getprop later> [--sim on|off]
         the radio HAL on the runtime's modem: vendor.qemu.vport.modem is
         /dev/vport9p1 (the second console's port 1); vendor.radio-ranchu
         running with the same pid in both captures, started at most once and
         never ended in the log, no tombstone of it, no "is empty" or "Can't
-        init the host channel"; gsm.sim.state ABSENT;
+        init the host channel"; gsm.sim.state ABSENT (--sim off, the
+        default), LOADED or READY with the virtual SIM (--sim on);
         sys.init.updatable_crashing not set for it; com.android.phone
         neither ANRs nor waits for the radio services (the getprop captures
         as root: the vendor services' init.svc.* are not the shell's)
+    bridges-check.py cellular-default <dumpsys connectivity>
+        a connected cellular network is the default network
+    bridges-check.py cellular --props <getprop> --registry <dumpsys telephony.registry>
+                              --addr <ip addr show eth0> --connectivity <dumpsys connectivity>
+                              --dns <ping output> --local <HTTP reply> --blob <file>
+                              [--external <HTTP reply>] --dial <dumpsys telephony.registry>
+                              --radio <logcat -b radio> --sms <service call output>
+                              --logcat <logcat> --crash <crash log> --props-before <getprop>
+        the virtual SIM (runtime/README.md, Host bridges): gsm.sim.state
+        LOADED (or READY), the SIM's operator 310260 (its name printed:
+        the carrier configuration's where it overrides the SIM's), the
+        network "Virtual Network" 310260, LTE; telephony.registry's
+        service state voice and data IN_SERVICE on "Virtual Network"; with
+        the guest's Wi-Fi off a connected cellular network the default,
+        eth0 with 10.0.2.15/24, the name resolved to 10.0.2.2, the host's
+        blob whole through 10.0.2.2 (and, with --external, example.com); a
+        dial answered by the modem (the radio log's DIAL without an error:
+        a simulated call) and, once ended, no call left (mCallState=0); an
+        SMS taken
+        (the ISms call without an exception, SEND_SMS answered with error
+        code 0); the radio HAL the same pid as --props-before and running,
+        no tombstone, crash or ANR of it or of com.android.phone
+    bridges-check.py calls --telecom <dumpsys telecom> --after N --radio <logcat -b radio>
+                           --host <kernel.log> --runtime <runtime.log> --logcat <logcat>
+                           --crash <crash log> --props-before <getprop> --props <getprop>
+                           --number <dialled number> --emergency <emergency number>
+        the calls stage's six calls (runtime/README.md, Host bridges:
+        calls): Telecom's records after CallTC@N in order, a simulated
+        outgoing call dialling, active, disconnected; an incoming one
+        ringing, active, disconnected; an unknown caller's ringing and
+        disconnected, never active; a cancelled hand-off dialling and
+        disconnected, never active; a connected hand-off dialling, active,
+        disconnected; the emergency call disconnected, never active; the
+        radio log's call lists with the outgoing call DIALING, ALERTING,
+        ACTIVE and the incoming one INCOMING, ACTIVE; the synthetic host's
+        two hand-offs of the number (the first cancelled, the second
+        connected and ended by the guest) and one of the emergency number
+        as an emergency number, and its incoming calls (one from a number,
+        one without); the emergency call through Android's emergency path:
+        the radio log's EMERGENCY_DIAL request answered without an error
+        (and no DIAL error of the emergency number's) and the runtime log's
+        modem line of a dial in the HAL's emergency form; no number in the
+        runtime log, its line of the calls' plan; the radio HAL the same
+        pid as --props-before and running, no tombstone of it or of
+        com.android.phone, no death, ANR or crash of com.android.phone, no
+        "Can't parse" or "Timeout for" of the HAL
     bridges-check.py uwb <logcat> <crash log> <getprop>
         the UWB stack on the runtime's controller: UwbServiceCore's
         "Initialization success", vendor.uwb_hal running; no UWB enable
@@ -219,15 +266,45 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         puts every one of them between the boot (--now less --uptime, the
         guest's /proc/uptime) and --now, each within 120 s; where both do,
         a write after --since in either fails
+    bridges-check.py notification <kernel.log> <kind> [--key K] [--field NAME=VALUE]... [--after N]
+        the synthetic host's notification() calls (its lines "van-run-bridges:
+        notification: <json>"), from the call after the first N on: one of
+        that kind (posted, removed, synced, opened, state) with that key
+        and each field at that value (NAME<=N and NAME>=N: a number at
+        most or at least N); prints it
+    bridges-check.py notification-value <kernel.log> <kind> --key K --name NAME
+        the field NAME of the host's last call of that kind and key
+        (nothing printed, and a failure, without one)
+    bridges-check.py notification-count <kernel.log>
+        how many notification() calls the host had (for a later --after)
+    bridges-check.py png <width> <height>
+        a PNG of that size (opaque 32-pixel blocks) as base64 on one line, for
+        cmd notification post's data:base64, icons
+    bridges-check.py listener <dumpsys notification lines> --allowed yes|no --user-set yes|no
+        the notification helper's listener among the notification
+        service's allowed listeners of user 0 (the primary list, ':' apart;
+        the full or the short form of the component), and among user 0's
+        user-set ones, as asked; a dump without the listeners' lines fails
+    bridges-check.py recents <dumpsys activity recents> --absent PACKAGE
+        Recents as the launcher lists them (its "Visible recent tasks"
+        block, not the raw list, which has the excluded tasks too): no task
+        of PACKAGE among them
+    bridges-check.py launcher <uiautomator.xml>... --present LABEL --absent LABEL
+        the launcher's screens: --present (a launcher icon's label) on one
+        of them at least, so they are the app list, and --absent on none
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import importlib.util
+import json
 import math
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -599,7 +676,7 @@ def tombstones(text: str, cmdline: str) -> int:
 RADIO = "vendor.radio-ranchu"
 
 
-def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
+def check_modem(logcat: str, crash: str, props0: str, props1: str, sim: str = "off") -> int:
     log = read_text(logcat)
     p0, p1 = getprops(read_text(props0)), getprops(read_text(props1))
     problems: list[str] = []
@@ -624,9 +701,10 @@ def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
     for what in ("'vendor.qemu.vport.modem' is empty", "Can't init the host channel"):
         if log.count(what):
             problems.append(f"{what!r} x{log.count(what)}")
+    want = ("LOADED", "READY") if sim == "on" else ("ABSENT",)
     sim = p1.get("gsm.sim.state", "")
-    if sim != "ABSENT":
-        problems.append(f"gsm.sim.state is {sim!r}, not ABSENT")
+    if sim not in want:
+        problems.append(f"gsm.sim.state is {sim!r}, not {' or '.join(want)}")
     # (another HAL's crash loop, Bluetooth's without a controller, sets it too)
     crashing = p1.get("sys.init.updatable_crashing_process_name", "")
     if p1.get("sys.init.updatable_crashing", "") and crashing == RADIO:
@@ -642,6 +720,307 @@ def check_modem(logcat: str, crash: str, props0: str, props1: str) -> int:
     if problems:
         return 1
     say(f"modem: {port}; {RADIO} running as pid {pid1} (starts in the log: {starts}); gsm.sim.state {sim}")
+    return 0
+
+
+def cellular_networks(text: str) -> tuple[str | None, list[str]]:
+    """The default network's id and the dumpsys lines of cellular networks
+    (NetworkAgentInfo with ni{MOBILE ...} or Transports: CELLULAR)."""
+    m = re.search(r"^\s*Active default network: (\S+)", text, re.M)
+    lines = [line for line in text.splitlines()
+             if "NetworkAgentInfo{" in line and ("ni{MOBILE" in line or "Transports: CELLULAR" in line)]
+    return (m.group(1) if m else None), lines
+
+
+def cellular_default(text: str) -> tuple[str | None, str | None]:
+    """The default network's id and that of the connected cellular network
+    (None when there is none)"""
+    default, nets = cellular_networks(text)
+    for net in nets:
+        if "CONNECTED" in net:
+            m = re.search(r"network\{(\d+)\}", net)
+            return default, m.group(1) if m else "?"
+    return default, None
+
+
+def check_cellular_default(path: str) -> int:
+    default, nid = cellular_default(read_text(path))
+    if nid is None:
+        say("FAIL: no connected cellular network")
+        return 1
+    if default != nid:
+        say(f"FAIL: the default network is {default}, not the cellular {nid}")
+        return 1
+    say(f"cellular: the cellular network {nid} is the default network")
+    return 0
+
+
+VIRTUAL_NETWORK = "Virtual Network"
+VIRTUAL_PLMN = "310260"
+
+
+def check_cellular(a) -> int:
+    problems: list[str] = []
+    found: list[str] = []
+    props = getprops(read_text(a.props))
+    sim = props.get("gsm.sim.state", "")
+    if sim not in ("LOADED", "READY"):
+        problems.append(f"gsm.sim.state is {sim!r}, not LOADED")
+    # (the SIM's operator name is the carrier configuration's where it
+    # overrides the SIM's: 310260's, T-Mobile US's, does)
+    for name, want in (("gsm.sim.operator.numeric", VIRTUAL_PLMN), ("gsm.operator.alpha", VIRTUAL_NETWORK),
+                       ("gsm.operator.numeric", VIRTUAL_PLMN), ("gsm.network.type", "LTE")):
+        if props.get(name, "") != want:
+            problems.append(f"{name} is {props.get(name, '')!r}, not {want!r}")
+    found.append(f"SIM {sim}, {props.get('gsm.sim.operator.alpha', '')!r} on {props.get('gsm.operator.alpha', '')!r} "
+                 f"({props.get('gsm.operator.numeric', '')}, {props.get('gsm.network.type', '')})")
+    registry = read_text(a.registry)
+    if "mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE)" not in registry:
+        m = re.search(r"mServiceState=\{[^,]*, [^,]*", registry)
+        problems.append(f"telephony.registry: not in service ({m.group(0) if m else 'no mServiceState'})")
+    elif f"mOperatorAlphaLong={VIRTUAL_NETWORK}," not in registry:
+        problems.append(f"telephony.registry: the operator is not {VIRTUAL_NETWORK!r}")
+    else:
+        found.append("voice and data in service (telephony.registry)")
+    addr = read_text(a.addr)
+    if re.search(r"inet 10\.0\.2\.15/24\b", addr):
+        found.append("eth0 10.0.2.15/24")
+    else:
+        problems.append(f"eth0 has no 10.0.2.15/24: {addr.strip()[:200]!r}")
+    default, nid = cellular_default(read_text(a.connectivity))
+    if nid is None:
+        problems.append("dumpsys connectivity has no connected cellular network")
+    elif default != nid:
+        problems.append(f"the default network is {default}, not the cellular {nid}")
+    else:
+        found.append(f"the cellular network {nid} the default (the guest's Wi-Fi off)")
+    ping = read_text(a.dns)
+    m = re.search(r"^PING (\S+) \((\d+\.\d+\.\d+\.\d+)\)", ping, re.M)
+    if not m or m.group(2) != "10.0.2.2":
+        problems.append(f"the name did not resolve to 10.0.2.2: {ping.strip()[:200]!r}")
+    else:
+        found.append(f"DNS: {m.group(1)} is {m.group(2)}")
+    try:
+        with open(a.local, "rb") as f:
+            local = f.read()
+        with open(a.blob, "rb") as f:
+            blob = f.read()
+        ext = None
+        if a.external:
+            with open(a.external, "rb") as f:
+                ext = f.read()
+    except OSError as e:
+        raise Usage(str(e)) from e
+    code, body = http_reply(local)
+    if code == 200 and body == blob:
+        found.append(f"HTTP from the host through 10.0.2.2: 200, {len(body)} bytes, equal")
+    else:
+        problems.append(f"HTTP from the host through 10.0.2.2: status {code}, {len(body)} of {len(blob)} bytes")
+    if ext is not None:
+        code, body = http_reply(ext)
+        if code == 200 or 300 <= code < 400:
+            found.append(f"HTTP from the internet (example.com by name): {code}, {len(body)} bytes")
+        else:
+            problems.append(f"HTTP from the internet: status {code} ({len(ext)} bytes)")
+    radio = read_text(a.radio)
+    # the dial: a simulated call (the calls stage follows it), answered
+    # without an error, none left after the guest's end
+    dials = re.findall(r"\]< DIAL(?: error: com\.android\.internal\.telephony\.CommandException: (\w+))?", radio)
+    if not dials:
+        problems.append("the radio log has no answered DIAL")
+    elif any(d for d in dials):
+        problems.append(f"a DIAL refused with {[d for d in dials if d]}")
+    calls = re.findall(r"mCallState=(\d+)", read_text(a.dial))
+    if not calls or any(c != "0" for c in calls):
+        problems.append(f"a call left after the dial (mCallState {calls})")
+    if dials and not any(dials) and calls and all(c == "0" for c in calls):
+        found.append("dial: a simulated call, ended, no call left")
+    sms = read_text(a.sms)
+    if not re.search(r"Result: Parcel\(\s*00000000\s", sms):
+        problems.append(f"the ISms call failed: {sms.strip()[:200]!r}")
+    sent = re.findall(r"< SEND_SMS \{ mMessageRef = (\d+), mErrorCode = (-?\d+)", radio)
+    if not sent:
+        problems.append("the radio log has no answered SEND_SMS")
+    elif any(err != "0" for _, err in sent):
+        problems.append(f"SEND_SMS answered with errors {sent}")
+    else:
+        found.append(f"SMS: taken (message ref {sent[-1][0]})")
+    before = getprops(read_text(a.props_before))
+    pid0, pid1 = before.get(f"init.svc_debug_pid.{RADIO}", ""), props.get(f"init.svc_debug_pid.{RADIO}", "")
+    if props.get(f"init.svc.{RADIO}") != "running" or not pid0 or pid0 != pid1:
+        problems.append(f"{RADIO} {props.get(f'init.svc.{RADIO}', '')!r}, pid {pid0!r} then {pid1!r}")
+    log = read_text(a.logcat)
+    crash = read_text(a.crash)
+    n = tombstones(crash + "\n" + log, "/vendor/bin/hw/android.hardware.radio-service.ranchu")
+    if n:
+        problems.append(f"tombstones of the radio HAL x{n}")
+    n = tombstones(crash + "\n" + log, "com.android.phone")
+    if n:
+        problems.append(f"tombstones of com.android.phone x{n}")
+    for proc in ("com.android.phone",):
+        dead = len(re.findall(r"ActivityManager: Process " + re.escape(proc) + r" \(pid \d+\) has died", log))
+        anrs = len(re.findall(r"ActivityManager: ANR in " + re.escape(proc) + r"\b", log))
+        if dead or anrs:
+            problems.append(f"{proc}: died x{dead}, ANR x{anrs}")
+    if re.search(r"Process: com\.android\.phone\b", crash):
+        problems.append("the crash log has a crash of com.android.phone")
+    for p in problems:
+        say(f"FAIL: {p}")
+    if problems:
+        return 1
+    for f in found:
+        say(f"cellular: {f}")
+    say(f"cellular: {RADIO} pid {pid1} since the first capture")
+    return 0
+
+
+def telecom_records(text: str) -> list[dict]:
+    """dumpsys telecom's call records (Historical Events): each CallTC@<n>
+    with its direction (MO, MT) and its events in order, a disconnect's
+    cause code"""
+    records: list[dict] = []
+    cur: dict | None = None
+    for line in text.splitlines():
+        m = re.match(r"\s*CallTC@(\d+) \[[^]]*\]\((MO|MT) - ", line)
+        if m:
+            cur = {"n": int(m.group(1)), "dir": m.group(2), "events": [], "code": None}
+            records.append(cur)
+            continue
+        if cur is None:
+            continue
+        m = re.match(r"\s*\d\d:\d\d:\d\d\.\d+ - ([A-Z_]+)\b", line)
+        if m:
+            cur["events"].append(m.group(1))
+            if m.group(1) == "SET_DISCONNECTED":
+                c = re.search(r"Code: \((\w+)\)", line)
+                cur["code"] = c.group(1) if c else None
+        elif re.match(r"\S", line):
+            cur = None
+    return records
+
+
+def radio_call_states(text: str) -> list[list[str]]:
+    """The call lists of RILJ's GET_CURRENT_CALLS answers, in order: each
+    call's state ("DIALING", "ALERTING", ...) with its direction (mo, mt)"""
+    lists: list[list[str]] = []
+    for line in text.splitlines():
+        if "< GET_CURRENT_CALLS" not in line:
+            continue
+        lists.append([f"{s}/{d}" for s, d in re.findall(r"id=\d+,([A-Z]+),toa=\d+,\w+,(mo|mt),", line)])
+    return lists
+
+
+def check_calls(a) -> int:
+    problems: list[str] = []
+    found: list[str] = []
+    # Telecom: the stage's six calls after --after, in order
+    recs = [r for r in telecom_records(read_text(a.telecom)) if r["n"] > a.after]
+    want = [
+        ("the simulated outgoing call", "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], True),
+        ("the simulated incoming call", "MT", ["SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED"], True),
+        ("the unknown caller's call, rejected", "MT", ["SET_RINGING", "SET_DISCONNECTED"], False),
+        ("the cancelled hand-off", "MO", ["SET_DIALING", "SET_DISCONNECTED"], False),
+        ("the connected hand-off", "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], True),
+        ("the emergency call", "MO", ["SET_DISCONNECTED"], False),
+    ]
+    if len(recs) < len(want):
+        problems.append(f"Telecom has {len(recs)} calls after CallTC@{a.after}, not {len(want)}")
+    for (what, direction, events, active), r in zip(want, recs):
+        seq = [e for e in r["events"] if e in ("SET_DIALING", "SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED")]
+        it = iter(seq)
+        in_order = all(e in it for e in events)
+        if r["dir"] != direction or not in_order or ("SET_ACTIVE" in seq) != active:
+            problems.append(f"{what}: Telecom's CallTC@{r['n']} {r['dir']} {seq}, not {direction} {events}")
+        else:
+            found.append(f"{what}: CallTC@{r['n']} {r['dir']} {' '.join(seq)} ({r['code']})")
+    # the radio log: the simulated outgoing call dialling, alerting, active;
+    # the incoming one ringing, then active
+    states = [s for lst in radio_call_states(read_text(a.radio)) for s in lst]
+    for what, seq in (("outgoing", ["DIALING/mo", "ALERTING/mo", "ACTIVE/mo"]), ("incoming", ["INCOMING/mt", "ACTIVE/mt"])):
+        it = iter(states)
+        if all(s in it for s in seq):
+            found.append(f"radio log: {what} {' -> '.join(seq)}")
+        else:
+            problems.append(f"the radio log's call lists have no {what} {' -> '.join(seq)}")
+    # the synthetic host: the hand-offs with their numbers, answered
+    host = read_text(a.host)
+    dials = re.findall(r"van-run-bridges: call: hand-off (\d+) dial (\S+) emergency (\d)", host)
+    normal = [d for d in dials if d[1] == a.number and d[2] == "0"]
+    emergency = [d for d in dials if d[1] == a.emergency and d[2] == "1"]
+    others = [d for d in dials if d not in normal and d not in emergency]
+    if len(normal) != 2:
+        problems.append(f"the host got {len(normal)} hand-offs of {a.number}, not 2")
+    if not emergency:
+        problems.append(f"the host got no hand-off of {a.emergency} as an emergency number")
+    if others:
+        problems.append(f"the host got other hand-offs {others}")
+    if normal:
+        first, second = normal[0][0], normal[-1][0]
+        if f"call: hand-off {first}: cancelled (ended)" not in host:
+            problems.append(f"hand-off {first} was not cancelled")
+        if f"call: hand-off {second}: connected (active)" not in host or \
+                f"call: hand-off {second} guest ended" not in host:
+            problems.append(f"hand-off {second}: not connected, or the guest's end did not reach the host")
+    if normal and emergency:
+        found.append(f"host: hand-offs {', '.join(d[0] for d in normal)} of {a.number}, "
+                     f"{', '.join(d[0] for d in emergency)} of {a.emergency} (emergency)")
+    # the emergency number through Android's emergency path: the radio
+    # HAL's emergency dial (EMERGENCY_DIAL, the modem's ATD<number>@...)
+    # answered without an error
+    radio = read_text(a.radio)
+    asked = re.findall(r"\[(\d+)\]> EMERGENCY_DIAL\b", radio)
+    answered = re.findall(r"\[(\d+)\]< EMERGENCY_DIAL(?! error)\b", radio)
+    refused = re.findall(r"\[(\d+)\]< EMERGENCY_DIAL error", radio)
+    if not asked:
+        problems.append("the radio log has no EMERGENCY_DIAL: the emergency number did not take the emergency path")
+    elif refused:
+        problems.append(f"EMERGENCY_DIAL answered with an error ({sorted(set(refused))})")
+    elif not set(asked) & set(answered):
+        problems.append("the radio log's EMERGENCY_DIAL has no answer")
+    else:
+        found.append(f"radio log: EMERGENCY_DIAL [{sorted(set(asked) & set(answered))[0]}] answered")
+    if not re.search(r"^van-rt: android: modem: call \d+ \(outgoing, to the host, emergency\): dialling "
+                     r"\(the HAL's emergency dial\)$", read_text(a.runtime), re.M):
+        problems.append("the runtime log has no modem dial in the HAL's emergency form")
+    if "call: incoming +" not in host:
+        problems.append("the host sent no incoming call")
+    if "call: incoming: sent" not in host:
+        problems.append("the host sent no unknown caller's call")
+    # no number in the runtime's log
+    rt = read_text(a.runtime)
+    for n in (a.number, a.emergency + ";"):
+        if n in rt:
+            problems.append(f"the runtime log has the number {n!r}")
+    if "android: modem: calls simulated; emergency numbers to the host" not in rt:
+        problems.append("the runtime log has no plan of the modem's calls")
+    # the radio HAL and com.android.phone: unharmed, and every line parsed
+    log = read_text(a.logcat)
+    crash = read_text(a.crash)
+    before, props = getprops(read_text(a.props_before)), getprops(read_text(a.props))
+    pid0, pid1 = before.get(f"init.svc_debug_pid.{RADIO}", ""), props.get(f"init.svc_debug_pid.{RADIO}", "")
+    if props.get(f"init.svc.{RADIO}") != "running" or not pid0 or pid0 != pid1:
+        problems.append(f"{RADIO} {props.get(f'init.svc.{RADIO}', '')!r}, pid {pid0!r} then {pid1!r}")
+    for cmdline in ("/vendor/bin/hw/android.hardware.radio-service.ranchu", "com.android.phone"):
+        n = tombstones(crash + "\n" + log, cmdline)
+        if n:
+            problems.append(f"tombstones of {cmdline} x{n}")
+    dead = len(re.findall(r"ActivityManager: Process com\.android\.phone \(pid \d+\) has died", log))
+    anrs = len(re.findall(r"ActivityManager: ANR in com\.android\.phone\b", log))
+    if dead or anrs:
+        problems.append(f"com.android.phone: died x{dead}, ANR x{anrs}")
+    if re.search(r"Process: com\.android\.phone\b", crash):
+        problems.append("the crash log has a crash of com.android.phone")
+    for what in ("Can't parse", "Timeout for"):
+        n = len(re.findall(r"radio-service\.ranchu: .*" + re.escape(what), log))
+        if n:
+            problems.append(f"the radio HAL logged {what!r} x{n}")
+    for p in problems:
+        say(f"FAIL: {p}")
+    if problems:
+        return 1
+    for f in found:
+        say(f"calls: {f}")
+    say(f"calls: {RADIO} pid {pid1} since the stage's start")
     return 0
 
 
@@ -1774,6 +2153,172 @@ def check_ime_writes(path: str, since: int, now: int, uptime: float, zone: str) 
     return rc
 
 
+# ---- notifications ----
+
+LISTENER = "org.virtualandroidnext.notifications/org.virtualandroidnext.notifications.NotificationsListener"
+LISTENER_SHORT = "org.virtualandroidnext.notifications/.NotificationsListener"
+
+
+def host_notifications(path: str) -> list[dict]:
+    out = []
+    mark = "van-run-bridges: notification: "
+    for line in read_text(path).splitlines():
+        i = line.find(mark + "{")
+        if i < 0:
+            continue
+        try:
+            out.append(json.loads(line[i + len(mark):]))
+        except ValueError:
+            continue
+    return out
+
+
+FIELD = re.compile(r"^(\w+)(<=|>=|=)(.*)$", re.S)
+
+
+def field_matches(n: dict, name: str, op: str, value: str) -> bool:
+    if op == "=":
+        return str(n.get(name)) == value
+    got = n.get(name)
+    if not isinstance(got, (int, float)) or isinstance(got, bool):
+        return False
+    return got <= float(value) if op == "<=" else got >= float(value)
+
+
+def check_notification(path: str, kind: str, key: str | None, fields: list[str], after: int) -> int:
+    want = []
+    for f in fields:
+        m = FIELD.match(f)
+        if not m:
+            raise Usage(f"--field {f}: not NAME=VALUE, NAME<=N or NAME>=N")
+        if m.group(2) != "=":
+            try:
+                float(m.group(3))
+            except ValueError as e:
+                raise Usage(f"--field {f}: {m.group(3)!r} is no number") from e
+        want.append((m.group(1), m.group(2), m.group(3)))
+    got = host_notifications(path)[after:]
+    for n in got:
+        if n.get("kind") != kind or (key is not None and n.get("key") != key):
+            continue
+        if all(field_matches(n, name, op, v) for name, op, v in want):
+            say(f"the host got {json.dumps(n, ensure_ascii=False)}")
+            return 0
+    kinds = sorted({n.get("kind", "?") for n in got})
+    asked = ", ".join(name + op + v for name, op, v in want)
+    say(f"FAIL: no {kind}{' of ' + key if key else ''}{' with ' + asked if want else ''} among the host's "
+        f"{len(got)} notification calls after the first {after} ({', '.join(kinds) or 'none'})")
+    return 1
+
+
+def notification_value(path: str, kind: str, key: str, name: str) -> int:
+    for n in reversed(host_notifications(path)):
+        if n.get("kind") == kind and n.get("key") == key and name in n:
+            print(n[name])
+            return 0
+    return 1
+
+
+def png(width: int, height: int) -> bytes:
+    """An opaque RGB pattern of that size (32-pixel blocks, so it compresses) as a PNG"""
+    if not (0 < width <= 4096 and 0 < height <= 4096):
+        raise Usage(f"png {width} {height}: sides of 1 to 4096")
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # no filter
+        for x in range(width):
+            rows += bytes(((x // 32) * 37 % 256, (y // 32) * 59 % 256, 128))
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data) & 0xffffffff)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+
+
+def listener_state(text: str) -> tuple[bool, bool] | None:
+    """(allowed, user set) of the helper's listener for user 0; None without the lines."""
+    allowed = user_set = False
+    at = None
+    header = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "Allowed notification listeners:":
+            at, header = "allowed", True
+            continue
+        if line == "Has user set:":
+            at = "user_set"
+            continue
+        if line.startswith(("Approved uids", "All notification listeners")):
+            at = None
+            continue
+        if at == "allowed":
+            m = re.fullmatch(r"(.*) \(user: (\d+) isPrimary: (true|false)\)", line)
+            if m and m.group(2) == "0" and m.group(3) == "true":
+                if {LISTENER, LISTENER_SHORT} & {c.strip() for c in m.group(1).split(":")}:
+                    allowed = True
+        elif at == "user_set":
+            m = re.fullmatch(r"userId=0 value=\{(.*)\}", line)
+            if m and {LISTENER, LISTENER_SHORT} & {c.strip() for c in m.group(1).split(",")}:
+                user_set = True
+    return (allowed, user_set) if header else None
+
+
+def check_listener(path: str, allowed: str, user_set: str) -> int:
+    st = listener_state(read_text(path))
+    if st is None:
+        say("FAIL: no listeners' lines of the notification service")
+        return 1
+    want = (allowed == "yes", user_set == "yes")
+    say(f"the helper's listener: allowed {'yes' if st[0] else 'no'}, user set {'yes' if st[1] else 'no'}")
+    if st != want:
+        say(f"FAIL: wanted allowed {allowed}, user set {user_set}")
+        return 1
+    return 0
+
+
+def check_recents(path: str, absent: str) -> int:
+    visible = []
+    inside = False
+    for line in read_text(path).splitlines():
+        if line.strip().startswith("Visible recent tasks"):
+            inside = True
+            continue
+        if inside:
+            if line and not line.startswith("  "):
+                break
+            visible.append(line)
+    tasks = [l for l in visible if l.strip().startswith("* RecentTaskInfo #")]
+    found = [l.strip() for l in visible if absent in l]
+    say(f"Recents: {len(tasks)} visible tasks")
+    if found:
+        say(f"FAIL: {absent} among them: {found[0][:200]}")
+        return 1
+    return 0
+
+
+def check_launcher(paths: list[str], present: str, absent: str) -> int:
+    seen_present = 0
+    rc = 0
+    for path in paths:
+        try:
+            root = ElementTree.fromstring(read_text(path))
+        except ElementTree.ParseError as e:
+            say(f"{path}: not a screen ({e})")
+            continue
+        labels = {n.get("text", "") for n in root.iter("node")} | {n.get("content-desc", "") for n in root.iter("node")}
+        if present in labels:
+            seen_present += 1
+        if any(absent in label for label in labels):
+            say(f"FAIL: {absent} on the launcher ({path})")
+            rc = 1
+    say(f"the launcher's screens: {len(paths)}, {present} on {seen_present} of them")
+    if not seen_present:
+        say(f"FAIL: {present} on none of the launcher's screens: they are not its app list")
+        rc = 1
+    return rc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="op", required=True)
@@ -1812,6 +2357,19 @@ def main() -> int:
     p.add_argument("crash")
     p.add_argument("props0")
     p.add_argument("props1")
+    p.add_argument("--sim", choices=("on", "off"), default="off")
+    p = sub.add_parser("cellular-default")
+    p.add_argument("dumpsys")
+    p = sub.add_parser("cellular")
+    for name in ("--props", "--registry", "--addr", "--connectivity", "--dns", "--local", "--blob", "--dial",
+                 "--radio", "--sms", "--logcat", "--crash", "--props-before"):
+        p.add_argument(name, required=True)
+    p.add_argument("--external")
+    p = sub.add_parser("calls")
+    for name in ("--telecom", "--radio", "--host", "--runtime", "--logcat", "--crash", "--props-before", "--props",
+                 "--number", "--emergency"):
+        p.add_argument(name, required=True)
+    p.add_argument("--after", type=int, required=True)
     p = sub.add_parser("uwb")
     p.add_argument("logcat")
     p.add_argument("crash")
@@ -1894,6 +2452,33 @@ def main() -> int:
     p.add_argument("--now", type=int, required=True)
     p.add_argument("--uptime", type=float, required=True)
     p.add_argument("--zone", required=True)
+    p = sub.add_parser("notification")
+    p.add_argument("log")
+    p.add_argument("kind")
+    p.add_argument("--key")
+    p.add_argument("--field", action="append", default=[])
+    p.add_argument("--after", type=int, default=0)
+    p = sub.add_parser("notification-count")
+    p.add_argument("log")
+    p = sub.add_parser("notification-value")
+    p.add_argument("log")
+    p.add_argument("kind")
+    p.add_argument("--key", required=True)
+    p.add_argument("--name", required=True)
+    p = sub.add_parser("png")
+    p.add_argument("width", type=int)
+    p.add_argument("height", type=int)
+    p = sub.add_parser("listener")
+    p.add_argument("dumpsys")
+    p.add_argument("--allowed", choices=["yes", "no"], required=True)
+    p.add_argument("--user-set", choices=["yes", "no"], required=True)
+    p = sub.add_parser("recents")
+    p.add_argument("dumpsys")
+    p.add_argument("--absent", required=True)
+    p = sub.add_parser("launcher")
+    p.add_argument("xmls", nargs="+")
+    p.add_argument("--present", required=True)
+    p.add_argument("--absent", required=True)
     p = sub.add_parser("bluetooth-on")
     p.add_argument("dumpsys")
     p = sub.add_parser("bluetooth-enable")
@@ -1963,9 +2548,31 @@ def main() -> int:
         if a.op == "ime-writes":
             return check_ime_writes(a.dumpsys, a.since, a.now, a.uptime, a.zone)
         if a.op == "modem":
-            return check_modem(a.logcat, a.crash, a.props0, a.props1)
+            return check_modem(a.logcat, a.crash, a.props0, a.props1, a.sim)
+        if a.op == "cellular-default":
+            return check_cellular_default(a.dumpsys)
+        if a.op == "cellular":
+            return check_cellular(a)
+        if a.op == "calls":
+            return check_calls(a)
         if a.op == "uwb":
             return check_uwb(a.logcat, a.crash, a.props)
+        if a.op == "notification":
+            return check_notification(a.log, a.kind, a.key, a.field, a.after)
+        if a.op == "notification-count":
+            print(len(host_notifications(a.log)))
+            return 0
+        if a.op == "notification-value":
+            return notification_value(a.log, a.kind, a.key, a.name)
+        if a.op == "png":
+            print(base64.b64encode(png(a.width, a.height)).decode("ascii"))
+            return 0
+        if a.op == "listener":
+            return check_listener(a.dumpsys, a.allowed, a.user_set)
+        if a.op == "recents":
+            return check_recents(a.dumpsys, a.absent)
+        if a.op == "launcher":
+            return check_launcher(a.xmls, a.present, a.absent)
         if a.op == "bluetooth-on":
             return check_bluetooth_on(a.dumpsys)
         if a.op == "bluetooth-enable":

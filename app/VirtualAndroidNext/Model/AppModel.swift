@@ -463,6 +463,19 @@ final class AppModel: ObservableObject {
         settings.keyboard(for: instance) ?? .appDefault
     }
 
+    /// The Device features card's Notifications switch: kept in the
+    /// device's switches and applied at once to the device's running
+    /// Android (GuestSession.setNotifications); `authorized` is iOS's answer
+    /// (the caller asks it when the switch is turned on)
+    func setNotifications(_ on: Bool, authorized: Bool, for image: InstalledImage, session: GuestSession) {
+        var s = peripherals(for: image)
+        s.notifications = on
+        setPeripherals(s, for: image)
+        if session.configuration?.image == image.dir.lastPathComponent {
+            session.setNotifications(on, authorized: authorized)
+        }
+    }
+
     /// A choice of the instance's keyboard: kept in its device's settings,
     /// and the running guest of that instance gets it at once
     func setKeyboard(_ choice: GuestKeyboardChoice, for instance: String, session: GuestSession) {
@@ -470,6 +483,23 @@ final class AppModel: ObservableObject {
         d.keyboard = choice
         settings.devices[instance] = d
         if session.configuration?.image == instance { session.setKeyboard(choice) }
+    }
+
+    /// Where an instance's guest's outgoing calls go (by its installed
+    /// image's directory name): the device's choice (the Device features
+    /// card's Calls row and the guest screen's settings), simulated while
+    /// none was made
+    func outgoingCalls(for instance: String) -> GuestOutgoingCalls {
+        settings.device(instance).outgoingCalls ?? .appDefault
+    }
+
+    /// A choice of the instance's outgoing calls: kept in its device's
+    /// settings, and the running guest of that instance gets it at once
+    func setOutgoingCalls(_ choice: GuestOutgoingCalls, for instance: String, session: GuestSession) {
+        var d = settings.device(instance)
+        d.outgoingCalls = choice
+        settings.devices[instance] = d
+        if session.configuration?.image == instance { session.setOutgoingCalls(choice) }
     }
 
     func selectVMImage(_ image: InstalledImage) {

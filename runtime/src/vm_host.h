@@ -28,13 +28,19 @@ namespace van::runtime::vm {
 // each version's struct ends before the field the next one adds (version
 // 1's before vibrate, version 2's before fingerprint_request,
 // kHostKeyboardVersion - 1's before keyboard, version 4's before
-// bluetooth), the last one's is this runtime's
+// bluetooth, version 5's before cellular, kHostCallsVersion - 1's before
+// outgoing_calls, kHostNotificationsVersion - 1's before notifications),
+// the last one's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
 inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
 inline constexpr uint64_t kHostSizeV3 = offsetof(van_vm_host, keyboard);
 inline constexpr uint64_t kHostSizeV4 = offsetof(van_vm_host, bluetooth);
-inline constexpr uint64_t kHostSizeV5 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4, kHostSizeV5};
+inline constexpr uint64_t kHostSizeV5 = offsetof(van_vm_host, cellular);
+inline constexpr uint64_t kHostSizeV6 = offsetof(van_vm_host, outgoing_calls);
+inline constexpr uint64_t kHostSizeV7 = offsetof(van_vm_host, notifications);
+inline constexpr uint64_t kHostSizeV8 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0,           kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4,
+                                          kHostSizeV5, kHostSizeV6, kHostSizeV7, kHostSizeV8};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 // The version whose struct adds keyboard (van/vm.h), which is its first
 // field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
@@ -44,6 +50,19 @@ static_assert(kHostSizes[kHostKeyboardVersion - 1] == offsetof(van_vm_host, keyb
 // reads as 0 (no Bluetooth LE, the controller without a radio)
 inline constexpr uint32_t kHostBluetoothVersion = 5;
 static_assert(kHostSizes[kHostBluetoothVersion - 1] == offsetof(van_vm_host, bluetooth));
+// The version whose struct adds cellular: a caller of an earlier one
+// reads as 0 (no virtual SIM)
+inline constexpr uint32_t kHostCellularVersion = 6;
+static_assert(kHostSizes[kHostCellularVersion - 1] == offsetof(van_vm_host, cellular));
+// The version whose struct adds outgoing_calls and call_handoff: a caller
+// of an earlier one has simulated outgoing calls and no hand-off (an
+// emergency call fails at once)
+inline constexpr uint32_t kHostCallsVersion = 7;
+static_assert(kHostSizes[kHostCallsVersion - 1] == offsetof(van_vm_host, outgoing_calls));
+// The version that adds notifications and notification: a caller of an
+// earlier one reads as VAN_VM_NOTIFICATIONS_DEFAULT without a callback
+inline constexpr uint32_t kHostNotificationsVersion = 8;
+static_assert(kHostSizes[kHostNotificationsVersion - 1] == offsetof(van_vm_host, notifications));
 inline constexpr uint64_t kBtAdvertisementSizeV1 = sizeof(van_vm_bt_advertisement);
 // A GATT database's attributes, at most (each takes a handle at least)
 inline constexpr uint32_t kMaxBtAttributes = 0xffff;
@@ -67,9 +86,12 @@ inline constexpr uint64_t kHostSensors =
 // (kHostSensors), more than VAN_VM_MAX_CAMERAS cameras, a listed camera
 // with a facing other than 0 or 1, an orientation other than 0, 90, 180
 // or 270, no size, or a size that is odd, 0 or above VAN_VM_CAMERA_MAX_DIM
-// on a side, audio bits past the microphone's, a network other than 0
-// or 1, a keyboard other than VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST, or
-// a bluetooth other than 0 or 1 (1 without all three of its callbacks).
+// on a side, audio bits past the microphone's, a network or cellular
+// other than 0 or 1, outgoing_calls other than VAN_VM_OUTGOING_SIMULATED
+// or _HOST (_HOST without call_handoff), a keyboard other than
+// VAN_VM_KEYBOARD_DEFAULT, _HOST or _GUEST, a bluetooth other than 0 or 1
+// (1 without all three of its callbacks), or notifications other than
+// VAN_VM_NOTIFICATIONS_DEFAULT, _OFF or _ON (_ON without notification).
 bool copy_host(const van_vm_host& host, van_vm_host* out, std::string* why);
 
 // The host's Bluetooth LE pushes as the controller's (devices/bluetooth/

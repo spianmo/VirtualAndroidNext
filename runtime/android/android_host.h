@@ -4,7 +4,8 @@
 // van/vm.h) gets from it beyond the option file: the frames, the guest's
 // clipboard and its boot, the host side of the clipboard and the screen,
 // and the host's peripherals (van_vm_host: sensors, location, cameras,
-// audio, battery, fingerprint and its requests, Bluetooth LE). The extension keeps the renderer for the
+// audio, battery, fingerprint and its requests, Bluetooth LE, the modem's
+// calls). The extension keeps the renderer for the
 // life of the process (gfx/: one renderer per process), across guest
 // reboots and boots in the same process, each run's display given to it
 // before the run's guest runs; the rest is per run (runtime/README.md,
@@ -86,6 +87,39 @@ bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, ui
 // for another value. The process starts with VAN_VM_KEYBOARD_DEFAULT.
 bool set_keyboard(uint32_t keyboard);
 uint32_t keyboard();
+
+// The modem's calls (van/vm.h, van_vm_host version 7; runtime/README.md,
+// Host bridges: calls). Any thread, the host's callbacks included; they
+// never wait for the guest: the run's modem takes each on the device
+// models' event loop (the runtime log says what it did).
+// The guest's outgoing calls (enum van_vm_outgoing_calls) for the run in
+// progress, at once, and for every later run until the next call; false
+// for another value. The process starts with VAN_VM_OUTGOING_SIMULATED.
+bool set_outgoing_calls(uint32_t outgoing);
+uint32_t outgoing_calls();
+// A simulated incoming call from number ("" unknown; else '+' and up to 20
+// digits, or up to 20 digits): false without a run whose modem has the
+// virtual SIM registered, or for a bad number
+bool modem_incoming_call(std::string_view number);
+// The host's call of hand-off id (enum van_vm_handoff_state): false
+// without a run or for a bad state
+bool modem_handoff_state(uint32_t id, int32_t state);
+// Every simulated call's other side hangs up (a test host's): false
+// without a run
+bool modem_remote_hangup();
+
+// The guest's notifications (van/vm.h, enum van_vm_notifications) for the
+// run in progress, at once (or once its boot completed), and for every
+// later run until the next call: the run's worker (guest_notifications.h)
+// installs, allows or removes the notification helper, and with ON passes
+// its notifications to the run's host's notification(). Any thread, the
+// host's callbacks included; never waits for the guest. False for another
+// value. The process starts with VAN_VM_NOTIFICATIONS_DEFAULT.
+bool set_notifications(uint32_t notifications);
+uint32_t notifications();
+// A tap of the host's copy of the guest's notification key: to the run's
+// helper channel; false without a run or a channel up
+bool notification_open(std::string_view key);
 
 // Pushes of the host's peripherals to the run in progress (van/vm.h): any
 // thread, the host's callbacks included; never wait for the guest. False

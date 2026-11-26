@@ -126,21 +126,30 @@ final class DeviceSettingsTests: XCTestCase {
     // MARK: Device features
 
     /// Each row of the Device features card has a switch, the one of its
-    /// own name, and every switch of the settings has its row
+    /// own name, and every switch of the settings has its row; each is on
+    /// by default but Notifications, off until the user turns it on
     func testDeviceFeatureSwitchesAreTheirRowsOwn() throws {
         let all = try JSONSerialization.jsonObject(with: JSONEncoder().encode(GuestPeripheralSwitches())) as? [String: Bool]
         XCTAssertEqual(Set(try XCTUnwrap(all).keys), Set(DeviceFeatures.ID.allCases.map(\.rawValue)),
                        "a switch for every row, a row for every switch")
         XCTAssertEqual(Set(DeviceFeatures.switches.keys), Set(DeviceFeatures.ID.allCases), "every row has its switch")
+        let defaults = try XCTUnwrap(all)
         for (id, key) in DeviceFeatures.switches {
             var s = GuestPeripheralSwitches()
-            XCTAssertTrue(s[keyPath: key], "\(id) on by default")
-            s[keyPath: key] = false
+            let byDefault = id != .notifications
+            XCTAssertEqual(s[keyPath: key], byDefault, "\(id) \(byDefault ? "on" : "off") by default")
+            s[keyPath: key] = !byDefault
             let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Bool])
-            XCTAssertEqual(json.filter { !$0.value }.map(\.key), [id.rawValue], "\(id) writes its own switch")
+            XCTAssertEqual(json.filter { defaults[$0.key] != $0.value }.map(\.key), [id.rawValue],
+                           "\(id) writes its own switch")
             XCTAssertEqual(try JSONDecoder().decode(GuestPeripheralSwitches.self, from: JSONEncoder().encode(s)), s,
-                           "\(id) off read back")
+                           "\(id) changed read back")
         }
+        // a device saved before the switch: off; a value of the wrong type: off
+        let old = try JSONDecoder().decode(GuestPeripheralSwitches.self, from: Data(#"{"camera": true}"#.utf8))
+        XCTAssertFalse(old.notifications)
+        let odd = try JSONDecoder().decode(GuestPeripheralSwitches.self, from: Data(#"{"notifications": "yes"}"#.utf8))
+        XCTAssertFalse(odd.notifications)
     }
 
     /// A device's switches saved before the Speaker, Motion and Vibration
@@ -602,8 +611,11 @@ final class DeviceSettingsTests: XCTestCase {
         device.peripherals.network = false
         device.peripherals.vibration = false
         device.peripherals.autoFingerprint = false
+        device.peripherals.cellular = false
+        device.peripherals.notifications = true
         device.adbNetwork = AdbNetworkSettings(enabled: true)
         device.keyboard = .ios
+        device.outgoingCalls = .iPhone
         settings.devices["img"] = device
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -620,7 +632,7 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(Set(entry.keys), DeviceSettings.knownKeys)
         let switches = try XCTUnwrap(entry["peripherals"] as? [String: Any])
         XCTAssertEqual(Set(switches.keys), GuestPeripheralSwitches.knownKeys)
-        XCTAssertEqual(switches.count, 9)
+        XCTAssertEqual(switches.count, 11)
         // read back: no key of their own taken for an unknown one
         let read = try JSONDecoder().decode(AppSettings.self, from: written)
         XCTAssertEqual(read, settings)
@@ -643,6 +655,7 @@ final class DeviceSettingsTests: XCTestCase {
         changed.devices["img"]?.vcpus = 4
         changed.devices["img"]?.adbNetwork.enabled = false
         changed.devices["img"]?.keyboard = .android
+        changed.devices["img"]?.outgoingCalls = .simulated
         changed.statsOverlay = false
         let rewritten = try encoder.encode(changed)
         for keys in objectKeys(rewritten) {
@@ -652,10 +665,12 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(again, changed)
         let switchesAgain = try XCTUnwrap(again.devices["img"]?.peripherals)
         XCTAssertTrue(switchesAgain.camera && switchesAgain.speaker && switchesAgain.motion && switchesAgain.vibration
-            && switchesAgain.autoFingerprint)
-        XCTAssertFalse(switchesAgain.microphone || switchesAgain.location || switchesAgain.network)
+            && switchesAgain.autoFingerprint && switchesAgain.notifications)
+        XCTAssertFalse(switchesAgain.microphone || switchesAgain.location || switchesAgain.network
+            || switchesAgain.cellular)
         XCTAssertEqual(switchesAgain.unknown.values["keyboardNext"], .bool(true))
         XCTAssertEqual(again.devices["img"]?.keyboard, .android)
+        XCTAssertEqual(again.devices["img"]?.outgoingCalls, .simulated)
     }
 
     /// The keys of each object of a JSON text, in the order written

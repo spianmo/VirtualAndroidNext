@@ -48,6 +48,12 @@ Wi-Fi's connection, address, default network, DNS answer and HTTP replies,
 validated or not, wifi-validated (and another SSID, no lease, another
 default network, a cut body, an external fetch that failed, an unresolved
 name, a network not or partially validated, a captive portal mode not 0);
+the radio HAL with the virtual SIM (and the SIM absent); the virtual SIM's
+cellular stage (and no SIM, another network, out of service, no address
+on eth0, the Wi-Fi the default, no cellular network, an unresolved name, a
+cut body, a failed external fetch, no refused dial, a call left, a failed
+ISms call, an SMS error, the radio HAL started again, the phone's ANR and
+crash, a radio HAL tombstone) and its default-network check;
 the guest's keyboard: LatinIME's view shown or hidden on a field that asked
 for it (and a field that did not ask, the wrong expectation either way, no
 LatinIME), its "g" in its window's touchable region (and no input method
@@ -64,6 +70,7 @@ directory).
 """
 from __future__ import annotations
 
+import base64
 import datetime
 import os
 import struct
@@ -484,6 +491,113 @@ Historical operations
 
   setting: {IMMS_NAMES[0]} generation:5
 """
+
+
+FULL = "org.virtualandroidnext.notifications/org.virtualandroidnext.notifications.NotificationsListener"
+
+
+def listeners(allowed: str, user_set: str) -> str:
+    """The notification service's listener lines as API 37.0 r6 prints them."""
+    return ("    Allowed notification listeners:\n"
+            f"      {allowed} (user: 0 isPrimary: true)\n"
+            "    Approved uids for user 0: [10156]\n"
+            "    Has user set:\n"
+            f"      userId=0 value={{{user_set}}}\n"
+            "    All notification listeners (1) enabled for current profiles:\n")
+
+
+def launcher_screen(*labels: str) -> str:
+    nodes = "".join(f'<node text="{t}" content-desc="{t}" bounds="[0,0][10,10]"/>' for t in labels)
+    return f"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">{nodes}</hierarchy>"
+
+
+def notifications(d: Path) -> None:
+    lines = "\n".join([
+        "van-run-bridges: boot",
+        'van-run-bridges: notification: {"kind":"state","key":"","package":"","app":"","title":"","text":"",'
+        '"detail":"","flags":0,"reason":0,"count":0,"state":2,"time":0,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"-1|android|19|null|1000","package":"android",'
+        '"app":"Android System","title":"qwerty2 configured","text":"Keyboard layout set","detail":"","flags":3,'
+        '"reason":0,"count":0,"state":0,"time":1795663502615,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"0|com.android.shell|2020|t|2000",'
+        '"package":"com.android.shell","app":"Shell","title":"VAN \\"t\\"","text":"通知","detail":"","flags":0,'
+        '"reason":0,"count":0,"state":0,"time":1,"size":88}',
+        "van-run-bridges: notification: {broken",
+        'van-run-bridges: notification: {"kind":"opened","key":"-1|android|19|null|1000","package":"","app":"",'
+        '"title":"","text":"","detail":"sent","flags":0,"reason":0,"count":0,"state":0,"time":0,"size":88}',
+        'van-run-bridges: notification: {"kind":"posted","key":"0|com.android.shell|2020|i|2000",'
+        '"package":"com.android.shell","app":"Shell","title":"I","text":"i","detail":"","flags":0,'
+        '"reason":0,"count":0,"state":0,"time":1,"size":120,"image_size":4021,'
+        '"image_id":"0123456789abcdef0123456789abcdef","image_kind":1,"image_format":"png","image_width":144,'
+        '"image_height":72}',
+    ])
+    log = write(d, "kernel.log", lines + "\n")
+    expect("notification posted", 0, ["notification", log, "posted", "--key", "0|com.android.shell|2020|t|2000",
+                                      "--field", "app=Shell", "--field", "text=通知", "--field", 'title=VAN "t"',
+                                      "--field", "flags=0"], '"text": "通知"')
+    expect("notification of another field", 1, ["notification", log, "posted", "--key",
+                                                 "0|com.android.shell|2020|t|2000", "--field", "flags=2"],
+           "no posted")
+    expect("notification after its call", 1, ["notification", log, "posted", "--key=-1|android|19|null|1000",
+                                              "--after", "2"])
+    expect("notification opened", 0, ["notification", log, "opened", "--field", "detail=sent"])
+    expect("notification state", 0, ["notification", log, "state", "--field", "state=2"])
+    expect("notification bad field", 2, ["notification", log, "state", "--field", "state"])
+    expect("notification count", 0, ["notification-count", log], "5")
+    image = ["notification", log, "posted", "--key", "0|com.android.shell|2020|i|2000"]
+    expect("notification image", 0, image + ["--field", "image_kind=1", "--field", "image_format=png",
+                                             "--field", "image_width=144", "--field", "image_height=72",
+                                             "--field", "image_size<=65535", "--field", "image_size>=1"])
+    expect("notification image too wide", 1, image + ["--field", "image_width<=96"], "image_width<=96")
+    expect("notification image not big enough", 1, image + ["--field", "image_size>=5000"])
+    expect("notification image no number", 2, image + ["--field", "image_size<=many"])
+    expect("notification range of a text", 1, image + ["--field", "title>=1"])
+    expect("notification value", 0, ["notification-value", log, "posted", "--key", "0|com.android.shell|2020|i|2000",
+                                      "--name", "image_id"], "0123456789abcdef0123456789abcdef")
+    expect("notification value absent", 1, ["notification-value", log, "posted", "--key",
+                                             "0|com.android.shell|2020|t|2000", "--name", "image_id"])
+    # the test's PNG: its signature, IHDR (200 x 100, its CRC), pixels and end
+    global failures
+    rc, out = run("png", "200", "100")
+    data = base64.b64decode(out.strip()) if rc == 0 else b""
+    ok = (data[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", data[16:24]) == (200, 100) and
+          zlib.crc32(data[12:29]) & 0xffffffff == struct.unpack(">I", data[29:33])[0] and
+          len(zlib.decompress(data[41:41 + struct.unpack(">I", data[33:37])[0]])) == 100 * (1 + 200 * 3) and
+          data.endswith(b"IEND\xaeB`\x82"))
+    print(("ok   " if ok else "FAIL ") + "png 200 x 100")
+    failures += 0 if ok else 1
+    expect("png too large", 2, ["png", "5000", "1"])
+    allowed = write(d, "allowed.txt", listeners(FULL + ":com.example/com.example.L", FULL))
+    expect("listener allowed", 0, ["listener", allowed, "--allowed", "yes", "--user-set", "yes"])
+    expect("listener allowed, not wanted", 1, ["listener", allowed, "--allowed", "no", "--user-set", "yes"])
+    revoked = write(d, "revoked.txt", "    Allowed notification listeners:\n       (user: 0 isPrimary: true)\n"
+                                      "    Has user set:\n      userId=0 value={" + FULL + "}\n")
+    expect("listener turned off", 0, ["listener", revoked, "--allowed", "no", "--user-set", "yes"])
+    gone = write(d, "gone.txt", listeners("", ""))
+    expect("listener gone", 0, ["listener", gone, "--allowed", "no", "--user-set", "no"])
+    other = write(d, "other.txt", listeners(FULL, "").replace("user: 0 isPrimary: true", "user: 10 isPrimary: true"))
+    expect("listener of another user", 0, ["listener", other, "--allowed", "no", "--user-set", "no"])
+    expect("listener without the lines", 1, ["listener", write(d, "none.txt", "Can't find service\n"), "--allowed",
+                                             "no", "--user-set", "no"], "no listeners' lines")
+    recents = ("ACTIVITY MANAGER RECENT TASKS (dumpsys activity recents)\nmRecentsUid=10077\n  Recent tasks:\n"
+               "  * Recent #0: Task{1 #14 type=standard I=org.virtualandroidnext.notifications/.OpenActivity}\n"
+               "  * Recent #1: Task{2 #10 type=standard A=1000:com.android.settings}\n\n"
+               "  Visible recent tasks (most recent first):\n  * RecentTaskInfo #0: \n    id=10 userId=0\n"
+               "    baseIntent=Intent { cmp=com.android.settings/.SubSettings }\n")
+    expect("recents without the helper", 0, ["recents", write(d, "recents.txt", recents), "--absent",
+                                             "org.virtualandroidnext.notifications"], "1 visible tasks")
+    shown = recents + "  * RecentTaskInfo #1: \n    baseIntent=Intent { cmp=org.virtualandroidnext.notifications/.OpenActivity }\n"
+    expect("recents with the helper", 1, ["recents", write(d, "recents-2.txt", shown), "--absent",
+                                          "org.virtualandroidnext.notifications"], "among them")
+    a = write(d, "apps-1.xml", launcher_screen("Camera", "Clock", "Settings"))
+    b = write(d, "apps-2.xml", launcher_screen("WebView Shell"))
+    bad = write(d, "apps-3.xml", launcher_screen("App info", "VirtualAndroid notifications"))
+    expect("launcher without the helper", 0, ["launcher", a, b, "--present", "Settings", "--absent",
+                                              "VirtualAndroid notifications"])
+    expect("launcher with the helper", 1, ["launcher", a, bad, "--present", "Settings", "--absent",
+                                           "VirtualAndroid notifications"], "on the launcher")
+    expect("launcher not the app list", 1, ["launcher", b, "--present", "Settings", "--absent",
+                                            "VirtualAndroid notifications"], "not its app list")
 
 
 def main() -> int:
@@ -1085,6 +1199,211 @@ def main() -> int:
                but("--dns", write(d, "dns3.txt", "PING localhost. (127.0.0.1) 56(84) bytes of data.\n")) +
                ["--connectivity", validated], "not 10.0.2.2")
 
+        # the virtual SIM: the modem stage with it, and the cellular stage
+        sim_props = PROPS_PORTS.replace("[ABSENT]", "[LOADED]")
+        expect("modem: the virtual SIM", 0,
+               ["modem", ports_log, no_crash, ports_props, write(d, "props-sim-on.txt", sim_props), "--sim", "on"],
+               "gsm.sim.state LOADED")
+        expect("modem: the virtual SIM absent", 1, ["modem", ports_log, no_crash, ports_props, ports_props, "--sim", "on"],
+               "gsm.sim.state is 'ABSENT', not LOADED or READY")
+        cell_props = sim_props + ("[gsm.network.type]: [LTE]\n[gsm.operator.alpha]: [Virtual Network]\n"
+                                  "[gsm.operator.numeric]: [310260]\n[gsm.sim.operator.alpha]: [T-Mobile]\n"
+                                  "[gsm.sim.operator.numeric]: [310260]\n")
+        props_c = write(d, "cell-props.txt", cell_props)
+        registry = write(d, "cell-registry.txt", (
+            "last known state:\n  Phone Id=0\n    mCallState=0\n    mRingingCallState=0\n"
+            "    mServiceState={mVoiceRegState=0(IN_SERVICE), mDataRegState=0(IN_SERVICE), mChannelNumber=103, "
+            "mOperatorAlphaLong=Virtual Network, mOperatorAlphaShort=Virtual, mOperatorNumeric=310260}\n"))
+        eth0 = write(d, "cell-addr.txt", "5: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n"
+                                         "    inet 10.0.2.15/24 brd 10.0.2.255 scope global eth0\n")
+        cell_conn = ("Active default network: 101\n\nCurrent Networks:\n"
+                     "  NetworkAgentInfo{network{101}  handle{437197393933}  ni{MOBILE[LTE] CONNECTED extra: "
+                     "epc.tmobile.com} created=2026-11-26T02:40:44.805Z  lp{{InterfaceName: eth0 LinkAddresses: "
+                     "[ 10.0.2.15/24 ]}}\n")
+        conn_c = write(d, "cell-conn.txt", cell_conn)
+        radio = ("11-26 10:44:30.300  1247  1247 D RILJ    : [0207]> DIAL [PHONE0]\n"
+                 "11-26 10:44:30.310  1247  1262 D RILJ    : [0207]< DIAL  [PHONE0]\n"
+                 "11-26 10:44:45.510  1247  1572 D RILJ    : [0212]> SEND_SMS [PHONE0]\n"
+                 "11-26 10:44:45.513  1247  1572 D RILJ    : [0212]< SEND_SMS { mMessageRef = 4, mErrorCode = 0, "
+                 "mAckPdu = , {x-message-id:0}} [PHONE0]\n")
+        radio_c = write(d, "cell-radio.txt", radio)
+        sms_ok = write(d, "cell-sms.txt", "Result: Parcel(\t00000000    '....')\n")
+        cell = ["cellular", "--props", props_c, "--registry", registry, "--addr", eth0, "--connectivity", conn_c,
+                "--dns", dns, "--local", str(local), "--blob", str(blob), "--dial", registry, "--radio", radio_c,
+                "--sms", sms_ok, "--logcat", ports_log, "--crash", no_crash, "--props-before", props_c]
+        expect("cellular", 0, cell + ["--external", ext], "SMS: taken (message ref 4)")
+        expect("cellular-default", 0, ["cellular-default", conn_c], "the cellular network 101 is the default")
+        expect("cellular-default: the Wi-Fi's", 1, ["cellular-default", validated], "no connected cellular network")
+
+        def cell_but(opt: str, value: str) -> list[str]:
+            args = list(cell)
+            args[args.index(opt) + 1] = value
+            return args
+        expect("cellular: no SIM", 1, cell_but("--props", write(d, "cell-absent.txt", PROPS_PORTS)),
+               "gsm.sim.state is 'ABSENT'")
+        expect("cellular: another network", 1,
+               cell_but("--props", write(d, "cell-net.txt", cell_props.replace("[Virtual Network]", "[T-Mobile]"))),
+               "gsm.operator.alpha is 'T-Mobile'")
+        expect("cellular: out of service", 1, cell_but("--registry", write(d, "cell-oos.txt", (
+            "    mServiceState={mVoiceRegState=1(OUT_OF_SERVICE), mDataRegState=1(OUT_OF_SERVICE), "
+            "mOperatorAlphaLong=, mOperatorNumeric=}\n"))), "not in service")
+        expect("cellular: no address on eth0", 1,
+               cell_but("--addr", write(d, "cell-noaddr.txt", "5: eth0: <BROADCAST,MULTICAST> mtu 1500 state DOWN\n")),
+               "eth0 has no 10.0.2.15/24")
+        expect("cellular: the Wi-Fi the default", 1, cell_but("--connectivity", write(
+            d, "cell-wifi.txt", cell_conn.replace("Active default network: 101", "Active default network: 100"))),
+               "not the cellular 101")
+        expect("cellular: no cellular network", 1, cell_but("--connectivity", validated),
+               "no connected cellular network")
+        expect("cellular: an unresolved name", 1,
+               cell_but("--dns", write(d, "cell-dns.txt", "ping: unknown host localhost.\n")), "did not resolve")
+        expect("cellular: a cut body", 1, cell_but("--local", str(cut)), "of 102400 bytes")
+        expect("cellular: external failed", 1, cell + ["--external", write(d, "cell-ext.http", "")],
+               "HTTP from the internet")
+        expect("cellular: no dial answered", 1,
+               cell_but("--radio", write(d, "cell-radio-nodial.txt", radio.split("\n", 2)[2])),
+               "the radio log has no answered DIAL")
+        expect("cellular: the dial refused", 1, cell_but("--radio", write(d, "cell-radio-refused.txt", radio.replace(
+            "[0207]< DIAL  [PHONE0]\n", "[0207]< DIAL error 63 [PHONE0]\n"
+            "11-26 10:44:30.310  1247  1262 D RilRequest: [0207]< DIAL error: com.android.internal.telephony."
+            "CommandException: NO_NETWORK_FOUND ret= result={ when=-4m46s852ms what=4 }\n"))),
+               "a DIAL refused with ['NO_NETWORK_FOUND']")
+
+        # the calls stage: Telecom's five records, the radio log's call
+        # lists, the synthetic host's hand-offs, the runtime log
+        def tc(n: int, direction: str, events: list[str], code: str) -> str:
+            out = (f"  CallTC@{n} [Nov 26, 2026 11:43:51 AM]({direction} - "
+                   f"{'outgoing' if direction == 'MO' else 'incoming'})(User=UserHandle{{0}})\n"
+                   "  \t>>>Target PhoneAccount: ComponentInfo{com.android.phone/com.android.services.telephony."
+                   "TelephonyConnectionService}, 1, UserHandle{0} (T-Mobile)\n"
+                   "  \tTo address: tel:********23 Presentation: Allowed\n"
+                   "    11:43:51.604 - CREATED (com.android.server.telecomui;requestedAcct:none, selfMgd:false)"
+                   ":TSI.pC(cast)@AUo\n")
+            for i, e in enumerate(events):
+                extra = (f" (disconnected set explicitly> DisconnectCause [ Code: ({code}) Label: () ]):CSW.sDc"
+                         if e == "SET_DISCONNECTED" else " (set explicitly):CSW")
+                out += f"    11:43:5{i}.226 - {e}{extra}(cap)@AU0\n"
+            return out
+        telecom_calls = [
+            (1, "MO", ["SET_DIALING", "SET_DISCONNECTED"], "LOCAL"),  # the cellular stage's, before
+            (2, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL"),
+            (3, "MT", ["SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL"),
+            (4, "MT", ["SET_RINGING", "SET_DISCONNECTED"], "REJECTED"),
+            (5, "MO", ["SET_DIALING", "SET_DISCONNECTED"], "REMOTE"),
+            (6, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL"),
+            (7, "MO", ["SET_DIALING", "SET_DISCONNECTED"], "REMOTE"),
+        ]
+        telecom = "Call Log:\n" + "".join(tc(*c) for c in telecom_calls) + "\nCall Audio Route History:\n"
+        telecom_c = write(d, "calls-telecom.txt", telecom)
+
+        def calls_list(n: int, state: str, direction: str) -> str:
+            return (f"11-26 11:43:38.114  1192  1479 D RILJ    : [{n:04d}]< GET_CURRENT_CALLS {{[id=1,{state},"
+                    f"toa=129,norm,{direction},0,voc,noevp,,cli=1,,1,audioQuality=0] }} [PHONE0]\n")
+        calls_emergency = ("11-26 11:45:10.100  1192  1192 D RILJ    : [0230]> EMERGENCY_DIAL [PHONE0]\n"
+                           "11-26 11:45:10.140  1192  1479 D RILJ    : [0230]< EMERGENCY_DIAL  [PHONE0]\n")
+        calls_radio = (calls_list(201, "DIALING", "mo") + calls_list(202, "ALERTING", "mo") +
+                       calls_list(203, "ACTIVE", "mo") + calls_list(204, "INCOMING", "mt") +
+                       calls_list(205, "ACTIVE", "mt") + calls_emergency)
+        calls_radio_c = write(d, "calls-radio.txt", calls_radio)
+        calls_host = ("van-run-bridges: call: incoming +12025550142: sent\n"
+                      "van-run-bridges: call: incoming: sent\n"
+                      "van-run-bridges: call: hand-off 1 dial 2025550123 emergency 0\n"
+                      "van-run-bridges: call: hand-off 1: cancelled (ended)\n"
+                      "van-run-bridges: call: hand-off 2 dial 2025550123 emergency 0\n"
+                      "van-run-bridges: call: hand-off 2: the host's call dials\n"
+                      "van-run-bridges: call: hand-off 2: connected (active)\n"
+                      "van-run-bridges: call: hand-off 2 guest ended\n"
+                      "van-run-bridges: call: hand-off 3 dial 112 emergency 1\n"
+                      "van-run-bridges: call: hand-off 3: cancelled (ended)\n")
+        calls_host_c = write(d, "calls-host.txt", calls_host)
+        calls_rt = ("van-rt: android: modem: calls simulated; emergency numbers to the host\n"
+                    "van-rt: android: call hand-off 1: the guest dialled, to the host\n"
+                    "van-rt: android: modem: call 1 (outgoing, to the host, emergency): dialling (the HAL's "
+                    "emergency dial)\n"
+                    "van-rt: android: call hand-off 3: the guest dialled an emergency number, to the host\n")
+        calls_rt_c = write(d, "calls-runtime.txt", calls_rt)
+        calls = ["calls", "--telecom", telecom_c, "--after", "1", "--radio", calls_radio_c, "--host", calls_host_c,
+                 "--runtime", calls_rt_c, "--logcat", ports_log, "--crash", no_crash, "--props-before", ports_props,
+                 "--props", ports_props, "--number", "2025550123", "--emergency", "112"]
+        expect("calls", 0, calls, "calls: the cancelled hand-off: CallTC@5 MO SET_DIALING SET_DISCONNECTED (REMOTE)")
+
+        def calls_but(opt: str, value: str) -> list[str]:
+            args = list(calls)
+            args[args.index(opt) + 1] = value
+            return args
+        expect("calls: a call missing", 1, calls_but("--telecom", write(d, "calls-telecom-4.txt", "Call Log:\n" + "".join(
+            tc(*c) for c in telecom_calls[:6]))), "Telecom has 5 calls after CallTC@1, not 6")
+        expect("calls: the rejected call answered", 1, calls_but("--telecom", write(d, "calls-telecom-r.txt", (
+            "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:3]) +
+            tc(4, "MT", ["SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL") +
+            "".join(tc(*c) for c in telecom_calls[4:])))), "the unknown caller's call, rejected: Telecom's CallTC@4")
+        expect("calls: the cancelled hand-off active", 1, calls_but("--telecom", write(d, "calls-telecom-x.txt", (
+            "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:4]) +
+            tc(5, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "REMOTE") +
+            "".join(tc(*c) for c in telecom_calls[5:])))), "the cancelled hand-off: Telecom's CallTC@5")
+        expect("calls: the emergency call active", 1, calls_but("--telecom", write(d, "calls-telecom-e.txt", (
+            "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:6]) +
+            tc(7, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL")))), "the emergency call: Telecom's")
+        expect("calls: no alerting", 1, calls_but("--radio", write(d, "calls-radio-x.txt", calls_radio.replace(
+            "ALERTING", "DIALING"))), "no outgoing DIALING/mo -> ALERTING/mo -> ACTIVE/mo")
+        expect("calls: the incoming call never active", 1, calls_but("--radio", write(d, "calls-radio-i.txt", (
+            calls_radio.replace("[0205]< GET_CURRENT_CALLS {[id=1,ACTIVE", "[0205]< GET_CURRENT_CALLS {[id=1,INCOMING")))),
+               "no incoming INCOMING/mt -> ACTIVE/mt")
+        expect("calls: 112 as a plain DIAL", 1, calls_but("--radio", write(d, "calls-radio-plain.txt", (
+            calls_radio.replace("EMERGENCY_DIAL", "DIAL")))), "no EMERGENCY_DIAL")
+        expect("calls: the emergency dial refused", 1, calls_but("--radio", write(d, "calls-radio-ed.txt", (
+            calls_radio.replace("[0230]< EMERGENCY_DIAL  [PHONE0]", "[0230]< EMERGENCY_DIAL error 2 [PHONE0]")))),
+               "EMERGENCY_DIAL answered with an error")
+        expect("calls: the emergency dial unanswered", 1, calls_but("--radio", write(d, "calls-radio-eu.txt", (
+            calls_radio.replace("[0230]< EMERGENCY_DIAL  [PHONE0]\n", "")))), "EMERGENCY_DIAL has no answer")
+        expect("calls: no emergency form at the modem", 1, calls_but("--runtime", write(d, "calls-rt-ef.txt", (
+            calls_rt.replace(" (the HAL's emergency dial)", "")))), "no modem dial in the HAL's emergency form")
+        expect("calls: one hand-off", 1, calls_but("--host", write(d, "calls-host-1.txt", calls_host.replace(
+            "hand-off 2 dial 2025550123", "hand-off 2 dial 2025550124"))), "the host got 1 hand-offs of 2025550123, not 2")
+        expect("calls: the emergency number as an ordinary one", 1, calls_but("--host", write(d, "calls-host-e.txt", (
+            calls_host.replace("dial 112 emergency 1", "dial 112 emergency 0")))), "no hand-off of 112 as an emergency")
+        expect("calls: not cancelled", 1, calls_but("--host", write(d, "calls-host-c.txt", calls_host.replace(
+            "hand-off 1: cancelled (ended)", "hand-off 1: connected (active)"))), "hand-off 1 was not cancelled")
+        expect("calls: the guest's end not at the host", 1, calls_but("--host", write(d, "calls-host-g.txt", (
+            calls_host.replace("hand-off 2 guest ended\n", "")))), "the guest's end did not reach the host")
+        expect("calls: no incoming call", 1, calls_but("--host", write(d, "calls-host-n.txt", calls_host.replace(
+            "call: incoming +12025550142: sent\n", ""))), "the host sent no incoming call")
+        expect("calls: no unknown caller", 1, calls_but("--host", write(d, "calls-host-u.txt", calls_host.replace(
+            "van-run-bridges: call: incoming: sent\n", ""))), "the host sent no unknown caller's call")
+        expect("calls: a number in the runtime log", 1, calls_but("--runtime", write(d, "calls-rt-n.txt", (
+            calls_rt + "van-rt: android: modem: ATD2025550123; -> OK\n"))), "the runtime log has the number '2025550123'")
+        expect("calls: no plan", 1, calls_but("--runtime", write(d, "calls-rt-p.txt", calls_rt.split("\n", 1)[1])),
+               "no plan of the modem's calls")
+        expect("calls: the HAL started again", 1, calls_but("--props-before", write(d, "calls-before.txt", (
+            PROPS_PORTS.replace("[443]", "[401]")))), "pid '401' then '443'")
+        expect("calls: the HAL could not parse a line", 1, calls_but("--logcat", write(d, "calls-parse.txt", LOG_PORTS + (
+            "11-26 11:44:00.000   443   470 E radio-service.ranchu: AtChannel: Can't parse '+CRING: VOICE'\n"))),
+               "the radio HAL logged \"Can't parse\" x1")
+        expect("calls: the phone's ANR", 1, calls_but("--logcat", write(d, "calls-anr.txt", LOG_PORTS + (
+            "11-26 11:44:00.000   605  6060 E ActivityManager: ANR in com.android.phone\n"))),
+               "com.android.phone: died x0, ANR x1")
+        expect("calls: a radio HAL tombstone", 1, calls_but("--crash", write(d, "calls-tomb.txt", (
+            "11-26 11:44:00.000  2  2 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.radio-service.ranchu\n"))),
+               "tombstones of /vendor/bin/hw/android.hardware.radio-service.ranchu x1")
+        expect("cellular: a call left", 1, cell_but("--dial", write(d, "cell-call.txt", "    mCallState=2\n")),
+               "a call left after the dial")
+        expect("cellular: the SMS call failed", 1, cell_but("--sms", write(d, "cell-sms-x.txt", (
+            "Result: Parcel(\tffffffff 0000004c 00650053 ...'....L...S.e.')\n"))), "the ISms call failed")
+        expect("cellular: an SMS error", 1, cell_but("--radio", write(d, "cell-radio-smserr.txt", radio.replace(
+            "mErrorCode = 0", "mErrorCode = 38"))), "SEND_SMS answered with errors")
+        expect("cellular: the HAL started again", 1,
+               cell_but("--props-before", write(d, "cell-before.txt", cell_props.replace("[443]", "[401]"))),
+               "pid '401' then '443'")
+        expect("cellular: the phone's ANR", 1, cell_but("--logcat", write(d, "cell-anr.txt", LOG_PORTS + (
+            "11-26 10:46:00.000   605  6060 E ActivityManager: ANR in com.android.phone\n"))), "ANR x1")
+        expect("cellular: the phone crashed", 1, cell_but("--crash", write(d, "cell-crash.txt", (
+            "11-26 10:46:00.000  1247  1247 E AndroidRuntime: FATAL EXCEPTION: main\n"
+            "11-26 10:46:00.000  1247  1247 E AndroidRuntime: Process: com.android.phone, PID: 1247\n"))),
+               "a crash of com.android.phone")
+        expect("cellular: a radio HAL tombstone", 1, cell_but("--crash", write(d, "cell-tomb.txt", (
+            "11-26 10:46:00.000  2  2 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.radio-service.ranchu\n"))),
+               "tombstones of the radio HAL x1")
+
         try:
             from PIL import Image
         except ImportError:
@@ -1111,6 +1430,8 @@ def main() -> int:
                    "not the fix")
             expect("photo without a position", 1, ["photo", str(full), "--lat", "51.477928", "--lon", "-0.001545"],
                    "no position in its EXIF")
+    with tempfile.TemporaryDirectory(dir=scratch or None) as tmp:
+        notifications(Path(tmp))
     print(f"{failures} failures")
     return 1 if failures else 0
 

@@ -14,7 +14,12 @@
 // (stop, then the caller's start once stopped), the renderer's readback,
 // a session log and the log bundle; ADB over the network while Android
 // runs in the foreground (GuestAdbNetwork); the guest paused while the app
-// is in the background (GuestPause.swift).
+// is in the background (GuestPause.swift); the guest's calls (where its
+// outgoing calls go, at the start and live: van_vm_modem_set_outgoing_calls();
+// a simulated incoming call; the hand-offs to the iPhone and their in-call
+// state line: GuestCallBridge); Android's notifications in iOS's
+// Notification Centre while Android's screen does not show, their taps
+// back to Android (GuestNotifications).
 // The guest's callbacks come on its threads and reach the main
 // thread through CallbackBox. A build without VanVM (a core without the
 // guest's frameworks for its SDK) has no guest: a start fails and says so.
@@ -140,6 +145,9 @@ struct GuestConfiguration: Equatable, Sendable {
     /// AppModel.keyboard(for:); nil: none, van/vm.h's
     /// VAN_VM_KEYBOARD_DEFAULT, the guest's setting left as it is)
     var keyboard: GuestKeyboardChoice?
+    /// Where the guest's outgoing calls go at the start (the app gives the
+    /// instance's, AppModel.outgoingCalls(for:))
+    var outgoingCalls = GuestOutgoingCalls.appDefault
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
@@ -235,12 +243,22 @@ final class GuestSession: ObservableObject {
     /// nil for a start without one (the macOS viewer's: the runtime leaves
     /// the guest's setting alone); the app's starts always give one
     @Published private(set) var keyboard: GuestKeyboardChoice?
+    /// Where the guest's outgoing calls go: the start's, then each change
+    /// (setOutgoingCalls())
+    @Published private(set) var outgoingCalls = GuestOutgoingCalls.appDefault
+    /// The call handed to the iPhone, as the in-call state line shows it
+    /// (GuestCallBridge); nil without one
+    @Published private(set) var callStatus: GuestCallStatus?
     /// Seconds of the guest's sound the speaker played since the last
     /// start (its frames that were not silent; updated each second while
     /// the guest runs)
     @Published private(set) var soundSeconds: Double = 0
     private var soundBase: Double = 0
     private var soundWatch: Task<Void, Never>?
+    /// The notification helper's state in the running Android (its
+    /// van_vm_notification STATE), .none without one
+    @Published private(set) var notificationsLink = GuestNotificationsLink.none
+    @Published private(set) var notificationsDetail = ""
     /// The host's peripherals (README.md, Host bridges)
     let bridges: GuestBridges
     /// The guest's files (GuestStorage.swift): the guest's while it is made
@@ -277,6 +295,13 @@ final class GuestSession: ObservableObject {
     // what the guest screen reported last (guestScreen(shown:phase:))
     private var screenShown = false
     private var screenPhase = GuestAppPhase.background
+    // the guest screen is up (whatever is over it): Android's screen shows
+    // while it is and the app is active (no notification copies then)
+    private var screenUp = false
+    // a tap of one of Android's notifications not passed yet (its channel
+    // not up yet): retried until it is, for a while
+    private var pendingOpen: (key: String, until: Date)?
+    private var openRetry: Task<Void, Never>?
     private var startedAt: Date?
     private var framesShown = 0
     // frames reach the display only in the foreground. The last frame that
@@ -318,8 +343,21 @@ final class GuestSession: ObservableObject {
         bridges.haptics.onPlay = { [weak self] n in self?.vibrations = n }
         bridges.haptics.onLog = { [weak self] line in self?.log(line) }
         bridges.fingerprint.onLog = { [weak self] line in self?.log(line) }
+        bridges.calls.onLog = { [weak self] line in self?.log(line) }
+        bridges.calls.onStatus = { [weak self] status in self?.callStatus = status }
         adbNetwork.onLog = { [weak self] line in self?.log(line) }
         adbNetwork.onQuestion = { [weak self] _ in self?.reportPresence() }
+        bridges.notifications.onLog = { [weak self] line in self?.log(line) }
+        bridges.notifications.onLink = { [weak self] link, detail in
+            self?.notificationsLink = link
+            self?.notificationsDetail = detail
+            if link == .connected { self?.retryOpen() }
+        }
+#if os(iOS)
+        let center = GuestSystemNotificationCenter()
+        center.onLog = { [weak self] line in self?.log(line) }
+        bridges.notifications.center = center
+#endif
     }
 
     // ---- lifecycle ----
@@ -379,6 +417,7 @@ final class GuestSession: ObservableObject {
         guard !isActive else { return }
         configuration = config
         keyboard = config.keyboard
+        outgoingCalls = config.outgoingCalls
         bootSeconds = nil
         presentedSinceStart = false
         vibrations = 0
@@ -494,9 +533,11 @@ final class GuestSession: ObservableObject {
         bridges.begin(plan)
         bridges.haptics.begin(playing: plan.vibration)
         bridges.fingerprint.begin(enabled: plan.fingerprintRequests)
+        // the plan has them only with iOS's permission (settle())
+        bridges.notifications.setAuthorized(plan.notifications)
         // the keyboard as it is now (a change while the instance was
         // prepared included)
-        var host = bridges.makeHost(plan, keyboard: keyboard)
+        var host = bridges.makeHost(plan, keyboard: keyboard, outgoingCalls: outgoingCalls)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
             fail(GuestFailure(peripherals: Self.text(error)))
             return
@@ -510,6 +551,7 @@ final class GuestSession: ObservableObject {
         peripheralPlan = plan
         log("host peripherals: \(plan.summary)" + (plan.notes.isEmpty ? "" : "; " + plan.notes.joined(separator: "; ")))
         log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))  // i18n-verbatim: the session log
+        log("calls: outgoing \(outgoingCalls.logName); emergency numbers with the iPhone")
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
             fail(GuestFailure(runtime: Self.text(error)))
@@ -526,6 +568,7 @@ final class GuestSession: ObservableObject {
         var c = config
         c.peripherals = GuestPeripheralSwitches()
         c.keyboard = nil
+        c.outgoingCalls = .appDefault
         return c
     }
 
@@ -542,6 +585,45 @@ final class GuestSession: ObservableObject {
         bridges.sink?.keyboard(choice)
     }
 
+    /// Where the guest's outgoing calls go from now on: the guest made gets
+    /// it through the bridges' sink (van_vm_modem_set_outgoing_calls(): its
+    /// run in progress at once, and the later runs of its start); before
+    /// the boot, the boot takes it
+    func setOutgoingCalls(_ choice: GuestOutgoingCalls) {
+        guard choice != outgoingCalls else { return }
+        outgoingCalls = choice
+        log("calls: outgoing \(choice.logName)")
+        bridges.sink?.outgoingCalls(choice)
+    }
+
+    /// A simulated incoming call from `number` ("": an unknown caller; else
+    /// '+' and up to 20 digits, spaces and dashes left out): false when the
+    /// run's modem cannot take it (Android does not run, the virtual SIM is
+    /// off or not registered, another call rings or is being set up, 7
+    /// calls, a bad number)
+    @discardableResult
+    func simulateIncomingCall(_ number: String) -> Bool {
+        let n = GuestSession.dialable(number)
+        guard phase == .running, let n, let sink = bridges.sink else {
+            log("calls: a simulated incoming call not made (Android not running, or a bad number)")
+            return false
+        }
+        let ok = sink.incomingCall(n)
+        log("calls: a simulated incoming call " + (ok ? "offered"
+            : "refused (no virtual SIM registered, a call rings or is being set up, or 7 calls)"))  // i18n-verbatim: the session log
+        return ok
+    }
+
+    /// A number as the modem takes it: spaces, dashes, dots and brackets
+    /// left out; '+' first and up to 20 digits, or empty; nil otherwise
+    nonisolated static func dialable(_ number: String) -> String? {
+        let kept = number.filter { !" -.()\u{00A0}".contains($0) }
+        let digits = kept.hasPrefix("+") ? kept.dropFirst() : Substring(kept)
+        if kept.hasPrefix("+"), digits.isEmpty { return nil }
+        guard digits.count <= 20, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return kept
+    }
+
 #if canImport(VanVM)
     /// Frees the guest: the bridges' pushes end and their audio stops first
     private func destroyGuest() {
@@ -550,6 +632,7 @@ final class GuestSession: ObservableObject {
         bridges.stopAll()
         bridges.haptics.end()
         bridges.fingerprint.end()
+        bridges.calls.end()
         bridges.audio.stopAllNow()
         sink?.invalidate()
         sink = nil
@@ -730,6 +813,11 @@ final class GuestSession: ObservableObject {
         bridges.stopAll()
         bridges.haptics.end()
         bridges.fingerprint.end()
+        bridges.calls.end()
+        bridges.notifications.endRun()
+        openRetry?.cancel()
+        openRetry = nil
+        pendingOpen = nil
     }
 
     /// The guest screen is up with no sheet or alert of its own over it
@@ -739,6 +827,71 @@ final class GuestSession: ObservableObject {
         screenShown = screen
         screenPhase = phase
         reportPresence()
+        reportVisible()
+    }
+
+    /// The guest screen appeared (true) or went away: Android's screen
+    /// shows while it is up and the app is active, whatever sheet is over it
+    func guestScreen(up: Bool) {
+        screenUp = up
+        reportVisible()
+    }
+
+    private func reportVisible() {
+        bridges.notifications.setVisible(screenUp && screenPhase == .active)
+    }
+
+    /// Android's notifications to iOS from now on (the Device features
+    /// switch, applied at once; iOS's permission asked by the caller): the
+    /// running Android installs and allows its helper, or removes it
+    func setNotifications(_ on: Bool, authorized: Bool) {
+        bridges.notifications.setAuthorized(authorized)
+        guard isActive, var plan = peripheralPlan else { return }
+        let want = on && authorized && GuestBridges.notificationsOffered
+        guard plan.notifications != want else { return }
+        plan.notifications = want
+        peripheralPlan = plan
+        log("notifications: \(want ? "on" : "off") (the switch, at once)")
+        bridges.sink?.notifications(want)
+    }
+
+    /// A tap of the copy of Android's notification key in iOS's
+    /// Notification Centre (the app's delegate, GuestNotificationTaps): to
+    /// the running Android, which fires its content intent; retried for
+    /// 30 s while the helper's channel comes up (Android resuming)
+    func openNotification(_ key: String) {
+        guard isActive else {
+            log("notifications: a tap without Android running: nothing to open")
+            return
+        }
+        pendingOpen = (key, Date().addingTimeInterval(30))
+        retryOpen()
+    }
+
+    private func retryOpen() {
+        guard let p = pendingOpen else { return }
+        if bridges.sink?.notificationOpen(p.key) == true {
+            log("notifications: tap passed to Android")
+            pendingOpen = nil
+            openRetry?.cancel()
+            openRetry = nil
+            return
+        }
+        if Date() >= p.until {
+            log("notifications: the tap did not reach Android within 30 s")
+            pendingOpen = nil
+            return
+        }
+        guard openRetry == nil else { return }
+        openRetry = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.pendingOpen != nil else { return }
+                self.openRetry = nil
+                self.retryOpen()
+                return
+            }
+        }
     }
 
     /// The screen counts as covered while ADB over the network asks too:
@@ -1163,6 +1316,31 @@ final class VMPeripheralSink: GuestPeripheralSink, @unchecked Sendable {
 
     func keyboard(_ choice: GuestKeyboardChoice) {
         with { _ = van_vm_set_keyboard($0, choice.vmValue) }
+    }
+
+    func outgoingCalls(_ choice: GuestOutgoingCalls) {
+        with { _ = van_vm_modem_set_outgoing_calls($0, choice.vmValue) }
+    }
+
+    func incomingCall(_ number: String) -> Bool {
+        var ok = false
+        with { vm in ok = number.withCString { van_vm_modem_incoming_call(vm, $0) } == 0 }
+        return ok
+    }
+
+    func handoffState(id: UInt32, _ state: GuestHandoffState) {
+        with { _ = van_vm_modem_handoff_state($0, id, state.rawValue) }
+    }
+
+    func notifications(_ on: Bool) {
+        let mode = on ? VAN_VM_NOTIFICATIONS_ON : VAN_VM_NOTIFICATIONS_OFF
+        with { _ = van_vm_set_notifications($0, UInt32(mode.rawValue)) }
+    }
+
+    func notificationOpen(_ key: String) -> Bool {
+        var ok = false
+        with { vm in ok = key.withCString { van_vm_notification_open(vm, $0) } == 0 }
+        return ok
     }
 
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int {

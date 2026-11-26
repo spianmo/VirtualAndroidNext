@@ -11,9 +11,15 @@
 // device's biometrics (Touch ID's devices: Touch ID automatically); its
 // state line says when iOS's Settings refuse them to the app, when they
 // are not set up and when the device has none. Bluetooth (LE devices
-// only, through the host's central) is the last switch. Under the switches the
+// only, through the host's central) comes after it, and Notifications to
+// iPhone (last; off by default) applies at once: turning it on asks iOS
+// for the notification permission then, and its state line also says
+// when the user turned Android's helper off in Android's Settings. Under
+// the switches the
 // Keyboard row (DeviceFeatures.keyboard): the iOS keyboard or Android's
-// own (the default), taken at once (AppModel.setKeyboard). The features
+// own (the default), taken at once (AppModel.setKeyboard); then the Calls
+// row (DeviceCallsRow: simulated or with the iPhone, taken at once,
+// AppModel.setOutgoingCalls; the in-call state line). The features
 // without a switch are the rows of the card under it (statusRows).
 import CoreMotion
 import LocalAuthentication
@@ -28,6 +34,8 @@ struct DeviceFeature: Identifiable {
         /// Face ID or Touch ID set up and allowed for the app
         case biometrics
         case bluetooth
+        /// The app's notifications
+        case notifications
     }
 
     /// The row's accessibility identifiers: device.peripheral.<id>
@@ -76,9 +84,17 @@ struct DeviceFeature: Identifiable {
                           footnote: Text("""
                               Android's Wi-Fi reaches the internet through this \(host)'s connection. Its captive \
                               portal detection is off, so the Wi-Fi validates and stays connected also where Google \
-                              cannot be reached. Off: Android has no network.
+                              cannot be reached. Off: Android's Wi-Fi finds no network (the Virtual SIM's mobile \
+                              data stays while it is on).
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
+            DeviceFeature(id: .cellular, systemImage: "antenna.radiowaves.left.and.right", title: Text("Virtual SIM"),
+                          footnote: Text("""
+                              Android has a virtual SIM, its mobile data through this \(host)'s connection. Its \
+                              calls are simulated or made with this \(host) (Calls, below); it sends no SMS: a \
+                              message goes nowhere. Off: no SIM.
+                              """, comment: "Device features; the host device's model"),
+                          inUse: { $0.cellular }),
             DeviceFeature(id: .vibration, systemImage: "iphone.radiowaves.left.and.right", title: Text("Vibration"),
                           footnote: Text("""
                               Android's vibrations play as this \(host)'s haptics, its keyboard's key presses as \
@@ -110,6 +126,18 @@ struct DeviceFeature: Identifiable {
                               Bluetooth is on and finds nothing.
                               """, comment: "Device features; the host device's model"),
                           permission: .bluetooth, inUse: { $0.bluetooth }),
+            DeviceFeature(id: .notifications, systemImage: "bell.badge.fill",
+                          title: Text("Notifications to \(host)", comment: "Device features; the host device's model"),
+                          footnote: Text("""
+                              Android's notifications appear in this \(host)'s Notification Centre while Android's \
+                              screen is not open, grouped by app; tapping one opens it in Android. For this, a \
+                              helper app, VirtualAndroid notifications, is installed in Android and allowed to read \
+                              its notifications: it has no icon on Android's home screen, but Android's Settings \
+                              list it under Apps and Notification access. They arrive only while Android runs: \
+                              iOS suspends this app in the background, and Android pauses soon after you leave \
+                              it. Off: the helper is removed. Applies at once.
+                              """, comment: "Device features; the host device's model"),
+                          permission: .notifications, inUse: { $0.notifications }),
         ]
     }
 }
@@ -132,6 +160,9 @@ struct DeviceFeaturesCard: View {
     /// (GuestFingerprint), read in refresh(): an LAContext's query is a
     /// call to the system, too slow for every redraw
     @State private var fingerprint: (state: GuestBiometrics, type: LABiometryType) = (.none, .none)
+    /// iOS's answer for the app's notifications (read in refresh(), and
+    /// asked when the Notifications switch is turned on)
+    @State private var notificationPermission = GuestPermission.undecided
 
     private var host: String { UIDevice.current.localizedModel }
 
@@ -151,6 +182,13 @@ struct DeviceFeaturesCard: View {
                 KeyboardRow(host: host, selection: Binding(
                     get: { DeviceFeatures.keyboard(model.device(for: image)) },
                     set: { model.setKeyboard($0, for: image.dir.lastPathComponent, session: guest) }))
+            }
+            .padding(.top, 6)
+            Card {
+                // the calls (UI/GuestCallsViews.swift)
+                DeviceCallsRow(host: host, selection: Binding(
+                    get: { model.outgoingCalls(for: image.dir.lastPathComponent) },
+                    set: { model.setOutgoingCalls($0, for: image.dir.lastPathComponent, session: guest) }))
             }
             .padding(.top, 6)
             Card {
@@ -176,6 +214,19 @@ struct DeviceFeaturesCard: View {
         let device = GuestFingerprintAuto.biometrics()
         biometryType = device.type == .touchID ? .touchID : .faceID
         fingerprint = device
+        Task { notificationPermission = await GuestNotificationPermission.current() }
+    }
+
+    /// The Notifications switch: iOS's permission asked when it is turned
+    /// on, then applied at once (AppModel.setNotifications)
+    private func setNotifications(_ on: Bool) {
+        let image = image
+        Task {
+            var p = await GuestNotificationPermission.current()
+            if on, p == .undecided { p = await GuestNotificationPermission.request() }
+            notificationPermission = p
+            model.setNotifications(on, authorized: p == .granted, for: image, session: guest)
+        }
     }
 
     @ViewBuilder
@@ -185,6 +236,10 @@ struct DeviceFeaturesCard: View {
             ToggleRow(systemImage: feature.systemImage, title: feature.title,
                       isOn: Binding(get: { model.peripherals(for: image)[keyPath: key] },
                                     set: { on in
+                                        if feature.id == .notifications {
+                                            setNotifications(on)
+                                            return
+                                        }
                                         var s = model.peripherals(for: image)
                                         s[keyPath: key] = on
                                         model.setPeripherals(s, for: image)
@@ -209,6 +264,23 @@ struct DeviceFeaturesCard: View {
         let state = feature.permission == .biometrics
             ? DeviceFeatures.state(on: on, biometrics: capabilities?.biometrics ?? .available, inUse: inUse)
             : DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission), inUse: inUse)
+        let android = feature.id == .notifications
+            ? DeviceFeatures.notificationsLine(on: on, inUse: inUse, link: guest.notificationsLink) : nil
+        switch android {
+        case .offInAndroidSettings?:
+            StatusLine("Turned off in Android Settings", systemImage: "exclamationmark.triangle.fill",
+                       tint: Theme.warning)
+                .accessibilityIdentifier(id)
+        case .unavailable?:
+            StatusLine("Not available in this Android", systemImage: "info.circle", tint: .secondary)
+                .accessibilityIdentifier(id)
+        case nil:
+            line(state, id: id)
+        }
+    }
+
+    @ViewBuilder
+    private func line(_ state: DeviceFeatures.State, id: String) -> some View {
         switch state {
         case .none:
             EmptyView()
@@ -266,6 +338,7 @@ struct DeviceFeaturesCard: View {
         case .bluetooth: return capabilities.hasBluetooth ? permissions.bluetooth : nil
         // the device's biometrics' own states (DeviceFeatures.state(on:biometrics:inUse:))
         case .biometrics: return nil
+        case .notifications: return capabilities.notifications ? notificationPermission : nil
         }
     }
 
@@ -279,8 +352,6 @@ struct DeviceFeaturesCard: View {
              Text("Android's copies reach iOS; the guest screen's settings paste iOS's text into Android")),
             ("timezone", "clock.fill", Text("Time zone"),
              Text("Follows this \(host)'s, set at each start", comment: "Device features; the host device's model")),
-            ("cellular", "antenna.radiowaves.left.and.right", Text("Cellular"),
-             Text("No SIM: the modem answers, without a carrier")),
         ]
     }
 
