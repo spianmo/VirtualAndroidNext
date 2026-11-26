@@ -1094,11 +1094,34 @@ void HciController::handle_l2cap(Link& link, uint16_t cid, const uint8_t* p, siz
     }
 }
 
+void HciController::le_make_room()
+{
+    if (peers_.size() < std::max<size_t>(options_.peer_limit, 1)) return;
+    auto listed = [&](uint64_t id) {
+        if (!addresses_.known(id)) return false;
+        const Address a = addresses_.address(id);
+        if (le_connecting_ && create_.policy == 0 && create_.peer == a) return true;
+        return std::any_of(accept_list_.begin(), accept_list_.end(), [&](const auto& e) { return e.second == a; });
+    };
+    auto stalest = peers_.end();
+    for (auto it = peers_.begin(); it != peers_.end(); ++it) {
+        if (stalest != peers_.end() && it->second.seen >= stalest->second.seen) continue;
+        if (link_of(it->first) || create_.asked.count(it->first) || listed(it->first)) continue;
+        stalest = it;
+    }
+    if (stalest == peers_.end()) return;  // all kept: over the limit for now
+    addresses_.forget(stalest->first);
+    seen_.erase(stalest->first);
+    peers_.erase(stalest);
+}
+
 void HciController::le_advertisement(const Advertisement& a)
 {
     std::unique_lock lock(mu_);
     if (stopped_ || !options_.le_host || a.peripheral == 0) return;
+    if (!peers_.count(a.peripheral)) le_make_room();
     Peer& peer = peers_[a.peripheral];
+    peer.seen = ++advertisements_;
     if (!a.name.empty()) {
         peer.name = a.name;
         if (Link* l = link_of(a.peripheral)) l->att->set_name(a.name);
@@ -1115,14 +1138,16 @@ void HciController::le_advertisement(const Advertisement& a)
         addresses_ = AddressMap(salt ? salt : 0x5eedull);
         salted_ = true;
     }
+    const bool made = !addresses_.known(a.peripheral);
     const Address address = addresses_.address(a.peripheral);
+    if (made) le_candidates();  // a listed address seen (again)
     if (scan_filter_ & 1) {  // accept list only
         const bool listed = std::any_of(accept_list_.begin(), accept_list_.end(), [&](const auto& e) {
             return (e.first == 0x01 || e.first == 0x03) && e.second == address;
         });
-        if (!listed) return;
+        if (!listed) return flush(lock);
     }
-    if (filter_duplicates_ && !seen_.insert(a.peripheral).second) return;
+    if (filter_duplicates_ && !seen_.insert(a.peripheral).second) return flush(lock);
     const bool active = scan_type_ == 1;
     const AdvertisingData d = build_advertising_data(a, active);
     std::vector<uint8_t> key = d.adv;
@@ -1131,7 +1156,7 @@ void HciController::le_advertisement(const Advertisement& a)
     if (scheduler_) {
         const uint64_t now = scheduler_->clock().now_ns();
         if (peer.reported_once && key == peer.reported && now - peer.reported_ns < options_.report_coalesce_ns) {
-            return;
+            return flush(lock);
         }
         peer.reported_ns = now;
     }

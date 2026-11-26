@@ -222,6 +222,14 @@ Address AddressMap::address(uint64_t peripheral)
     }
 }
 
+void AddressMap::forget(uint64_t peripheral)
+{
+    auto it = by_id_.find(peripheral);
+    if (it == by_id_.end()) return;
+    by_address_.erase(it->second);
+    by_id_.erase(it);
+}
+
 uint64_t AddressMap::peripheral(const Address& address) const
 {
     auto it = by_address_.find(address);

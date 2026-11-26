@@ -8,10 +8,11 @@
 // includes, the CCCDs added, malformed lists refused); every ATT request
 // against a fake host GATT (discovery, reads and long reads, writes,
 // prepared writes, CCCDs, notifications and indications, the MTU, errors,
-// one request at a time, a changed database); and the controller with a
-// fake host: the scan and its reports, filter duplicates, the accept list,
-// LE Create Connection through the accept list, its cancel and a host's
-// failure, the link's commands, ACL with Number Of Completed Packets and
+// one request at a time, a changed database, also in the middle of
+// requests and long writes); and the controller with a fake host: the
+// scan and its reports, filter duplicates, the accept list, LE Create
+// Connection through the accept list, its cancel and a host's failure, the
+// peers it keeps (at most 1024), the link's commands, ACL with Number Of Completed Packets and
 // L2CAP fragments both ways, LE signalling and SMP refused, Disconnect
 // both ways, a reset's and the transport's offs, a disconnect in the
 // middle of an operation, and teardown with host threads pushing.
@@ -464,6 +465,13 @@ TEST(address_map)
     CHECK(other.address(1) != m.address(1));  // another salt, another address
     AddressMap same(0x1234);
     CHECK(same.address(7) == m.address(7));
+    // forgotten: unknown both ways, the same again when made again
+    const Address seven = m.address(7);
+    m.forget(7);
+    CHECK(!m.known(7) && m.peripheral(seven) == 0 && m.size() == 1999u);
+    CHECK(m.address(7) == seven && m.peripheral(seven) == 7u);
+    m.forget(99999);
+    CHECK_EQ(m.size(), 2000u);
 }
 
 TEST(gatt_table_layout)
@@ -855,6 +863,102 @@ TEST(att_database_change)
     CHECK_EQ(large.mtu(), 517u);
 }
 
+TEST(att_database_change_mid_operation)
+{
+    // the heart rate database without its include: from handle 11 on each
+    // handle names another attribute than in the old table
+    auto moved = heart_rate_db();
+    moved.erase(moved.begin() + 1);
+    {
+        // an Execute Write in progress: it fails at once, its remaining
+        // write never reaches what the new table holds at its handle (21:
+        // the 128-bit characteristic's value, now a descriptor), the old
+        // write's late answer is ignored
+        Att a;
+        a.send(cat({{att::kPrepareWriteReq}, le16(18), le16(0), {7}}));
+        a.send(cat({{att::kPrepareWriteReq}, le16(21), le16(0), {8}}));
+        a.send({att::kExecuteWriteReq, 1});
+        REQUIRE(a.out.host.size() == 1 && a.out.host[0].attribute == 4);
+        const uint64_t first = a.out.host[0].request;
+        a.out = {};
+        REQUIRE(a.server.set_database(moved, &a.out));
+        REQUIRE(a.out.pdus.size() == 1);
+        CHECK(a.out.pdus[0] == err(att::kExecuteWriteReq, 18, att::kUnlikely));
+        CHECK(a.out.host.empty() && !a.server.waiting());
+        a.out = {};
+        a.server.host_result(first, 0, {}, &a.out);
+        CHECK(a.out.pdus.empty() && a.out.host.empty());
+    }
+    {
+        // the request waiting for the host and those queued behind it: each
+        // answered Unlikely Error, none served against the new table
+        Att a;
+        a.send(cat({{att::kReadReq}, le16(16)}));
+        const uint64_t first = a.out.host[0].request;
+        a.send(cat({{att::kReadReq}, le16(21)}));
+        a.send(cat({{att::kWriteReq}, le16(18), {1}}));
+        CHECK(a.out.host.empty());
+        a.out = {};
+        REQUIRE(a.server.set_database(moved, &a.out));
+        REQUIRE(a.out.pdus.size() == 3);
+        CHECK(a.out.pdus[0] == err(att::kReadReq, 16, att::kUnlikely));
+        CHECK(a.out.pdus[1] == err(att::kReadReq, 21, att::kUnlikely));
+        CHECK(a.out.pdus[2] == err(att::kWriteReq, 18, att::kUnlikely));
+        CHECK(a.out.host.empty() && !a.server.waiting());
+        a.out = {};
+        a.server.host_result(first, 0, {4}, &a.out);
+        CHECK(a.out.pdus.empty() && a.out.host.empty());
+        // the next request: the new table's (15: 0x2a38's value)
+        a.send(cat({{att::kReadReq}, le16(15)}));
+        REQUIRE(a.out.host.size() == 1);
+        CHECK(a.out.host[0].attribute == 3);
+    }
+    {
+        // a CCCD's write waiting: its late confirmation configures nothing
+        // of the new table (14: a characteristic declaration now)
+        Att a;
+        a.send(cat({{att::kWriteReq}, le16(14), le16(1)}));
+        REQUIRE(a.out.host.size() == 1);
+        const uint64_t id = a.out.host[0].request;
+        a.out = {};
+        REQUIRE(a.server.set_database(moved, &a.out));
+        REQUIRE(a.out.pdus.size() == 1);
+        CHECK(a.out.pdus[0] == err(att::kWriteReq, 14, att::kUnlikely));
+        a.out = {};
+        a.server.host_result(id, 0, {}, &a.out);
+        CHECK(a.out.pdus.empty());
+        CHECK_EQ(a.server.cccd(14), 0u);
+    }
+    {
+        // a Prepare Write queue the change dropped: its Execute Write fails
+        // with nothing written; the next long write goes as usual
+        Att a;
+        a.send(cat({{att::kPrepareWriteReq}, le16(21), le16(0), {1}}));
+        a.out = {};
+        REQUIRE(a.server.set_database(moved, &a.out));
+        CHECK(a.out.pdus.empty());
+        a.send(cat({{att::kPrepareWriteReq}, le16(17), le16(0), {2}}));
+        auto r = a.send({att::kExecuteWriteReq, 1});
+        REQUIRE(r.size() == 1);
+        CHECK(r[0] == err(att::kExecuteWriteReq, 21, att::kUnlikely));
+        CHECK(a.out.host.empty());
+        a.send(cat({{att::kPrepareWriteReq}, le16(17), le16(0), {3}}));
+        r = a.send({att::kExecuteWriteReq, 1});
+        CHECK(r.empty());
+        REQUIRE(a.out.host.size() == 1);
+        CHECK(a.out.host[0].attribute == 4 && a.out.host[0].value == Bytes({3}));
+        CHECK(a.answer(0)[0] == Bytes({att::kExecuteWriteRsp}));
+        // ... and a cancelled one just ends
+        a.send(cat({{att::kPrepareWriteReq}, le16(17), le16(0), {1}}));
+        a.out = {};
+        REQUIRE(a.server.set_database(heart_rate_db(), &a.out));
+        r = a.send({att::kExecuteWriteReq, 0});
+        CHECK(r.size() == 1 && r[0] == Bytes({att::kExecuteWriteRsp}));
+        r = a.send({att::kExecuteWriteReq, 1});
+        CHECK(r.size() == 1 && r[0] == Bytes({att::kExecuteWriteRsp}));
+    }
+}
+
 TEST(hci_le_scan)
 {
     Rig rig;
@@ -1143,6 +1247,46 @@ TEST(hci_le_connect_cancel_and_failure)
     ps = rig.cmd(kLeAddToAcceptList, {1, 99, 1, 1, 1, 1, 1});
     Bytes ret;
     CHECK(complete(ps[0], kLeAddToAcceptList, &ret) && ret == Bytes({hci::kMemoryFull}));
+}
+
+TEST(hci_le_peers_bounded)
+{
+    // at most 1024 peers (Options::peer_limit): a new one lets the one seen
+    // longest ago go that is neither linked, asked for nor listed, with its
+    // address (the same again when it is seen again)
+    Rig rig;
+    REQUIRE(rig.connect(1) != 0);
+    rig.hci->le_advertisement(rig.advertisement(2));
+    const Address a2 = *rig.hci->le_address(2);
+    rig.cmd(kLeAddToAcceptList, cat({{1}, Bytes(a2.begin(), a2.end())}));
+    for (uint64_t id = 3; id <= 1024; id++) rig.hci->le_advertisement(rig.advertisement(id));
+    REQUIRE(rig.hci->le_address(3) && rig.hci->le_address(4));
+    const Address a3 = *rig.hci->le_address(3), a4 = *rig.hci->le_address(4);
+    rig.guest.packets();
+    rig.fake.take();
+    rig.hci->le_advertisement(rig.advertisement(1025));
+    CHECK(!rig.hci->le_address(3));
+    CHECK(rig.hci->le_address(1) && rig.hci->le_address(2) && rig.hci->le_address(4) && rig.hci->le_address(1025));
+    rig.hci->le_advertisement(rig.advertisement(1026));
+    CHECK(!rig.hci->le_address(4));
+    // seen again: its address again, reported
+    rig.hci->le_advertisement(rig.advertisement(3));
+    CHECK(rig.hci->le_address(3) == a3);
+    CHECK(meta(rig.guest.packets(), hci::kLeAdvertisingReport));
+    CHECK(!rig.hci->le_address(5));
+    // a let-go address the guest lists for an LE Create Connection: asked
+    // for once the host sees it again
+    rig.cmd(kLeAddToAcceptList, cat({{1}, Bytes(a4.begin(), a4.end())}));
+    rig.cmd(kLeCreateConnection, cat({le16(0x60), le16(0x30), {1, 0}, Bytes(6, 0), {1}, le16(0x18), le16(0x28),
+                                      le16(0), le16(0x1f4), le16(0), le16(0)}));
+    auto calls = rig.fake.take();
+    REQUIRE(calls.size() == 1);
+    CHECK(calls[0].what == "connect" && calls[0].on && calls[0].peripheral == 2);
+    rig.hci->le_advertisement(rig.advertisement(4));
+    CHECK(rig.hci->le_address(4) == a4);
+    calls = rig.fake.take();
+    REQUIRE(calls.size() == 1);
+    CHECK(calls[0].what == "connect" && calls[0].on && calls[0].peripheral == 4);
 }
 
 TEST(hci_le_link_commands)

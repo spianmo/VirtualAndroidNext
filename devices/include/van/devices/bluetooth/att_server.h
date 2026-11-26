@@ -185,7 +185,9 @@ public:
     // MTU (clamped to 23..517)
     AttServer(uint64_t peripheral, uint64_t* next_request, uint16_t server_mtu);
 
-    // The host's database (again: a Service Changed indication of the
+    // The host's database (again: the request waiting for the host and
+    // those queued answered Unlikely Error, a Prepare Write queue dropped
+    // so that its Execute Write fails, a Service Changed indication of the
     // whole range where the guest enabled it, every other CCCD back to 0);
     // false: refused by GattTable::build (the old table stays)
     bool set_database(const std::vector<GattAttribute>& db, Out* out);
@@ -256,6 +258,9 @@ private:
     std::vector<uint8_t> cached_;
     std::vector<Prepared> prepared_;
     size_t prepared_bytes_ = 0;
+    // the first handle of a Prepare Write queue a database change dropped
+    // (0: none): the next Execute Write fails
+    uint16_t prepared_lost_ = 0;
     // Execute Write: the assembled writes still to go, in order
     std::deque<std::pair<uint16_t, std::vector<uint8_t>>> executing_;
     bool indicating_ = false;  // an indication waits for its confirmation

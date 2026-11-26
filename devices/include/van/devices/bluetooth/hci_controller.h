@@ -46,7 +46,12 @@
 //
 // LE central (Options::le_host): the host's peripherals reach the guest
 // as LE devices with random static addresses (le.h, AddressMap; made per
-// controller, kept for its life).
+// controller from its salt and the host's id). At most
+// Options::peer_limit peripherals are kept: a new one beyond lets the one
+// seen longest ago go that is neither linked, asked for nor listed (the
+// accept list, a pending direct connection's peer), with its address,
+// the same again when it is seen again; an address made while LE Create
+// Connection is pending is considered for it.
 //  - Scan: LE Set Scan Parameters (type, filter policy) and LE Set Scan
 //    Enable turn the host's scan on and off (LeHost::scan(), active for an
 //    active scan); each host advertisement (le_advertisement()) while it
@@ -218,6 +223,10 @@ public:
         // An identical advertising report of an address again within this
         // is not sent
         uint64_t report_coalesce_ns = 100 * kNsPerMs;
+        // Host peripherals kept at most (their names, last reports and
+        // addresses): a new one beyond lets the one seen longest ago go
+        // that is not linked, asked for or listed
+        size_t peer_limit = 1024;
     };
     // An L2CAP frame from the host stack, at most (larger ones are dropped)
     static constexpr size_t kMaxL2cap = 4 + 2048;
@@ -314,6 +323,7 @@ private:
     // What the controller knows of a host peripheral
     struct Peer {
         std::string name;
+        uint64_t seen = 0;  // the advertisement's number (le_advertisement())
         int8_t rssi = 127;
         uint64_t reported_ns = 0;
         bool reported_once = false;
@@ -339,6 +349,9 @@ private:
     void le_candidates();
     // The pending LE Create Connection ends: the host's attempts cancelled
     void le_create_end();
+    // Room for a new peer (Options::peer_limit): the one seen longest ago
+    // that is not linked, asked for or listed goes, with its address
+    void le_make_room();
     Link* link_of(uint64_t peripheral);
     Link* link_at(uint16_t handle);
     // Ends every LE connection, attempt and the scan (the host's offs)
@@ -399,6 +412,7 @@ private:
     AddressMap addresses_;
     bool salted_ = false;  // addresses_ has its salt (at the first report)
     std::map<uint64_t, Peer> peers_;
+    uint64_t advertisements_ = 0;  // le_advertisement() calls, Peer::seen
     uint8_t scan_type_ = 0;     // 0 passive, 1 active
     uint8_t scan_filter_ = 0;   // the scan's filter policy
     bool filter_duplicates_ = false;

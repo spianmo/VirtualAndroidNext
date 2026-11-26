@@ -477,8 +477,14 @@ Android extension puts it on the port (`runtime/README.md`, Bluetooth).
     and anything else that fits nowhere is dropped (counted). The address
     of each peripheral is random static (top bits 11), from a salt
     (`Options::address_salt`, else from the `EntropySource` at the first
-    report) and the id, unique and kept for the controller's life (a run),
-    both ways (`AddressMap`). The guest's filter duplicates (one report
+    report) and the id, unique, both ways (`AddressMap`). At most
+    `Options::peer_limit` (1024) peripherals are kept (name, last report,
+    address): a new one beyond lets the one seen longest ago go that is
+    neither linked, asked for nor listed (the accept list, a pending direct
+    connection's peer address), with its address, which is the same again
+    when it is seen again (the salt and the id make it); an address made
+    while LE Create Connection is pending is considered for it at once.
+    The guest's filter duplicates (one report
     per address per enable) and accept-list-only filter policies are
     honoured; an identical report of an address within
     `Options::report_coalesce_ns` (100 ms) is not sent again (the host
@@ -567,7 +573,12 @@ Android extension puts it on the port (`runtime/README.md`, Bluetooth).
   otherwise; a value longer than ATT_MTU - 3 is cut. A second database
   while connected rebuilds the table, sets every CCCD but Service
   Changed's back to 0 and indicates Service Changed for 0x0001-0xffff
-  where the guest enabled it.
+  where the guest enabled it; what the old table's handles asked for is
+  never served against the new one: the request waiting for the host
+  (also an Execute Write with writes left) and the requests queued behind
+  it get Unlikely Error (0x0e) at once, in order, the host's late answer
+  ignored, and a Prepare Write queue it drops makes the next Execute
+  Write fail with Unlikely Error (a cancel succeeds).
 - Transport: a byte that cannot start an H4 packet is dropped (counted,
   logged once a stream). The writer takes what it can; the rest waits, up
   to `Options::output_limit` bytes (256 KiB; whole events beyond it are
@@ -701,18 +712,22 @@ and timers fire. `devices-bt-hci-table` (tooling, with
 the generator writes exactly the table in the repository.
 `devices-bt_le` checks the LE central: UUID forms, the advertising data
 of advertisementData-like input (the ADV and scan response split, cut
-lists and names, flags, what fits nowhere), the addresses (random static,
-unique, kept, both ways), the GATT table's layout of a heart rate service
-with an include, a 128-bit service and an added CCCD (and the malformed
-lists it refuses), every ATT request against a fake host GATT
-(discovery, reads and long reads, writes, prepared writes, CCCDs,
-notifications and indications, the MTU, errors, one request at a time, a
-changed database), and the controller with a fake host: scans and
-reports, filter duplicates, coalescing on a manual clock, the accept list,
-LE Create Connection through it and directly, its cancel, a host failure,
-the link's commands, ACL with Number Of Completed Packets and fragments
-both ways, LE signalling and SMP refused, Disconnect both ways, the offs
-of a reset and of the transport's close, a disconnect in the middle of an
+lists and names, flags, what fits nowhere), the addresses (random
+static, unique, kept, both ways, the same again after forget()), the
+GATT table's layout of a heart rate service with an include, a 128-bit
+service and an added CCCD (and the malformed lists it refuses), every
+ATT request against a fake host GATT (discovery, reads and long reads,
+writes, prepared writes, CCCDs, notifications and indications, the MTU,
+errors, one request at a time, a changed database, also while a request,
+queued requests, an Execute Write or a Prepare Write queue wait), and
+the controller with a fake host: scans and reports, filter duplicates,
+coalescing on a manual clock, the accept list, LE Create Connection
+through it and directly, its cancel, a host failure, the peers kept
+(1024: the stalest let go but the linked and listed, its address again
+when seen again and then asked for a pending LE Create Connection), the
+link's commands, ACL with Number Of Completed Packets and fragments both
+ways, LE signalling and SMP refused, Disconnect both ways, the offs of a
+reset and of the transport's close, a disconnect in the middle of an
 operation, and `stop()` while host threads push and a host answers from
 inside its calls.
 `devices-dtb-dtc` (tooling) decompiles the board DTB with `dtc`, checks

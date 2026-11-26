@@ -114,12 +114,14 @@ using Address = std::array<uint8_t, 6>;  // wire order, little-endian
 
 // The guest's address of each host peripheral: random static (the two top
 // bits 1), from a salt (per controller) and the id, never all ones or all
-// zeros in its random part, unique, kept for the map's life; both ways.
+// zeros in its random part, unique, kept until forgotten (made again, it
+// is the same unless another peripheral took it meanwhile); both ways.
 class AddressMap {
 public:
     explicit AddressMap(uint64_t salt = 0) : salt_(salt) {}
     // The peripheral's address (made at the first call)
     Address address(uint64_t peripheral);
+    void forget(uint64_t peripheral);
     // The peripheral of an address the map made; 0: none
     uint64_t peripheral(const Address& address) const;
     bool known(uint64_t peripheral) const { return by_id_.count(peripheral) != 0; }

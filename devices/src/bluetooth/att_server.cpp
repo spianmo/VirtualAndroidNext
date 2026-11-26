@@ -33,6 +33,19 @@ Uuid from_att(const uint8_t* le, size_t len)
     return Uuid::of(be, len);
 }
 
+// The handle a request names first (its handle, or its range's start); 0
+// for one without
+uint16_t request_handle(const std::vector<uint8_t>& pdu)
+{
+    switch (pdu[0]) {
+    case att::kFindInfoReq: case att::kFindByTypeReq: case att::kReadByTypeReq: case att::kReadReq:
+    case att::kReadBlobReq: case att::kReadByGroupReq: case att::kWriteReq: case att::kPrepareWriteReq:
+        return pdu.size() >= 3 ? get16(pdu.data() + 1) : 0;
+    default:
+        return 0;
+    }
+}
+
 // PDUs a server sends that a client has no business sending: ignored
 bool server_pdu(uint8_t op)
 {
@@ -246,6 +259,19 @@ bool AttServer::set_database(const std::vector<GattAttribute>& db, Out* out)
     const bool again = table_.last_handle() != 0;
     const uint16_t sc_cccd = table_.cccd_handle(table_.service_changed_handle());
     const uint16_t sc = sc_cccd ? cccd(sc_cccd) : 0;
+    // what the old table's handles asked for ends here, never served
+    // against the new one: the request waiting for the host (its late
+    // answer ignored; an Execute Write's remaining writes dropped) and the
+    // requests queued behind it get Unlikely Error, in order; a Prepare
+    // Write queue makes its Execute Write fail
+    if (pending_) {
+        error(pending_->opcode, pending_->handle, att::kUnlikely, out);
+        pending_.reset();
+    }
+    executing_.clear();
+    for (const Bytes& q : queued_) error(q[0], request_handle(q), att::kUnlikely, out);
+    queued_.clear();
+    if (!prepared_.empty() && !prepared_lost_) prepared_lost_ = prepared_.front().handle;
     table_ = std::move(t);
     cccd_.clear();
     if (sc) cccd_[table_.cccd_handle(table_.service_changed_handle())] = sc;
@@ -627,10 +653,13 @@ void AttServer::execute_write(const uint8_t* p, size_t n, Out* out)
     std::vector<Prepared> queue;
     queue.swap(prepared_);
     prepared_bytes_ = 0;
+    const uint16_t lost = prepared_lost_;
+    prepared_lost_ = 0;
     if (p[0] == 0) {  // cancelled
         out->pdus.push_back({att::kExecuteWriteRsp});
         return;
     }
+    if (lost) return error(att::kExecuteWriteReq, lost, att::kUnlikely, out);  // a database change dropped some
     std::deque<std::pair<uint16_t, Bytes>> writes;
     for (Prepared& q : queue) {
         auto it = std::find_if(writes.begin(), writes.end(), [&](const auto& w) { return w.first == q.handle; });
