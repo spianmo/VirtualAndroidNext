@@ -29,10 +29,14 @@
 // push runs, each within a second and before the push's end; the
 // transfers one at a time in the order of their calls, each queued one
 // told its place (Queued: the transfers ahead), a queued one's cancel
-// before it reaches the guest, a folder's removal in its turn, a running
-// one's cancel starting the next, the run's stop ending the running and
-// the queued ones; at most kQuickMax quick operations at once (adbd sees
-// no more connections), one that waited past the bound for a slot refused.
+// before it reaches the guest, a folder's removal in the order of its call
+// (a push called while its lstat waits for the guest runs after it), a
+// file's removal holding its place only until its lstat, a running one's
+// cancel starting the next, the run's stop ending the running and the
+// queued ones; at most kQuickMax quick operations at once (adbd sees no
+// more connections), one that waited past the bound for a slot refused.
+// The order the lanes' cases check waits on events, never on time; their
+// bounds and limits scale under the sanitizers.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -68,6 +72,20 @@ using van_test::VsockPacket;
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// The sanitizers' slowdown: the lanes' tests scale their bounds and limits
+// by it (the order they check never depends on time)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr int kSlow = 10;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+constexpr int kSlow = 10;
+#else
+constexpr int kSlow = 1;
+#endif
+#else
+constexpr int kSlow = 1;
+#endif
 
 std::string le32(uint32_t v)
 {
@@ -184,6 +202,10 @@ public:
     std::vector<std::string> sends;     // the SENDs' paths, in the order they began
     std::chrono::milliseconds df_delay{0};  // df's answer after it
     bool store_sends = true;            // false: a pushed file's bytes counted, its size a stand-in
+    // a stat of held_path waits while hold is set (held: one came)
+    std::string held_path;
+    std::atomic<bool> hold{false};
+    std::atomic<bool> held{false};
 
     FakeAdbd()
     {
@@ -272,6 +294,8 @@ private:
             if (m.command == adb::kWrte && m.arg1 == kId) wrtes++;
             handle(g, c, m);
         }
+        // a held request's turn (it came earlier)
+        if (c.service == "sync:" && !c.sin.empty() && !c.sending) serve_sync(c);
         if (wrtes > 1 || (wrtes && c.pending_acks)) double_wrtes++;
         // the OKAYs of the host's WRTEs after the batch (two in it are two
         // in flight), ack_delay later
@@ -415,6 +439,11 @@ private:
             const uint32_t id = rd32(c.sin, 0), len = rd32(c.sin, 4);
             if (c.sin.size() < 8 + len) return;
             const std::string arg = c.sin.substr(8, len);
+            const bool is_stat = id == fs::sync::kStat || id == fs::sync::kSta2 || id == fs::sync::kLst2;
+            if (is_stat && !held_path.empty() && arg == held_path && hold.load()) {
+                held.store(true);
+                return;  // answered once hold is cleared
+            }
             c.sin.erase(0, 8 + len);
             if (id == fs::sync::kQuit) {
                 c.close_after = true;
@@ -749,7 +778,7 @@ double play(Rig& rig, FakeAdbd& adbd, const std::function<void()>& fn,
 // fns, each on a thread of its own, while the test plays the guest, until
 // every one returned (or limit); meanwhile on the guest's thread
 void play_all(Rig& rig, FakeAdbd& adbd, const std::vector<std::function<void()>>& fns,
-              std::chrono::milliseconds limit = std::chrono::milliseconds(60000),
+              std::chrono::milliseconds limit = std::chrono::milliseconds(60000 * kSlow),
               const std::function<void(double)>& meanwhile = {})
 {
     std::atomic<unsigned> left{static_cast<unsigned>(fns.size())};
@@ -769,7 +798,8 @@ void play_all(Rig& rig, FakeAdbd& adbd, const std::vector<std::function<void()>>
 }
 
 // Until pred holds (true) or limit passes (false), on a worker's thread
-bool wait_until(const std::function<bool()>& pred, std::chrono::milliseconds limit = std::chrono::milliseconds(20000))
+bool wait_until(const std::function<bool()>& pred,
+                std::chrono::milliseconds limit = std::chrono::milliseconds(20000 * kSlow))
 {
     const auto end = Clock::now() + limit;
     while (!pred()) {
@@ -1239,8 +1269,8 @@ TEST(operations_over_the_guest_vsock)
 TEST(lanes_quick_operations_beside_a_200_mib_push)
 {
     fs::Bounds bounds;
-    bounds.idle = std::chrono::milliseconds(3000);
-    bounds.install = std::chrono::milliseconds(5000);
+    bounds.idle = std::chrono::milliseconds(3000 * kSlow);
+    bounds.install = std::chrono::milliseconds(5000 * kSlow);
     fs::set_bounds(bounds);
     Rig rig;
     FakeAdbd adbd;
@@ -1324,12 +1354,12 @@ TEST(lanes_quick_operations_beside_a_200_mib_push)
     REQUIRE(quick.size() == 10u);
     double most = 0;
     for (const Quick& q : quick) {
-        if (!q.ok || !q.beside || q.seconds >= 1.0)
+        if (!q.ok || !q.beside || q.seconds >= 1.0 * kSlow)
             std::fprintf(stderr, "%s: %s in %.3f s, %s the push\n", q.what.c_str(), q.ok ? "ok" : q.why.c_str(),
                          q.seconds, q.beside ? "beside" : "after");
         CHECK(q.ok);
         CHECK(q.beside);
-        CHECK(q.seconds < 1.0);
+        CHECK(q.seconds < 1.0 * kSlow);
         if (q.what == "list") most = std::max(most, q.seconds);
     }
     CHECK(adbd.files.count(kRoot + "/Renamed") && !adbd.files.count(kRoot + "/Download/gone.txt"));
@@ -1347,8 +1377,8 @@ TEST(lanes_quick_operations_beside_a_200_mib_push)
 TEST(lanes_transfers_queue_in_order_and_cancel)
 {
     fs::Bounds bounds;
-    bounds.idle = std::chrono::milliseconds(3000);
-    bounds.install = std::chrono::milliseconds(5000);
+    bounds.idle = std::chrono::milliseconds(3000 * kSlow);
+    bounds.install = std::chrono::milliseconds(5000 * kSlow);
     fs::set_bounds(bounds);
     Rig rig;
     FakeAdbd adbd;
@@ -1391,14 +1421,16 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
 
     // A running; B, C, D queued in that order (each once the one before
     // is in); D cancelled at its second report; a folder's removal after
-    // them; E queued behind it
+    // them, called while its lstat waits for the guest (held until E is
+    // queued); E called after it, queued behind it
     Seen a, b, c, d, e;
     d.cancel_after_queued = 2;
     adbd.add_dir(kRoot + "/Old");
     for (int i = 0; i < 10; i++) adbd.add_file(kRoot + "/Old/f" + std::to_string(i), "x");
+    adbd.held_path = kRoot + "/Old";
+    adbd.hold.store(true);
     bool ok_a = false, ok_b = false, ok_c = false, ok_d = true, ok_e = false, ok_rm = false;
     std::string why_a, why_b, why_c, why_d, why_e, why_rm;
-    std::atomic<bool> rm_started{false};
     play_all(rig, adbd,
              {[&] { ok_a = fs::push(big, kRoot + "/A.bin", a.progress(), &why_a); },
               [&] {
@@ -1415,15 +1447,17 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
               },
               [&] {
                   wait_until([&] { return d.queued.load(); });
-                  std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                  rm_started.store(true);
                   ok_rm = fs::remove(kRoot + "/Old", &why_rm);
               },
               [&] {
-                  wait_until([&] { return rm_started.load(); });
-                  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                  // the removal's lstat at the guest, unanswered
+                  wait_until([&] { return adbd.held.load(); });
                   ok_e = fs::push(small, kRoot + "/E.bin", e.progress(), &why_e);
-              }});
+              }},
+             std::chrono::milliseconds(60000 * kSlow), [&](double) {
+                 if (adbd.hold.load() && e.queued.load()) adbd.hold.store(false);
+             });
+    CHECK(adbd.held.load() && !adbd.hold.load());
     CHECK(ok_a && ok_b && ok_c && ok_e && ok_rm);
     CHECK(!ok_d && why_d == "cancelled");
     // the guest saw them one after the other, in order, D never
@@ -1445,7 +1479,9 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
         if (cmd.rfind("rm -rfv -- '" + kRoot + "/Old'", 0) == 0) rm_at = renamed.size();
     }
     CHECK(renamed == order);
-    CHECK(rm_at == 3u);  // the folder's removal after C, before E
+    // the folder's removal after C, before E (called after it, while its
+    // lstat ran)
+    CHECK(rm_at == 3u);
     // A never waited; B one ahead (A), C two (A, B), then one; D two
     auto queued_places = [](const std::vector<std::pair<fs::Phase, uint64_t>>& r) {
         std::vector<uint64_t> places;
@@ -1487,7 +1523,7 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
               }});
     CHECK(!ok_f && why_f == "cancelled");
     CHECK(ok_g && adbd.files.count(kRoot + "/G.bin") && !adbd.files.count(kRoot + "/F.bin"));
-    CHECK(g_waited < 2.0);
+    CHECK(g_waited < 2.0 * kSlow);
     unsigned partials = 0;
     for (const auto& [path, node] : adbd.files) partials += path.find("/.van-partial-") != std::string::npos;
     CHECK(partials == 0u);
@@ -1512,7 +1548,7 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
                   ok_j = fs::push(small, kRoot + "/J.bin", j.progress(), &why_j);
                   ended_at = since(t_stop);
               }},
-             std::chrono::milliseconds(20000), [&](double t) {
+             std::chrono::milliseconds(20000 * kSlow), [&](double t) {
                  if (!stopped && j.queued.load()) {
                      stopped = true;
                      stop_at = t;
@@ -1523,7 +1559,7 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
     CHECK(!ok_h && why_h == "the guest stopped");
     CHECK(!ok_i && why_i == "the guest stopped" && !ok_j && why_j == "the guest stopped");
     CHECK(adbd.sends.size() == sends_before + 1);
-    CHECK(ended_at - stop_at < 1.0);
+    CHECK(ended_at - stop_at < 1.0 * kSlow);
     {
         // after the stop: refused at once
         std::vector<fs::Entry> v;
@@ -1535,21 +1571,82 @@ TEST(lanes_transfers_queue_in_order_and_cancel)
     ::unlink(small.c_str());
 }
 
+// A removal's place among the transfers is taken at its call: a push
+// called while a file's removal waits for its lstat waits behind it (one
+// ahead), a quick operation does not; once the lstat says it is no folder
+// its place goes and the file goes on the quick lane
+TEST(lanes_a_removal_takes_its_place_at_its_call)
+{
+    fs::Bounds bounds;
+    bounds.idle = std::chrono::milliseconds(3000 * kSlow);
+    bounds.install = std::chrono::milliseconds(5000 * kSlow);
+    fs::set_bounds(bounds);
+    Rig rig;
+    FakeAdbd adbd;
+    REQUIRE(rig.g.probe());
+    fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
+    const std::string small = temp_path("place-small.bin");
+    REQUIRE(write_file(small, random_bytes(50000, 5)));
+    adbd.add_file(kRoot + "/gone.txt", "x");
+    adbd.held_path = kRoot + "/gone.txt";
+    adbd.hold.store(true);
+    std::mutex mu;
+    std::vector<std::pair<fs::Phase, uint64_t>> reports;
+    std::atomic<bool> queued{false}, list_ended{false};
+    bool ok_rm = false, ok_p = false, listed = false;
+    std::string why_rm, why_p, why_l;
+    play_all(rig, adbd,
+             {[&] { ok_rm = fs::remove(kRoot + "/gone.txt", &why_rm); },
+              [&] {
+                  wait_until([&] { return adbd.held.load(); });
+                  ok_p = fs::push(small, kRoot + "/P.bin",
+                                  [&](fs::Phase phase, uint64_t done, uint64_t) {
+                                      std::lock_guard lock(mu);
+                                      reports.emplace_back(phase, done);
+                                      if (phase == fs::Phase::Queued) queued.store(true);
+                                      return true;
+                                  },
+                                  &why_p);
+              },
+              [&] {
+                  wait_until([&] { return adbd.held.load(); });
+                  std::vector<fs::Entry> v;
+                  listed = fs::list(kRoot, &v, &why_l) && named(v, "gone.txt") && adbd.hold.load();
+                  list_ended.store(true);
+              }},
+             std::chrono::milliseconds(60000 * kSlow), [&](double) {
+                 // the lstat answered once the push is queued and the
+                 // listing ended beside it
+                 if (adbd.hold.load() && queued.load() && list_ended.load()) adbd.hold.store(false);
+             });
+    if (!ok_rm || !ok_p || !listed)
+        std::fprintf(stderr, "remove: %s; push: %s; list: %s\n", why_rm.c_str(), why_p.c_str(), why_l.c_str());
+    CHECK(adbd.held.load() && !adbd.hold.load());
+    CHECK(ok_rm && !adbd.files.count(kRoot + "/gone.txt"));
+    CHECK(ok_p && adbd.files.count(kRoot + "/P.bin"));
+    CHECK(listed);  // beside the held lstat
+    REQUIRE(!reports.empty());
+    CHECK(reports.front().first == fs::Phase::Queued && reports.front().second == 1u);
+    CHECK(reports.back().first == fs::Phase::Copy);
+    fs::run_stopping();
+    ::unlink(small.c_str());
+}
+
 // The quick lane's limit: at most kQuickMax at once (the guest's adbd sees
 // no more connections), the next one in a slot that came free within the
 // bound, one that waited past it refused
 TEST(lanes_quick_operations_at_most_four_at_once)
 {
     fs::Bounds bounds;
-    bounds.idle = std::chrono::milliseconds(800);
-    bounds.install = std::chrono::milliseconds(5000);
+    bounds.idle = std::chrono::milliseconds(800 * kSlow);
+    bounds.install = std::chrono::milliseconds(5000 * kSlow);
     fs::set_bounds(bounds);
     Rig rig;
     FakeAdbd adbd;
     REQUIRE(rig.g.probe());
     fs::run_started(&rig.vsock, vs::kAdbGuestPort, nullptr);
     // each df answers 500 ms late: 4 run, 4 wait 0.5 s, 4 more 1 s
-    adbd.df_delay = std::chrono::milliseconds(500);
+    adbd.df_delay = std::chrono::milliseconds(500 * kSlow);
     constexpr unsigned kCalls = 3 * fs::kQuickMax;
     std::vector<int> outcome(kCalls, -1);  // 1 ok, 0 too many, 2 other
     std::vector<std::string> whys(kCalls);

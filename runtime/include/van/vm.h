@@ -492,10 +492,20 @@ int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
  *    own, up to 4 at a time (another waits up to 30 s for a slot, then
  *    fails: "too many file operations of the guest at once"), never behind
  *    a transfer. The transfers (push, pull, install, the removal of a
- *    folder) run one at a time in the order of their calls: a later one
- *    waits for the ones before it (each bounded by its own waits), its
- *    progress called with VAN_VM_FILES_QUEUED while it waits; its cancel
- *    takes it out of the queue before it reached the guest.
+ *    folder) run one at a time in the order of their calls (a removal
+ *    takes its place at its call and gives it up once its lstat finds no
+ *    folder): a later one waits for the ones before it (each bounded by
+ *    its own waits), its progress called with VAN_VM_FILES_QUEUED while it
+ *    waits; its cancel takes it out of the queue before it reached the
+ *    guest. A transfer without progress (NULL, or a folder's removal) has
+ *    no cancel and no deadline of its own in the queue: it waits as long
+ *    as the ones ahead of it run, or until the run's stop.
+ *  - The lanes are not ordered with each other: the caller keeps its quick
+ *    operations off the paths of its running and queued transfers and the
+ *    folders they are in. A rename or removal of a push's folder while it
+ *    runs fails the push and leaves its hidden .van-partial-* file in the
+ *    moved folder; an entry made at a push's target before its end is
+ *    replaced by it (a folder there fails it).
  *  - Each wait for the guest is bounded: 30 s without progress (bytes or an
  *    answer; a long removal reports its progress), 30 minutes for pm
  *    install and for an install's copy of a guest file.

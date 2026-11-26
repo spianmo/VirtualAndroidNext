@@ -898,8 +898,21 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
     progress gets `VAN_VM_FILES_QUEUED` (done: the transfers ahead of it,
     the running one included) once it has to wait, at each new place and
     every 250 ms; its cancel takes it out of the queue before anything of
-    it reached the guest. A folder's removal has no progress: it waits
-    without one.
+    it reached the guest. A removal takes its place in the queue at its
+    call, before its `lstat` says whether it is a folder's (a push called
+    while that `lstat` runs comes after it), and gives the place up when
+    it is not. A transfer without progress (`NULL`, or a folder's removal,
+    which has none) has no cancel and no deadline of its own in the queue:
+    it waits as long as the ones ahead of it run, or until the run's stop.
+  - The lanes are not ordered with each other: a caller keeps its quick
+    operations off the paths of its running and queued transfers and the
+    folders they are in. A push writes a hidden `.van-partial-*` file in
+    its target's folder and renames it over the target at its end
+    (`mv -f`): a rename or removal of that folder while it runs fails the
+    push and leaves the partial file in the moved folder, and an entry
+    made at the target before its end is replaced (a folder there fails
+    the push). The application refuses such operations while its queue
+    holds the transfer (`app/README.md`, Guest screen: Transfers).
 - Bounds: every wait 30 s without progress (the guest's bytes, credit or
   answer), `pm install` up to 30 minutes; the caller's progress (at least
   every 250 ms, and at an operation's start and end) cancels it; the
@@ -928,8 +941,12 @@ guest, no run) and the lanes, the fake serving each connection on its
 own: every quick operation within a second while a 200 MiB push runs
 (before its end), the transfers in the order of their calls with their
 places, a queued one's and a running one's cancel, a folder's removal in
-its turn, the stop ending running and queued ones, at most 4 quick
-operations at once and one that waited past the bound refused.
+the order of its call (a push called while its `lstat` waits for the
+guest runs after it), a file's removal holding its place only until its
+`lstat`, the stop ending running and queued ones, at most 4 quick
+operations at once and one that waited past the bound refused; the order
+these cases check waits on the fake guest's events, never on time, and
+their bounds scale under the sanitizers (`host-asan`, ThreadSanitizer).
 `runtime-vm-darwin-files` (integration, macOS, `vm-test.py --files`)
 checks them on the booted image against the guest's own tools (module
 docstring), the lanes too: `/sdcard` listed every 200 ms while 200 MiB

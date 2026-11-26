@@ -472,19 +472,64 @@ Gate& gate()
 
 enum class Lane { Quick, Transfer };
 
+// A ticket out of the transfers' queue (g.mu held), its operation no more
+void give_back_ticket(Gate& g, uint64_t ticket)
+{
+    const auto at = std::find(g.queue.begin(), g.queue.end(), ticket);
+    if (at != g.queue.end()) g.queue.erase(at);
+    g.ops--;
+    g.cv.notify_all();
+}
+
+// A place in the transfers' queue taken at an operation's call, before it
+// knows whether it is a transfer (a removal, before its lstat: a folder's
+// removal keeps the order of its call); given back unless a transfer's Op
+// took it (take()). The transfers behind it wait while it is first.
+class Place {
+public:
+    Place()
+    {
+        Gate& g = gate();
+        std::lock_guard lock(g.mu);
+        if (!g.open) return;
+        ticket_ = ++g.tickets;
+        g.queue.push_back(ticket_);
+        g.ops++;
+    }
+    ~Place() { give_back(); }
+    Place(const Place&) = delete;
+    Place& operator=(const Place&) = delete;
+
+    // out of the queue (not a transfer)
+    void give_back()
+    {
+        if (!ticket_) return;
+        Gate& g = gate();
+        std::lock_guard lock(g.mu);
+        give_back_ticket(g, std::exchange(ticket_, 0));
+    }
+    // the ticket, now the Op's (0: none)
+    uint64_t take() { return std::exchange(ticket_, 0); }
+
+private:
+    uint64_t ticket_ = 0;
+};
+
 // One operation: its lane's slot, the run's vsock, its cancels (the run's
-// stop, the caller's progress) and its waits' bound
+// stop, the caller's progress) and its waits' bound. A transfer takes a
+// ticket at the queue's end, or the one of its Place.
 class Op {
 public:
-    Op(Lane lane, const Progress* progress, std::string* why) : lane_(lane), progress_(progress)
+    Op(Lane lane, const Progress* progress, std::string* why, uint64_t ticket = 0) : lane_(lane), progress_(progress)
     {
         Gate& g = gate();
         std::unique_lock lock(g.mu);
         if (!g.open) {
+            if (ticket) give_back_ticket(g, ticket);
             if (why) *why = "the guest is not running";
             return;
         }
-        if (lane == Lane::Quick ? !take_quick(lock, why) : !take_transfer(lock, why)) return;
+        if (lane == Lane::Quick ? !take_quick(lock, why) : !take_transfer(lock, why, ticket)) return;
         held_ = true;
         vsock = g.vsock;
         port = g.port;
@@ -561,19 +606,21 @@ private:
         return true;
     }
 
-    // The transfers' turn: a ticket at the queue's end, until it is the
-    // first and no transfer runs; Queued reported while it waits (its
-    // progress' false takes it out); the run's stop ends the wait
-    bool take_transfer(std::unique_lock<std::mutex>& lock, std::string* why)
+    // The transfers' turn: a ticket at the queue's end (or its Place's),
+    // until it is the first and no transfer runs; Queued reported while it
+    // waits (its progress' false takes it out); the run's stop ends the
+    // wait. No deadline of its own: the ones ahead of it end within their
+    // bounds, and a later one never passes it.
+    bool take_transfer(std::unique_lock<std::mutex>& lock, std::string* why, uint64_t ticket)
     {
         Gate& g = gate();
-        const uint64_t ticket = ++g.tickets;
-        g.queue.push_back(ticket);
-        g.ops++;
+        if (!ticket) {
+            ticket = ++g.tickets;
+            g.queue.push_back(ticket);
+            g.ops++;
+        }
         auto leave = [&](const char* reason) {
-            g.queue.erase(std::find(g.queue.begin(), g.queue.end(), ticket));
-            g.ops--;
-            g.cv.notify_all();
+            give_back_ticket(g, ticket);
             if (why) *why = reason;
             return false;
         };
@@ -1269,9 +1316,11 @@ bool remove(const std::string& path_in, std::string* why)
     std::string path;
     if (!normalize(path_in, &path, why)) return false;
     if (!in_storage(path, false)) return fail("not within the shared storage", why);
+    // its place among the transfers at its call (a folder's removal is one)
+    Place place;
     {
         // what is there (the entry itself: a link is no folder): anything
-        // but a folder goes on the quick lane
+        // but a folder goes on the quick lane, its place given back
         Op op(Lane::Quick, nullptr, why);
         if (!op.held()) return false;
         sync::Stat st;
@@ -1279,10 +1328,13 @@ bool remove(const std::string& path_in, std::string* why)
             Sync s(op);
             if (!s.open(why) || !s.stat(path, false, &st, why)) return false;
         }
-        if (st.error || type_of(st.mode) != Type::Directory) return remove_tree(op, path, why);
+        if (st.error || type_of(st.mode) != Type::Directory) {
+            place.give_back();
+            return remove_tree(op, path, why);
+        }
     }
     // a folder: a transfer, in its turn
-    Op op(Lane::Transfer, nullptr, why);
+    Op op(Lane::Transfer, nullptr, why, place.take());
     if (!op.held()) return false;
     return remove_tree(op, path, why);
 }
