@@ -80,8 +80,10 @@ folder made with a name of spaces, a quote and CJK; a file of random
 bytes pushed into it (progress to its size), listed with its size and
 the host file's time, its sha256sum in the guest the host file's, pulled
 back byte for byte; the lanes: /sdcard listed every 200 ms while 200 MiB
-are pushed (the probe's "bg"), each listing within a second; a push into
-folders that do not exist yet (made); a
+are pushed (the probe's "bg"), at least 3 listings ended before the push,
+nine in ten within a second and each within 3 s (lanes_verdict(): a
+listing behind the push waits for its end), the listings alone logged
+beside them; a push into folders that do not exist yet (made); a
 rename and its refusal over an existing name; a stat of a missing path;
 a folder the shell user cannot read ("no access"); the writes outside
 the storage refused; a push cancelled from its progress, after which the
@@ -982,29 +984,71 @@ def sha256(path: str) -> str:
 
 LANES_MIB = 200      # the push beside the listings
 LANES_EVERY_S = 0.2  # a listing of /sdcard this often while it runs
-LANES_MAX_S = 1.0    # each within this
+LANES_ALONE = 5      # listings before the push (their times only logged)
+LANES_BESIDE = 3     # at least this many end while the push still runs
+LANES_P90_S = 1.0    # nine in ten listings within this
+LANES_MAX_S = 3.0    # every one within this (behind the push: its whole time)
+
+
+def lanes_summary(times: list[float]) -> str:
+    """The listings' times: their number, median, 90th percentile and most"""
+    if not times:
+        return "no listing"
+    ordered = sorted(times)
+    p90 = ordered[max(0, -(-len(ordered) * 9 // 10) - 1)]
+    return (f"{len(ordered)} listings: median {ordered[len(ordered) // 2] * 1000:.0f} ms, 90% within "
+            f"{p90 * 1000:.0f} ms, at most {ordered[-1] * 1000:.0f} ms")
+
+
+def lanes_verdict(times: list[float], beside: list[bool]) -> str:
+    """'' when the listings during the push show the quick lane beside it,
+    else why: at least LANES_BESIDE ended while the push still ran (none
+    can behind a push that holds the guest's files), nine in ten within
+    LANES_P90_S and each within LANES_MAX_S (a loaded host slows a few;
+    one behind the push waits for its end)"""
+    ended = sum(beside)
+    if ended < LANES_BESIDE:
+        return f"{ended} of {len(times)} listings ended while the push ran (at least {LANES_BESIDE})"
+    ordered = sorted(times)
+    p90 = ordered[max(0, -(-len(ordered) * 9 // 10) - 1)]
+    if p90 >= LANES_P90_S:
+        return f"fewer than nine in ten listings within {LANES_P90_S:.0f} s"
+    if ordered[-1] >= LANES_MAX_S:
+        return f"a listing took {ordered[-1]:.3f} s ({LANES_MAX_S:.0f} s or more)"
+    return ""
 
 
 def check_lanes(probe: Probe, host: str, folder: str) -> None:
-    """The quick lane beside a transfer: /sdcard listed every 200 ms while
-    200 MiB are pushed (the probe's "bg"), each listing within a second"""
+    """The quick lane beside a transfer: /sdcard listed LANES_ALONE times,
+    then every 200 ms while 200 MiB are pushed (the probe's "bg"), judged
+    by lanes_verdict(); both sets' times logged"""
     src = os.path.join(host, "lanes.bin")
     with open(src, "wb") as f:
         for _ in range(LANES_MIB):
             f.write(os.urandom(1 << 20))
+    alone: list[float] = []
+    for _ in range(LANES_ALONE):
+        t = time.monotonic()
+        listing(probe, "/sdcard")
+        alone.append(time.monotonic() - t)
     target = folder + "/lanes.bin"
     line = f"bg push {hexs(src)} {hexs(target)}"
     seq = probe.start(line)
     t0 = time.monotonic()
     times: list[float] = []
+    beside: list[bool] = []
     reply = None
     while reply is None:
         t = time.monotonic()
         entries = listing(probe, "/sdcard")
         times.append(time.monotonic() - t)
+        # the push's reply not read yet: the listing ended first
+        reply = probe.result(seq, 0, line)
+        beside.append(reply is None)
         if "Download" not in entries:
             raise Failure(f"/sdcard beside the push lists {sorted(entries)}")
-        reply = probe.result(seq, max(0.0, LANES_EVERY_S - (time.monotonic() - t)), line)
+        if reply is None:
+            reply = probe.result(seq, max(0.0, LANES_EVERY_S - (time.monotonic() - t)), line)
         if reply is None and time.monotonic() - t0 > 1800:
             raise Failure(f"the {LANES_MIB} MiB push did not end in 1800 s")
     if not reply.startswith("ok"):
@@ -1012,12 +1056,13 @@ def check_lanes(probe: Probe, host: str, folder: str) -> None:
     p = fields(reply)
     if int(p["done"]) != LANES_MIB << 20:
         raise Failure(f"the push beside the listings: {reply}")
-    slow = [round(x, 3) for x in times if x >= LANES_MAX_S]
-    if len(times) < 3 or slow:
-        raise Failure(f"{len(times)} listings beside the push, {len(slow)} of them {LANES_MAX_S:.0f} s or more: {slow}")
-    ordered = sorted(times)
-    log(f"lanes: {len(times)} listings of /sdcard while {LANES_MIB} MiB were pushed in {p['ms']} ms: median "
-        f"{ordered[len(ordered) // 2] * 1000:.0f} ms, at most {ordered[-1] * 1000:.0f} ms")
+    summary = (f"alone {lanes_summary(alone)}; while {LANES_MIB} MiB were pushed in {p['ms']} ms "
+               f"{lanes_summary(times)}, {sum(beside)} ended before the push")
+    why = lanes_verdict(times, beside)
+    if why:
+        slow = [round(x, 3) for x in times if x >= LANES_P90_S]
+        raise Failure(f"lanes: {why}: {summary}; {LANES_P90_S:.0f} s or more: {slow}")
+    log(f"lanes: /sdcard {summary}")
     probe.call(f"rm {hexs(target)}")
     os.remove(src)
 

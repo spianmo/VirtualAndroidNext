@@ -949,8 +949,11 @@ these cases check waits on the fake guest's events, never on time, and
 their bounds scale under the sanitizers (`host-asan`, ThreadSanitizer).
 `runtime-vm-darwin-files` (integration, macOS, `vm-test.py --files`)
 checks them on the booted image against the guest's own tools (module
-docstring), the lanes too: `/sdcard` listed every 200 ms while 200 MiB
-are pushed, each listing within a second.
+docstring), the lanes too: `/sdcard` listed 5 times alone, then every
+200 ms while 200 MiB are pushed: at least 3 listings end before the push
+does, nine in ten within a second and each within 3 s (a listing behind
+the push would wait for its end); the median, the 90th percentile and the
+most of both sets are logged.
 
 ## Host bridges (`van_vm_host`)
 
