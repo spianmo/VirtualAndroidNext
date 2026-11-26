@@ -1062,9 +1062,14 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   that install stays `verify`; the guest's later background dexopt
   (`speed-profile`) takes the `.dm`'s profile as it would a profile of the
   app's runs, and a compile that installd ends keeps the `verify`
-  artifacts. A session that fails before its commit, or a commit that
-  refuses the `.dm` (`INSTALL_FAILED_BAD_DEX_METADATA`), installs again
-  without it. No `.dm` for a guest file, an APK without a profile, one
+  artifacts. The app asks for it on an iPhone or iPad for every host APK
+  with a baseline profile (app/README.md, Apps): the install-time
+  `speed-profile` compile was measured on a Mac and the build server only,
+  and one that installd ended at a first install would leave the package
+  `run-from-apk`; there the `.dm` changes a start only once the background
+  dexopt compiled the package. A session that fails before its commit, or
+  a commit that refuses the `.dm` (`INSTALL_FAILED_BAD_DEX_METADATA`),
+  installs again without it. No `.dm` for a guest file, an APK without a profile, one
   whose profile matches none of its code or cannot be read, or an unknown
   API level. The log says which, with the profile's counts and the
   result's dexopt status: `android: files: install of a 10.7 MiB APK with

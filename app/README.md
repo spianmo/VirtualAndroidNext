@@ -2059,20 +2059,29 @@ WeChat's "用其他应用打开", the share sheet's Open in and Copy to):
   document type for it (role Viewer, `LSHandlerRank` Alternate: the
   sender's own handler, where it has one, comes first).
   `LSSupportsOpeningDocumentsInPlace` is NO: iOS copies the file into the
-  app's `Documents/Inbox` before the app gets its URL, so the sender's
-  file may go at once; the app never opens a document in place
+  app's container before the app gets its URL (`Documents/Inbox`, or
+  `tmp/<bundle id>-Inbox`, where files from Files arrive since iOS 14), so
+  the sender's file may go at once; the app never opens a document in place
   (`ApkInboxTests` checks the declarations).
 - The URL (SwiftUI `onOpenURL`, also at a cold start) goes to the inbox
   (`Model/ApkInbox.swift`), which makes the file its own at once, off the
-  main actor: a file in `Documents/Inbox` moved (the empty Inbox
-  removed), any other file URL copied (security-scoped where it is, a
+  main actor: iOS's copy (a file in `Documents/Inbox` or in a `*-Inbox`
+  folder of `tmp`) moved, and removed when it cannot be, its folder
+  removed once empty (`rmdir`: a file iOS puts there meanwhile stays), any
+  other file URL copied (security-scoped where it is, a
   coordinated read: a cloud file downloaded first) into
   `tmp/ApkInbox/<uuid>/<name>`, whose leftovers a later launch removes.
+  APKs left in `Documents/Inbox` (a launch that ended before it took its
+  file; the folder is in the device's backup) are deleted when the app
+  goes to the background, but for the files being taken and
+  `-VANOpenURL`'s; not at a launch, as a cold start's file is there before
+  its URL comes; `tmp`'s copies are left to iOS, which empties `tmp`.
   It reads the APK's manifest where that is cheap
   (`Guest/ApkManifest.swift`: the zip directory, `AndroidManifest.xml` of
   at most 4 MiB, Android's binary XML): the package, `versionName` and the
   application's label when the manifest holds it as text (a label from
-  the app's resources is not read), with the file's size.
+  the app's resources is not read), with the file's size; a damaged
+  manifest (a chunk, a header or a count past its bounds) is read as none.
 - A sheet (`UI/ApkInstallViews.swift`, `apk.inbox.sheet`; UIKit's
   page sheet over the topmost presented view controller, so over the
   guest screen and other sheets too, put back while it has files) lists
@@ -2091,20 +2100,20 @@ WeChat's "用其他应用打开", the share sheet's Open in and Copy to):
   stopped or failed ("Starting Android…", "正在启动 Android…") and waits
   for it to run, at most 10 minutes; then the APK goes through the guest
   screen's install path (`GuestApkInstaller` on its own transfer queue:
-  `van_vm_install_apk`, the verify filter of big APKs on an iPhone or iPad
-  as Apps has it, the `.dm` of the APK's baseline profile:
-  runtime/README.md, The guest's files), one after the other in the order
-  they were answered: "Waiting for other transfers…", "Copying to
-  Android… 42%", "Installing…", then the installer's words ("<package>
-  (version <v>) is installed.", or its failure in plain words, with
-  Apps' note of a `run-from-apk` result or pm's code below). Failures
-  say "Not installed: …" ("未安装：…"): the file could not be received
-  (the system's words), no device is installed, Android could not be
-  started (this build has no runtime), its start failed (the session's
-  words), it stopped before the install, it did not start within 10
-  minutes, the transfer's or the installer's error. Cancel drops a
-  question or a wait, or cancels the transfer of a running install. The
-  app's copy is deleted at each file's end.
+  `van_vm_install_apk` with the `.dm` of the APK's baseline profile:
+  runtime/README.md, The guest's files; on an iPhone or iPad the verify
+  filter as Apps has it, for big APKs and any APK with a baseline
+  profile), one after the other in the order they were answered: "Waiting
+  for other transfers…", "Copying to Android… 42%", "Installing…", then
+  the installer's words ("<package> (version <v>) is installed.", or its
+  failure in plain words, with Apps' note of a `run-from-apk` result or
+  pm's code below). Failures say "Not installed: …" ("未安装：…"): the file
+  could not be received (the system's words), no device is installed,
+  Android could not be started (this build has no runtime), its start
+  failed (the session's words), it stopped before the install, it did not
+  start within 10 minutes, the transfer's or the installer's error. Cancel
+  drops a question or a wait, or cancels the transfer of a running
+  install. The app's copy is deleted at each file's end.
 - `-VANOpenURL <file>` (Debug) hands a file to the same path at launch
   (Launch arguments); the share sheet itself is not driven by a test.
 
@@ -2377,7 +2386,11 @@ tabs), as on a phone whose whole screen is Android's:
     with at least 16 MiB of dex code (its zip directory's `classes*.dex`)
     installs with the verify compiler filter (`VAN_VM_INSTALL_VERIFY`,
     that install only: its dex2oat could outlast installd's limit on the
-    emulated CPU); a result of `run-from-apk` says the app starts slowly
+    emulated CPU), and so does any APK with a baseline profile
+    (`assets/dexopt/baseline.prof`, `ApkArchive.contents`): its `.dm` would
+    make the install's dexopt a `speed-profile` compile, which was not
+    measured on an iPhone; the `.dm` stays with the package for Android's
+    background dexopt; a result of `run-from-apk` says the app starts slowly
     until Android compiles it.
   - File browser: Internal storage (`guest.settings.files`, disabled while
     the guest does not run) pushes the browser of the shared storage
