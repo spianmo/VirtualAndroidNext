@@ -453,6 +453,65 @@ final class InstallPipelineTests: XCTestCase {
 
     /// The Settings launch options, their stored form and what they hand to
     /// prepare.
+    /// -VANInstallImage, -VANLicenseSHA1 and -VANDeleteImage: the library's
+    /// install only with the licence text's SHA-1, then the Device tab's
+    /// image; the deletion with its device; each step in launch-images.log
+    func testLaunchImagesInstallAndDelete() async throws {
+        let dir = try Fixtures.scratch(self, "launch-images")
+        let repo = try Fixtures.syntheticRepository(in: dir, sha1Override: nil)
+        let root = dir.appendingPathComponent("data", isDirectory: true)
+        func model(_ edit: (inout LaunchOptions) -> Void) async -> AppModel {
+            var o = LaunchOptions(dataRoot: root, repositoryOverride: repo)
+            edit(&o)
+            let m = AppModel(paths: .rooted(at: root), profilesDirectory: Fixtures.profilesDirectory, launchOptions: o)
+            await m.start()
+            return m
+        }
+        let log = root.appendingPathComponent("logs/launch-images.log")
+        // the licence's text not named: nothing is downloaded
+        let refused = await model { $0.installImage = Fixtures.defaultPath; $0.licenseSHA1 = String(repeating: "0", count: 40) }
+        let refusedResult = await refused.runLaunchImages()
+        XCTAssertFalse(refusedResult)
+        XCTAssertTrue(refused.downloads.jobs.isEmpty)
+        XCTAssertTrue(refused.installed.isEmpty)
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("not accepted by -VANLicenseSHA1"))
+        let image = try XCTUnwrap(refused.snapshot?.image(path: Fixtures.defaultPath))
+        let sha = Images.sha1Hex(try XCTUnwrap(refused.licenseText(for: image)))
+        // with it: installed through the library and the Device tab's image
+        let m = await model { $0.installImage = Fixtures.defaultPath; $0.licenseSHA1 = sha.uppercased() }
+        let installedResult = await m.runLaunchImages()
+        XCTAssertTrue(installedResult)
+        let installed = try XCTUnwrap(m.installedImage(for: image))
+        XCTAssertEqual(m.vmImage?.id, installed.id)
+        XCTAssertTrue(ImageStore.licenseAccepted(store: m.paths.store, licenseID: image.licenseID, textSHA1: sha))
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("installed as \(installed.dir.lastPathComponent)"))
+        try FileManager.default.createDirectory(at: m.paths.instance(for: installed), withIntermediateDirectories: true)
+        // the deletion: the image and its device
+        let d = await model { $0.deleteImage = Fixtures.defaultPath }
+        XCTAssertEqual(d.installed.count, 1)
+        let deletedResult = await d.runLaunchImages()
+        XCTAssertFalse(deletedResult, "no install")
+        XCTAssertTrue(d.installed.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: installed.dir.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: d.paths.instance(for: installed).path))
+        XCTAssertNil(d.vmImage)
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("and its device: gone"))
+        // the arguments as Debug builds read them
+        let name = "InstallPipelineTests-\(UUID().uuidString)"
+        let args = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { args.removePersistentDomain(forName: name) }
+        XCTAssertNil(LaunchOptions.fromArguments(args).installImage)
+        XCTAssertFalse(LaunchOptions.fromArguments(args).hasLaunchImages)
+        args.set(Fixtures.defaultPath, forKey: "VANInstallImage")
+        args.set(sha, forKey: "VANLicenseSHA1")
+        args.set(" \(Fixtures.defaultPath) ", forKey: "VANDeleteImage")
+        let o = LaunchOptions.fromArguments(args)
+        XCTAssertEqual(o.installImage, Fixtures.defaultPath)
+        XCTAssertEqual(o.licenseSHA1, sha)
+        XCTAssertEqual(o.deleteImage, Fixtures.defaultPath)
+        XCTAssertTrue(o.hasLaunchImages)
+    }
+
     func testLaunchOptionSettings() throws {
         let defaults = AppSettings()
         XCTAssertEqual(defaults.skin, "720x1280")

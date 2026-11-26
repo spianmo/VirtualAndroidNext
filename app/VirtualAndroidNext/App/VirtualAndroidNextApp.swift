@@ -131,6 +131,16 @@ struct RootView: View {
         // -VANSnapshotWhileRunning once Android runs after that start (up to
         // 10 minutes), with the session (take and restore stop it)
         let o = model.launchOptions
+        // -VANDeleteImage, -VANInstallImage (Debug): the deletion, then the
+        // install through the library (the catalog, the download), whose
+        // image is then the Device tab's; -VANAutoStart's start after it
+        if o.hasLaunchImages {
+            Task {
+                let installed = await model.runLaunchImages()
+                if installed || o.installImage == nil { autoStart() }
+            }
+            return
+        }
         if o.hasSnapshotActions, let image = model.vmImage, o.snapshotsWhileRunning {
             tab = .device
             autoStart()

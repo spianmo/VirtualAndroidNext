@@ -687,6 +687,12 @@ enum LaunchOptionNotes {
 ///   -VANIncomingCall <number>  a simulated incoming call from <number> ("unknown":
 ///                              no number) once Android of a start runs, after
 ///                              -VANIncomingCallDelay S seconds (default 60)
+///   -VANInstallImage <path>    the catalog's image of that package path installed
+///                              through the library, its licence accepted only when
+///                              -VANLicenseSHA1 <sha1> names its text's SHA-1, then
+///                              the Device tab's image (-VANAutoStart boots it then)
+///   -VANDeleteImage <path>     every installed image of that package path deleted
+///                              with its device at launch (LaunchImages.swift)
 struct LaunchOptions: Equatable, Sendable {
     var dataRoot: URL?
     var repositoryOverride: URL?
@@ -718,6 +724,16 @@ struct LaunchOptions: Equatable, Sendable {
     /// nil: none
     var incomingCall: String?
     var incomingCallDelay: Double = 60
+    /// -VANInstallImage <package path>: installed through the library at
+    /// launch, then the Device tab's image (LaunchImages.swift); nil: none
+    var installImage: String?
+    /// -VANLicenseSHA1: the SHA-1 of the licence text -VANInstallImage may accept
+    var licenseSHA1: String?
+    /// -VANDeleteImage <package path>: its installed images deleted with
+    /// their devices at launch; nil: none
+    var deleteImage: String?
+
+    var hasLaunchImages: Bool { installImage != nil || deleteImage != nil }
 
     init(dataRoot: URL? = nil, repositoryOverride: URL? = nil) {
         self.dataRoot = dataRoot
@@ -762,6 +778,9 @@ struct LaunchOptions: Equatable, Sendable {
         if defaults.object(forKey: "VANIncomingCallDelay") != nil {
             o.incomingCallDelay = min(max(defaults.double(forKey: "VANIncomingCallDelay"), 0), 3600)
         }
+        o.installImage = named("VANInstallImage")
+        o.licenseSHA1 = named("VANLicenseSHA1")
+        o.deleteImage = named("VANDeleteImage")
         return o
 #else
         return LaunchOptions()
