@@ -715,4 +715,21 @@ final class DeviceSettingsTests: XCTestCase {
         return objects
     }
 
+    /// The Virtual SIM (and the Calls row) on the levels without the
+    /// modem's radio HAL (API 33 to 35): unavailable, in the app's words
+    func testCellularUnavailableBeforeAndroid16() {
+        for api in [33, 34, 35] {
+            let reason = DeviceFeatures.unavailableReason(.cellular, apiMajor: api, android: "15")
+            XCTAssertNotNil(reason, "API \(api)")
+        }
+        XCTAssertEqual(String(localized: DeviceFeatures.unavailableReason(.cellular, apiMajor: 35, android: "15")!),
+                       "Not available on Android 15: its phone service needs the modem the app gives Android 16 "
+                       + "and later, so Android has no SIM and makes no calls.")
+        for api in [36, 37] {
+            XCTAssertNil(DeviceFeatures.unavailableReason(.cellular, apiMajor: api, android: "16"), "API \(api)")
+        }
+        for id in DeviceFeatures.ID.allCases where id != .cellular {
+            XCTAssertNil(DeviceFeatures.unavailableReason(id, apiMajor: 33, android: "13"), "\(id)")
+        }
+    }
 }

@@ -188,7 +188,10 @@ struct DeviceFeaturesCard: View {
             .padding(.top, 6)
             Card {
                 // the calls (UI/GuestCallsViews.swift)
-                DeviceCallsRow(host: host, selection: Binding(
+                DeviceCallsRow(host: host,
+                               unavailable: DeviceFeatures.unavailableReason(.cellular, apiMajor: image.apiMajor,
+                                                                             android: image.android),
+                               selection: Binding(
                     get: { model.outgoingCalls(for: image.dir.lastPathComponent) },
                     set: { model.setOutgoingCalls($0, for: image.dir.lastPathComponent, session: guest) }))
             }
@@ -268,6 +271,17 @@ struct DeviceFeaturesCard: View {
             : DeviceFeatures.state(on: on, permission: feature.permission.flatMap(permission), inUse: inUse)
         let android = feature.id == .notifications
             ? DeviceFeatures.notificationsLine(on: on, inUse: inUse, link: guest.notificationsLink) : nil
+        if let reason = DeviceFeatures.unavailableReason(feature.id, apiMajor: image.apiMajor, android: image.android) {
+            StatusLine(Text(reason), systemImage: "info.circle", tint: .secondary)
+                .accessibilityIdentifier(id)
+        } else {
+            availableLine(state, android: android, id: id)
+        }
+    }
+
+    @ViewBuilder
+    private func availableLine(_ state: DeviceFeatures.State, android: DeviceFeatures.AndroidNotifications?,
+                               id: String) -> some View {
         switch android {
         case .offInAndroidSettings?:
             StatusLine("Turned off in Android Settings", systemImage: "exclamationmark.triangle.fill",

@@ -4338,6 +4338,17 @@
         }
       }
     },
+    "Not available on Android %@: its phone service needs the modem the app gives Android 16 and later, so Android has no SIM and makes no calls." : {
+      "comment" : "Device features: the Virtual SIM and Calls rows on Android 13 to 15; the Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android %@ 上不可用：其电话服务需要应用为 Android 16 及更高版本提供的调制解调器，因此 Android 没有 SIM 卡，也无法拨打电话。"
+          }
+        }
+      }
+    },
     "Not enough free storage on this device." : {
       "comment" : "Images library error; its own words follow",
       "localizations" : {

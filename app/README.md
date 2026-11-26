@@ -1061,8 +1061,11 @@ to the run in progress.
   again, once per boot, while the guest's Wi-Fi is on and where the join
   changes nothing else of the network). The guest detects no captive
   portal; iOS handles a portal of the iPhone's own network.
-- Virtual SIM (the switch `cellular`): on, the guest's modem has the
-  runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
+- Virtual SIM (the switch `cellular`; on Android 13 to 15, API 33 to 35,
+  not available: their images have no radio HAL on the runtime's modem
+  port, so the row and the Calls row say so in the app's words,
+  `DeviceFeatures.unavailableReason`, and Android has no SIM): on, the
+  guest's modem has the runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
   runtime/README.md, Host bridges): a SIM ("Virtual SIM" on "Virtual
   Network", the stock emulator's network code 310 260; its IMSI, a
   made-up ICCID and a number of a fiction range; Android shows the
