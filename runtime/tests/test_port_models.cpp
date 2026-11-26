@@ -15,6 +15,7 @@
 // thread reads the counts and stops the endpoints while the guest's thread
 // talks (also under ThreadSanitizer on the build server).
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <thread>
@@ -70,9 +71,10 @@ struct Rig {
     explicit Rig(size_t port_buffer = 64 * 1024, bool sim = false)
         : con(options(port_buffer)), t(guest.memory, dev::IrqLine(&irqs, 97), &con), g(t, guest, 4)
     {
-        modem = std::make_shared<ModemEndpoint>(
-            [this](const std::string& l) { log.push_back(l); }, dev::modem::AtModem::Options{sim},
-            [this](std::string_view line, std::string_view reply) { trace.emplace_back(line, reply); });
+        ModemEndpoint::Trace tr;
+        if (sim) tr = [this](std::string_view line, std::string_view reply) { trace.emplace_back(line, reply); };
+        modem = std::make_shared<ModemEndpoint>([this](const std::string& l) { log.push_back(l); },
+                                                dev::modem::AtModem::Options{sim}, std::move(tr));
         uwb = std::make_shared<UwbEndpoint>([this](const std::string& l) { log.push_back(l); });
         con.port(kModemPort)->set_handler(modem);
         modem->attached(*con.port(kModemPort));
@@ -268,11 +270,15 @@ TEST(counts_and_stop_from_another_thread)
     REQUIRE(r.ok);
     r.g.open_port(kModemPort, true);
     std::atomic<bool> go{false}, stopped{false};
-    std::atomic<uint64_t> seen{0};
+    std::atomic<uint64_t> seen{0}, answered{0};
     // the host's thread: reads the counts while the guest talks, then
-    // stops both endpoints
+    // stops both endpoints; it starts once the guest's first exchange is
+    // through (on a loaded host or under a sanitizer that exchange can
+    // take longer than all of its reads; at most 10 s)
     std::thread host([&] {
         while (!go) std::this_thread::yield();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (answered == 0 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
         for (int i = 0; i < 2000; i++) {
             seen = r.modem->commands() + r.uwb->commands() + r.modem->pending() + r.uwb->reply_bytes();
             if (i % 64 == 0) std::this_thread::yield();
@@ -282,7 +288,7 @@ TEST(counts_and_stop_from_another_thread)
         stopped = true;
     });
     go = true;
-    uint64_t answered = 0, rounds = 0;
+    uint64_t rounds = 0;
     while (!stopped && rounds < 200000) {
         if (r.talk(kModemPort, "AT\r") == "\rOK\r") answered++;
         if (r.talk(kUwbPort, kUciInit) == kUciReplies) answered++;
