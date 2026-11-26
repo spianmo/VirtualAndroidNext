@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Snapshots of an instance's storage on a prepared synthetic API 37 image:
-// create, list, rename, delete, restore, the restore's atomicity (an
-// unreadable file, a cancel, a failed and an interrupted swap), the
-// refusals (the instance's lock, another revision), the sparse copy and, on
-// APFS, clones that share their blocks.
+// create (into its dot-named staging directory, also across a crash), list,
+// rename, delete, restore, the restore's atomicity (an unreadable file, a
+// cancel, a failed and an interrupted swap, recovered also in a copy of the
+// instance, which has other inode numbers), the refusals (the instance's
+// lock, another revision, a state no swap leaves), a full volume as
+// DiskFull, the sparse copy and, on APFS, clones that share their blocks.
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <map>
+#include <system_error>
 #include <tuple>
 
 #include <fcntl.h>
@@ -132,21 +136,77 @@ void set_revision(const fs::path &vm, int revision)
 }
 
 // The staging and journal of a restore of `snap`, as restore_snapshot()
-// makes them before its swap
+// makes them before its swap (the journal also with the clones' device and
+// inode numbers, as an earlier format had them)
 snapshot_detail::RestoreJournal stage_restore(const fs::path &vm, const Snapshot &snap, fs::path &staging)
 {
     staging = vm / kSnapshotsDirName / (".restore-" + snap.id);
     fs::create_directories(staging);
-    snapshot_detail::RestoreJournal j;
-    j.id = snap.id;
+    json::Value files = json::Value::array();
     for (const auto &f : snap.files) {
         snapshot_detail::copy_sparse(snap.dir / f.name, staging / f.name, {}, "test", 0, 0);
         Ident i = ident(staging / f.name);
-        j.files.push_back({f.name, std::uint64_t(i.dev), std::uint64_t(i.ino)});
+        json::Value e = json::Value::object();
+        e.set("name", f.name);
+        e.set("dev", static_cast<unsigned long long>(i.dev));
+        e.set("ino", static_cast<unsigned long long>(i.ino));
+        files.push(std::move(e));
     }
-    j.remove.push_back("guest-cutout");
-    io::write_file_atomic(staging / snapshot_detail::kJournalName, j.to_json());
-    return j;
+    json::Value j = json::Value::object();
+    j.set("format", 1);
+    j.set("snapshot", snap.id);
+    j.set("files", std::move(files));
+    json::Value remove = json::Value::array();
+    remove.push(std::string("guest-cutout"));
+    j.set("remove", std::move(remove));
+    io::write_file_atomic(staging / snapshot_detail::kJournalName, j.dump(2));
+    return snapshot_detail::RestoreJournal::from_json(io::read_file(staging / snapshot_detail::kJournalName));
+}
+
+// The journal with other device and inode numbers for its files (as after a
+// reboot that numbered the volume anew)
+void renumber_journal(const fs::path &staging)
+{
+    fs::path file = staging / snapshot_detail::kJournalName;
+    json::Value v = json::parse(io::read_file(file));
+    json::Value files = json::Value::array();
+    for (auto e : v.at("files").items()) {
+        e.set("dev", 12345);
+        e.set("ino", 67890);
+        files.push(std::move(e));
+    }
+    v.set("files", std::move(files));
+    io::write_file_atomic(file, v.dump(2));
+}
+
+// A copy of a directory tree: every file new (other inode numbers), sparse
+void copy_tree(const fs::path &from, const fs::path &to)
+{
+    fs::create_directories(to);
+    for (const auto &e : fs::directory_iterator(from)) {
+        fs::path dst = to / e.path().filename();
+        if (e.is_directory())
+            copy_tree(e.path(), dst);
+        else if (e.is_regular_file())
+            snapshot_detail::copy_sparse(e.path(), dst, {}, "copy", 0, 0);
+    }
+}
+
+// Not a std::exception: escapes the swap without its undo, as a crash
+struct Crash {};
+
+// The instance's restored files are the snapshot's (each of its length,
+// the userdata's and the metadata's marker the snapshot's), the cutout
+// record gone and nothing left in snapshots/
+void check_restored(const fs::path &vm, const Snapshot &snap)
+{
+    for (const auto &f : snap.files)
+        CHECK_EQ(std::uint64_t(fs::file_size(vm / f.name)), f.size);
+    CHECK_EQ(get(vm / "userdata.img", 8 << 20, 13), get(snap.dir / "userdata.img", 8 << 20, 13));
+    CHECK_EQ(get(vm / "metadata.img", 4096, 12), get(snap.dir / "metadata.img", 4096, 12));
+    CHECK_EQ(io::read_file(vm / kInstanceJsonName), io::read_file(snap.dir / kInstanceJsonName));
+    CHECK(!fs::exists(vm / "guest-cutout"));
+    CHECK(leftovers(vm).empty());
 }
 
 } // namespace
@@ -359,6 +419,134 @@ TEST(snapshot, restore_is_atomic)
         CHECK(!fs::exists(in.vm / "guest-cutout"));
         CHECK(leftovers(in.vm).empty());
     }
+
+    // the same through restore_snapshot(): a failed swap undone leaves the
+    // instance as it was and nothing in snapshots/; one whose undo fails too
+    // keeps its journal (SwapIncomplete), and the next prepare completes it
+    put(in.vm / "userdata.img", 8 << 20, "current data!");
+    io::write_file_atomic(in.vm / "guest-cutout", "record\n");
+    current = state(in.vm);
+    {
+        int count = 0;
+        auto failing = [&](const fs::path &from, const fs::path &to) {
+            if (++count == 4)
+                throw Error("injected rename failure");
+            snapshot_detail::rename_file(from, to);
+        };
+        CHECK_THROWS_WITH(snapshot_detail::restore_snapshot_with(in.vm, snap.id, {}, failing), "injected");
+        CHECK(state(in.vm) == current);
+        CHECK(leftovers(in.vm).empty());
+    }
+    {
+        int count = 0;
+        auto failing = [&](const fs::path &from, const fs::path &to) {
+            if (++count >= 3)
+                throw Error("injected rename failure");
+            snapshot_detail::rename_file(from, to);
+        };
+        try {
+            snapshot_detail::restore_snapshot_with(in.vm, snap.id, {}, failing);
+            CHECK(false);
+        } catch (const snapshot_detail::SwapIncomplete &e) {
+            CHECK(std::string(e.what()).find("could not be undone") != std::string::npos);
+        }
+        CHECK(fs::exists(in.vm / kSnapshotsDirName / (".restore-" + snap.id) / snapshot_detail::kJournalName));
+        // half done: the userdata swapped, the cache not
+        CHECK_EQ(get(in.vm / "userdata.img", 8 << 20, 13), std::string("snapshot data"));
+        CHECK(fs::exists(in.vm / kSnapshotsDirName / (".restore-" + snap.id) / "cache.img"));
+        prepare(in.image, in.vm, profiles(), {});
+        check_restored(in.vm, snap);
+        CHECK_EQ(get(in.vm / "userdata.img", 8 << 20, 13), std::string("snapshot data"));
+    }
+}
+
+TEST(snapshot, interrupted_restore_recovered_by_its_files)
+{
+    fs::path dir = vt::scratch("snapshot-recovery");
+    Instance in = prepared(dir);
+    put(in.vm / "userdata.img", 8 << 20, "snapshot data");
+    put(in.vm / "metadata.img", 4096, "snapshot key");
+    Snapshot snap = create_snapshot(in.vm, {});
+
+    // a crash after each of the swap's nine renames but the last (four
+    // files moved aside and in, the cutout record removed), and after the
+    // swap before its end: recovered in place with the journal's file ids
+    // changed (another numbering of the volume), and in a copy of the
+    // instance (as a backup restores it: every inode another)
+    for (int crash_at = 1; crash_at <= 10; crash_at++) {
+        put(in.vm / "userdata.img", 8 << 20, "current data!");
+        put(in.vm / "metadata.img", 4096, "current key!");
+        io::write_file_atomic(in.vm / "guest-cutout", "record\n");
+        fs::path staging;
+        auto journal = stage_restore(in.vm, snap, staging);
+        int count = 0;
+        auto crashing = [&](const fs::path &from, const fs::path &to) {
+            if (++count == crash_at)
+                throw Crash{};
+            snapshot_detail::rename_file(from, to);
+        };
+        try {
+            snapshot_detail::swap_in(in.vm, staging, journal, crashing);
+            CHECK_EQ(crash_at, 10);
+        } catch (const Crash &) {
+            CHECK(crash_at < 10);
+        }
+        fs::path copy = dir / ("copy-" + std::to_string(crash_at));
+        copy_tree(in.vm, copy);
+        renumber_journal(staging);
+        Snapshot copied = list_snapshots(copy).at(0);
+
+        // a snapshot operation recovers first (a cancel then: nothing more)
+        try {
+            create_snapshot(in.vm, {}, [](std::string_view, std::uint64_t, std::uint64_t) { return false; });
+            CHECK(false);
+        } catch (const Cancelled &) {
+        }
+        check_restored(in.vm, snap);
+        finish_interrupted_restore(copy);
+        check_restored(copy, copied);
+        CHECK_EQ(get(copy / "userdata.img", 8 << 20, 13), std::string("snapshot data"));
+        CHECK_EQ(get(copy / "metadata.img", 4096, 12), std::string("snapshot key"));
+        fs::remove_all(copy);
+    }
+}
+
+TEST(snapshot, interrupted_restore_refused_when_undecided)
+{
+    fs::path dir = vt::scratch("snapshot-undecided");
+    Instance in = prepared(dir);
+    put(in.vm / "userdata.img", 8 << 20, "snapshot data");
+    Snapshot snap = create_snapshot(in.vm, {});
+    put(in.vm / "userdata.img", 8 << 20, "current data!");
+
+    // the userdata between its renames, and then its clone gone: neither in
+    // the instance nor in the staging. Refused before any rename, and kept
+    // (the device's earlier userdata is its .old there)
+    fs::path staging;
+    auto journal = stage_restore(in.vm, snap, staging);
+    snapshot_detail::rename_file(in.vm / "userdata.img", staging / "userdata.img.old");
+    fs::path aside = dir / "clone-aside";
+    snapshot_detail::rename_file(staging / "userdata.img", aside);
+    auto before = state(staging);
+    CHECK_THROWS_WITH(prepare(in.image, in.vm, profiles(), {}), "cannot be completed");
+    CHECK_THROWS_WITH(create_snapshot(in.vm, {}), "neither in the instance nor in");
+    CHECK_THROWS_WITH(restore_snapshot(in.vm, snap.id), "cannot be completed");
+    CHECK(state(staging) == before);
+    CHECK(!fs::exists(in.vm / "userdata.img"));
+    // the clone back: the restore completes
+    snapshot_detail::rename_file(aside, staging / "userdata.img");
+    prepare(in.image, in.vm, profiles(), {});
+    check_restored(in.vm, snap);
+
+    // a staging directory with an earlier file and no journal: kept, refused
+    fs::path odd = in.vm / kSnapshotsDirName / ".restore-20200101-000000-000-eeee";
+    fs::create_directories(odd);
+    io::write_file_atomic(odd / "userdata.img.old", "the device's");
+    CHECK_THROWS_WITH(create_snapshot(in.vm, {}), "no journal");
+    CHECK_THROWS_WITH(prepare(in.image, in.vm, profiles(), {}), "no journal");
+    CHECK_EQ(io::read_file(odd / "userdata.img.old"), std::string("the device's"));
+    fs::remove_all(odd);
+    CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(1));
 }
 
 TEST(snapshot, interrupted_operations)
@@ -413,6 +601,112 @@ TEST(snapshot, interrupted_operations)
     CHECK(leftovers(in.vm).empty());
     CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(2));
     (void)again;
+
+    // while a create clones, its files are in a dot-named directory that
+    // the listing does not see
+    {
+        std::vector<std::string> visible;
+        bool checked = false;
+        create_snapshot(in.vm, {}, [&](std::string_view, std::uint64_t done, std::uint64_t) {
+            if (done > 0 && !checked) {
+                checked = true;
+                for (const auto &e : fs::directory_iterator(in.vm / kSnapshotsDirName))
+                    if (e.path().filename().string().front() != '.')
+                        visible.push_back(e.path().filename().string());
+                std::vector<std::string> problems;
+                CHECK_EQ(list_snapshots(in.vm, &problems).size(), std::size_t(2));
+                CHECK(problems.empty());
+                CHECK_EQ(leftovers(in.vm).size(), std::size_t(1));
+            }
+            return true;
+        });
+        CHECK(checked);
+        CHECK_EQ(visible.size(), std::size_t(2));  // the two taken before
+        CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(3));
+    }
+    // a crash while a create clones (a child process ends there): nothing
+    // listed, no problem; the next operation removes what it left
+    pid_t child = ::fork();
+    if (child == 0) {
+        try {
+            create_snapshot(in.vm, {}, [](std::string_view, std::uint64_t done, std::uint64_t) {
+                if (done > 0)
+                    ::_exit(0);
+                return true;
+            });
+        } catch (...) {
+        }
+        ::_exit(1);
+    }
+    int status = 0;
+    CHECK_EQ(::waitpid(child, &status, 0), child);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    {
+        std::vector<std::string> problems;
+        CHECK_EQ(list_snapshots(in.vm, &problems).size(), std::size_t(3));
+        CHECK(problems.empty());
+        CHECK_EQ(leftovers(in.vm).size(), std::size_t(1));
+    }
+    finish_interrupted_restore(in.vm);  // only a restore's: the create's stays
+    CHECK_EQ(leftovers(in.vm).size(), std::size_t(1));
+    prepare(in.image, in.vm, profiles(), {});
+    CHECK(leftovers(in.vm).empty());
+    CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(3));
+}
+
+TEST(snapshot, disk_full)
+{
+    fs::path dir = vt::scratch("snapshot-full");
+    Instance in = prepared(dir);
+    Snapshot snap = create_snapshot(in.vm, {});
+    auto current = state(in.vm);
+    // a full volume while a snapshot is taken or restored (a write, a
+    // directory made, the file helpers' or std::filesystem's) is DiskFull;
+    // another failure is not; nothing is left
+    const std::vector<std::pair<std::function<void()>, bool>> failures = {
+        {[] { throw fs::filesystem_error("create_directory", std::make_error_code(std::errc::no_space_on_device)); }, true},
+        {[] { throw io::SysError("cannot write x: quota", EDQUOT); }, true},
+        {[] { throw io::SysError("cannot write x: full", ENOSPC); }, true},
+        {[] { throw io::SysError("cannot write x: I/O error", EIO); }, false},
+        {[] { throw fs::filesystem_error("create_directory", std::make_error_code(std::errc::permission_denied)); }, false},
+    };
+    for (const auto &[fail, full] : failures) {
+        auto progress = [&](std::string_view, std::uint64_t done, std::uint64_t) {
+            if (done > 0)
+                fail();
+            return true;
+        };
+        for (int op = 0; op < 2; op++) {
+            bool disk_full = false, other = false;
+            try {
+                if (op == 0)
+                    create_snapshot(in.vm, {}, progress);
+                else
+                    restore_snapshot(in.vm, snap.id, progress);
+            } catch (const DiskFull &) {
+                disk_full = true;
+            } catch (const Error &) {
+                other = true;
+            }
+            CHECK_EQ(disk_full, full);
+            CHECK_EQ(other, !full);
+            CHECK(leftovers(in.vm).empty());
+            CHECK(state(in.vm) == current);
+        }
+    }
+    CHECK_EQ(list_snapshots(in.vm).size(), std::size_t(1));
+#if defined(__linux__)
+    // the file helpers' failure carries the errno: /dev/full's writes
+    {
+        io::File f("/dev/full", io::File::Mode::ReadWrite);
+        try {
+            f.write_at(0, "x", 1);
+            CHECK(false);
+        } catch (const io::SysError &e) {
+            CHECK_EQ(e.code(), ENOSPC);
+        }
+    }
+#endif
 }
 
 TEST(snapshot, refusals)
@@ -465,7 +759,8 @@ TEST(snapshot, refusals)
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     held.reset();
 
-    // another image revision than the instance's
+    // another image revision than the instance's; check_snapshot() says so
+    // too, also while the instance is in use
     set_revision(in.vm, snap.revision + 1);
     try {
         restore_snapshot(in.vm, snap.id);
@@ -473,7 +768,17 @@ TEST(snapshot, refusals)
     } catch (const OtherImage &e) {
         CHECK(std::string(e.what()).find("r" + std::to_string(snap.revision)) != std::string::npos);
     }
-    set_revision(in.vm, snap.revision);
+    {
+        auto lock = InstanceLock::try_lock(in.vm);
+        CHECK(lock.has_value());
+        try {
+            check_snapshot(in.vm, snap.id);
+            CHECK(false);
+        } catch (const OtherImage &) {
+        }
+        set_revision(in.vm, snap.revision);
+        check_snapshot(in.vm, snap.id);
+    }
     restore_snapshot(in.vm, snap.id);
 
     // a damaged snapshot (a file of another length) is refused
@@ -482,8 +787,14 @@ TEST(snapshot, refusals)
         f.truncate(4096);
     }
     CHECK_THROWS_WITH(restore_snapshot(in.vm, snap.id), "damaged");
+    CHECK_THROWS_WITH(check_snapshot(in.vm, snap.id), "damaged");
     try {
         restore_snapshot(in.vm, "20990101-000000-000-0000");
+        CHECK(false);
+    } catch (const NoSuchSnapshot &) {
+    }
+    try {
+        check_snapshot(in.vm, "20990101-000000-000-0000");
         CHECK(false);
     } catch (const NoSuchSnapshot &) {
     }
@@ -543,15 +854,13 @@ TEST(snapshot, clones_share_blocks)
     struct statfs fs_info;
     CHECK_EQ(::statfs(dir.c_str(), &fs_info), 0);
     if (std::string(fs_info.f_fstypename) == "apfs") {
-        // clones: each file allocated as before, none of its blocks its own
+        // clones: each file's content the device's, none of its blocks its
+        // own (a clone's st_blocks need not be the source's: APFS counts the
+        // source's blocks it has not yet written out differently)
         CHECK(snap.cloned);
         CHECK_EQ(u.private_bytes, std::int64_t(0));
-        for (const auto &f : snap.files) {
-            struct stat a, b;
-            CHECK_EQ(::stat((snap.dir / f.name).c_str(), &a), 0);
-            CHECK_EQ(::stat((in.vm / f.name).c_str(), &b), 0);
-            CHECK_EQ(a.st_blocks, b.st_blocks);
-        }
+        for (const auto &f : snap.files)
+            CHECK_EQ(sha1_file(snap.dir / f.name), sha1_file(in.vm / f.name));
         // the device overwrites 1 MiB: the snapshot holds those old blocks alone
         put(in.vm / "userdata.img", 16 << 20, std::string(1 << 20, 'n'));
         ::sync();

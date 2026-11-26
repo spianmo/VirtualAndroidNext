@@ -38,7 +38,8 @@ public:
     using Error::Error;
 };
 
-// The volume has no space left
+// The volume has no space left (ENOSPC, EDQUOT) while a snapshot operation
+// writes
 class DiskFull : public Error {
 public:
     using Error::Error;
@@ -139,6 +140,12 @@ std::vector<Snapshot> list_snapshots(const std::filesystem::path &instance,
 // operation (the journal). Progress: stage "restore", bytes of the files.
 void restore_snapshot(const std::filesystem::path &instance, std::string_view id,
                       const Progress &progress = {});
+
+// The checks of restore_snapshot() that need no lock, for a caller to make
+// before it stops the guest: the snapshot is there (NoSuchSnapshot), of the
+// instance's image and revision (OtherImage), its files there with their
+// manifest's lengths (Error: damaged)
+void check_snapshot(const std::filesystem::path &instance, std::string_view id);
 
 // A new name (1..kSnapshotNameMax bytes of UTF-8, no control characters,
 // not only spaces); also while the instance is in use

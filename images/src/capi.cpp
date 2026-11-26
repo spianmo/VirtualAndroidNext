@@ -753,8 +753,9 @@ int van_img_snapshot_create(const char *instance_dir, const char *name, const ch
         return VAN_IMG_ERR_ARGUMENT;
     }
     // an id has at most 64 characters
-    if (id_out && id_out_len < 65) {
-        set_error(err, VAN_IMG_ERR_SPACE, "id_out is too small (65 bytes are needed)");
+    if (id_out && id_out_len < VAN_IMG_SNAPSHOT_ID_SIZE) {
+        set_error(err, VAN_IMG_ERR_SPACE,
+                  ("id_out is too small (" + std::to_string(VAN_IMG_SNAPSHOT_ID_SIZE) + " bytes are needed)").c_str());
         return VAN_IMG_ERR_SPACE;
     }
     std::string id;
@@ -779,6 +780,15 @@ int van_img_snapshot_restore(const char *instance_dir, const char *id, van_img_p
         return VAN_IMG_ERR_ARGUMENT;
     }
     return guarded(err, [&] { restore_snapshot(instance_dir, id, wrap(progress, ctx)); });
+}
+
+int van_img_snapshot_check(const char *instance_dir, const char *id, van_img_error *err)
+{
+    if (!instance_dir || !id) {
+        set_error(err, VAN_IMG_ERR_ARGUMENT, "instance_dir and id are required");
+        return VAN_IMG_ERR_ARGUMENT;
+    }
+    return guarded(err, [&] { check_snapshot(instance_dir, id); });
 }
 
 int van_img_snapshot_rename(const char *instance_dir, const char *id, const char *name, van_img_error *err)

@@ -322,9 +322,13 @@ TEST(capi, snapshots)
     CHECK_EQ(van_img_snapshots_count(list), std::size_t(0));
     van_img_snapshots_free(list);
 
-    char id[65], tiny[8];
+    // VAN_IMG_SNAPSHOT_ID_SIZE bytes suffice, one less does not
+    char id[VAN_IMG_SNAPSHOT_ID_SIZE], tiny[8];
     CHECK_EQ(van_img_snapshot_create(vm.c_str(), "First", "capi", nullptr, nullptr, tiny, sizeof tiny, &err),
              VAN_IMG_ERR_SPACE);
+    CHECK_EQ(van_img_snapshot_create(vm.c_str(), "First", "capi", nullptr, nullptr, id, sizeof id - 1, &err),
+             VAN_IMG_ERR_SPACE);
+    CHECK(std::string(err.message).find(std::to_string(VAN_IMG_SNAPSHOT_ID_SIZE) + " bytes") != std::string::npos);
     CHECK(!fs::exists(dir / "vm" / "snapshots") || fs::is_empty(dir / "vm" / "snapshots"));
     Counter count;
     CHECK_EQ(van_img_snapshot_create(vm.c_str(), "First", "capi 1.0", on_progress, &count, id, sizeof id, &err),
@@ -369,10 +373,14 @@ TEST(capi, snapshots)
     CHECK_EQ(van_img_snapshot_restore(vm.c_str(), "20990101-000000-000-0000", nullptr, nullptr, &err),
              VAN_IMG_ERR_ARGUMENT);
     CHECK_EQ(van_img_snapshot_restore(vm.c_str(), id, nullptr, nullptr, &err), VAN_IMG_OK);
+    CHECK_EQ(van_img_snapshot_check(vm.c_str(), id, &err), VAN_IMG_OK);
+    CHECK_EQ(van_img_snapshot_check(vm.c_str(), "20990101-000000-000-0000", &err), VAN_IMG_ERR_ARGUMENT);
+    CHECK_EQ(van_img_snapshot_check(nullptr, id, &err), VAN_IMG_ERR_ARGUMENT);
     {
-        // in use: the lock held as the runtime holds it
+        // in use: the lock held as the runtime holds it (the check needs none)
         auto lock = van::images::InstanceLock::try_lock(vm);
         CHECK(lock.has_value());
+        CHECK_EQ(van_img_snapshot_check(vm.c_str(), id, &err), VAN_IMG_OK);
         CHECK_EQ(van_img_snapshot_restore(vm.c_str(), id, nullptr, nullptr, &err), VAN_IMG_ERR_IN_USE);
         CHECK(std::string(err.message).find("in use") != std::string::npos);
         CHECK_EQ(van_img_snapshot_create(vm.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, 0, &err),
@@ -386,7 +394,18 @@ TEST(capi, snapshots)
     other.replace(at, std::strlen("\"revision\": 6"), "\"revision\": 7");
     van::images::io::write_file_atomic(dir / "vm" / "boot.json", other);
     CHECK_EQ(van_img_snapshot_restore(vm.c_str(), id, nullptr, nullptr, &err), VAN_IMG_ERR_OTHER_IMAGE);
+    CHECK_EQ(van_img_snapshot_check(vm.c_str(), id, &err), VAN_IMG_ERR_OTHER_IMAGE);
     van::images::io::write_file_atomic(dir / "vm" / "boot.json", boot);
+    // a damaged snapshot (a file of another length)
+    {
+        fs::path cache = dir / "vm" / "snapshots" / id / "cache.img";
+        const auto length = fs::file_size(cache);
+        fs::resize_file(cache, 4096);
+        CHECK_EQ(van_img_snapshot_check(vm.c_str(), id, &err), VAN_IMG_ERR_FAILED);
+        CHECK(std::string(err.message).find("damaged") != std::string::npos);
+        fs::resize_file(cache, length);
+        CHECK_EQ(van_img_snapshot_check(vm.c_str(), id, &err), VAN_IMG_OK);
+    }
 
     CHECK_EQ(van_img_snapshot_delete(vm.c_str(), id, &err), VAN_IMG_OK);
     CHECK_EQ(van_img_snapshot_delete(vm.c_str(), id, &err), VAN_IMG_ERR_ARGUMENT);

@@ -36,7 +36,7 @@ enum {
     VAN_IMG_ERR_SPACE = 4,      /* the output buffer is too small (checked before any work) */
     VAN_IMG_ERR_IN_USE = 5,     /* the instance is in use: its guest runs, or another snapshot operation */
     VAN_IMG_ERR_OTHER_IMAGE = 6,  /* the snapshot is of another image or revision than the instance */
-    VAN_IMG_ERR_DISK_FULL = 7   /* the volume has no space left */
+    VAN_IMG_ERR_DISK_FULL = 7   /* the volume has no space left (snapshots: create, restore, rename) */
 };
 
 typedef struct van_img_error {
@@ -331,10 +331,15 @@ bool van_img_snapshots_file(const van_img_snapshots *list, size_t i, size_t j, c
 size_t van_img_snapshots_problem_count(const van_img_snapshots *list);
 const char *van_img_snapshots_problem(const van_img_snapshots *list, size_t i);
 
+/* The size of a buffer for a snapshot's id: at most 64 characters and the
+ * NUL */
+#define VAN_IMG_SNAPSHOT_ID_SIZE 65
+
 /* Takes a snapshot of the stopped instance; name NULL or "": the id;
  * creator: who takes it (the application and its version). Progress stage
- * "snapshot". Writes the new id to id_out (checked before any work: 64
- * bytes suffice). */
+ * "snapshot". Writes the new id to id_out (checked before any work:
+ * VAN_IMG_SNAPSHOT_ID_SIZE bytes suffice). A full volume:
+ * VAN_IMG_ERR_DISK_FULL. */
 int van_img_snapshot_create(const char *instance_dir, const char *name, const char *creator,
                             van_img_progress_fn progress, void *ctx, char *id_out, size_t id_out_len,
                             van_img_error *err);
@@ -342,6 +347,11 @@ int van_img_snapshot_create(const char *instance_dir, const char *name, const ch
  * stage "restore" (a cancel leaves the instance unchanged). */
 int van_img_snapshot_restore(const char *instance_dir, const char *id, van_img_progress_fn progress,
                              void *ctx, van_img_error *err);
+/* The checks of _restore that need no lock, for a caller to make before it
+ * stops the guest: VAN_IMG_ERR_ARGUMENT (no such snapshot),
+ * VAN_IMG_ERR_OTHER_IMAGE, VAN_IMG_ERR_FAILED (damaged: a file missing or
+ * of another length than the manifest's). */
+int van_img_snapshot_check(const char *instance_dir, const char *id, van_img_error *err);
 /* A name of 1 to 200 bytes of UTF-8 without control characters. */
 int van_img_snapshot_rename(const char *instance_dir, const char *id, const char *name, van_img_error *err);
 int van_img_snapshot_delete(const char *instance_dir, const char *id, van_img_error *err);

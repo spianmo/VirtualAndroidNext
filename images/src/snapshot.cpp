@@ -11,6 +11,8 @@
 #include <cstring>
 #include <ctime>
 #include <random>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -45,17 +47,42 @@ constexpr const char *kRestorePrefix = ".restore-";
 constexpr const char *kDeletingPrefix = ".deleting-";
 constexpr const char *kCutoutRecord = "guest-cutout";
 
+// A system call's failure (with_disk_full() makes a full volume's DiskFull)
 [[noreturn]] void sys_fail(const std::string &what, const fs::path &p, int e)
 {
-    std::string msg = what + " " + p.string() + ": " + std::strerror(e);
-    if (e == ENOSPC || e == EDQUOT)
-        throw DiskFull(msg);
-    throw Error(msg);
+    throw io::SysError(what + " " + p.string() + ": " + std::strerror(e), e);
+}
+
+bool no_space(int e)
+{
+    return e == ENOSPC || e == EDQUOT;
+}
+
+// An operation whose failure on a full volume (ENOSPC, EDQUOT: of a system
+// call here, of the file helpers' or of std::filesystem's) is DiskFull
+template <class Fn> decltype(auto) with_disk_full(Fn &&fn)
+{
+    try {
+        return std::forward<Fn>(fn)();
+    } catch (const io::SysError &e) {
+        if (no_space(e.code()))
+            throw DiskFull(e.what());
+        throw;
+    } catch (const fs::filesystem_error &e) {
+        if (e.code() == std::errc::no_space_on_device || e.code() == std::error_condition(EDQUOT, std::generic_category()))
+            throw DiskFull(e.what());
+        throw;
+    }
 }
 
 bool starts_with(const std::string &s, const char *prefix)
 {
     return s.rfind(prefix, 0) == 0;
+}
+
+bool ends_with(const std::string &s, std::string_view suffix)
+{
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 // A regular file (not following a symbolic link)
@@ -303,8 +330,12 @@ bool clone_or_copy(const fs::path &from, const fs::path &to, const Progress &pro
         Fd out(::open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777));
         if (out.get() < 0)
             sys_fail("cannot create", to, errno);
-        if (::ioctl(out.get(), FICLONE, in.get()) == 0)
+        if (::ioctl(out.get(), FICLONE, in.get()) == 0) {
+            // durable before the manifest or the journal names it, as a copy is
+            if (::fsync(out.get()) != 0)
+                sys_fail("cannot sync", to, errno);
             return true;
+        }
         int e = errno;
         if (e != EOPNOTSUPP && e != ENOTTY && e != EXDEV && e != EINVAL && e != ENOSYS && e != EPERM)
             sys_fail("cannot clone " + from.string() + " to", to, e);
@@ -425,27 +456,52 @@ Snapshot find_snapshot(const fs::path &instance, std::string_view id)
     return load_manifest(dir);
 }
 
-std::pair<std::uint64_t, std::uint64_t> identity_of(const fs::path &p)
+// The device's files from before a restore in its staging directory
+// (<name>.old, removed-<name>)
+std::vector<fs::path> earlier_files(const fs::path &staging)
 {
-    struct stat st;
-    if (::lstat(p.c_str(), &st) != 0)
-        return {0, 0};
-    return {std::uint64_t(st.st_dev), std::uint64_t(st.st_ino)};
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(staging, ec)) {
+        std::string n = e.path().filename().string();
+        if (ends_with(n, ".old") || starts_with(n, "removed-"))
+            out.push_back(e.path());
+    }
+    return out;
 }
 
-bool same_file(const fs::path &p, const RestoreEntry &e)
-{
-    struct stat st;
-    return ::lstat(p.c_str(), &st) == 0 && std::uint64_t(st.st_dev) == e.dev && std::uint64_t(st.st_ino) == e.ino;
-}
-
-// The end of a restore whose swap is done: the journal first, then the
-// staging directory with the old files
+// The end of a restore whose swap is done or undone: the device's earlier
+// files first, then the journal, then the staging directory (so a staging
+// directory without a journal never holds earlier files)
 void finish_staging(const fs::path &staging)
 {
+    for (const auto &p : earlier_files(staging))
+        ::unlink(p.c_str());
+    sync_dir(staging);
     ::unlink((staging / kJournalName).c_str());
     sync_dir(staging);
     remove_tree(staging);
+}
+
+// The snapshot a restore can take: of the instance's image and revision,
+// its files there with their manifest's lengths
+Snapshot restorable(const fs::path &instance, std::string_view id)
+{
+    Snapshot s = find_snapshot(instance, id);
+    Identity identity = instance_identity(instance);
+    if (identity.store_id != s.store_id || identity.revision != s.revision)
+        throw OtherImage("the snapshot " + s.id + " is of " + s.store_id + " r" + std::to_string(s.revision) +
+                         ", the instance runs " + identity.store_id + " r" + std::to_string(identity.revision));
+    for (const auto &f : s.files) {
+        fs::path p = s.dir / f.name;
+        if (!is_file(p))
+            throw Error("the snapshot " + s.id + " is damaged: " + f.name + " is missing");
+        std::uint64_t size = std::uint64_t(fs::file_size(p));
+        if (size != f.size)
+            throw Error("the snapshot " + s.id + " is damaged: " + f.name + " has " + std::to_string(size) +
+                        " bytes, its manifest " + std::to_string(f.size));
+    }
+    return s;
 }
 
 } // namespace
@@ -473,8 +529,13 @@ void snapshot_detail::recover_locked(const fs::path &instance)
                 swap_in(instance, p, j, rename_file);
                 sync_dir(instance);
                 finish_staging(p);
+            } else if (auto earlier = earlier_files(p); !earlier.empty()) {
+                // no restore leaves this: kept, and nothing is done
+                throw Error("the restore's directory " + p.string() + " holds the device's earlier file " +
+                            earlier.front().filename().string() +
+                            " but no journal: it is kept, and the instance cannot be used until it is removed");
             } else {
-                remove_tree(p);
+                remove_tree(p);  // a restore before its swap: its clones
             }
         }
     }
@@ -557,27 +618,13 @@ Snapshot create_impl(const fs::path &instance_in, const SnapshotOptions &options
     return s;
 }
 
-void restore_impl(const fs::path &instance_in, std::string_view id, const Progress &progress)
+void restore_impl(const fs::path &instance_in, std::string_view id, const Progress &progress, const Renamer &mv)
 {
     const fs::path instance = fs::absolute(instance_in);
     InstanceLock lock = lock_or_refuse(instance, "restore a snapshot");
     recover_locked(instance);
-    Snapshot s = find_snapshot(instance, id);
-    Identity identity = instance_identity(instance);
-    if (identity.store_id != s.store_id || identity.revision != s.revision)
-        throw OtherImage("the snapshot " + s.id + " is of " + s.store_id + " r" + std::to_string(s.revision) +
-                         ", the instance runs " + identity.store_id + " r" + std::to_string(identity.revision));
-    std::uint64_t total = 0;
-    for (const auto &f : s.files) {
-        fs::path p = s.dir / f.name;
-        if (!is_file(p))
-            throw Error("the snapshot " + s.id + " is damaged: " + f.name + " is missing");
-        std::uint64_t size = std::uint64_t(fs::file_size(p));
-        if (size != f.size)
-            throw Error("the snapshot " + s.id + " is damaged: " + f.name + " has " + std::to_string(size) +
-                        " bytes, its manifest " + std::to_string(f.size));
-        total += size;
-    }
+    Snapshot s = restorable(instance, id);
+    const std::uint64_t total = s.size();
 
     fs::path staging = snapshots_dir(instance) / (kRestorePrefix + s.id);
     remove_tree(staging);
@@ -592,8 +639,7 @@ void restore_impl(const fs::path &instance_in, std::string_view id, const Progre
             clone_or_copy(s.dir / f.name, dst, progress, "restore", done, total);
             done += f.size;
             report(progress, "restore", done, total);
-            auto [dev, ino] = identity_of(dst);
-            journal.files.push_back({f.name, dev, ino});
+            journal.files.push_back({f.name});
         }
         // the instance's files the snapshot does not have, and the cutout
         // record of the userdata replaced
@@ -613,7 +659,7 @@ void restore_impl(const fs::path &instance_in, std::string_view id, const Progre
     // journal goes with the staging), one that cannot be undone keeps the
     // journal for the next prepare or snapshot operation, as a crash does
     try {
-        swap_in(instance, staging, journal, rename_file);
+        swap_in(instance, staging, journal, mv);
     } catch (const SwapIncomplete &) {
         throw;
     } catch (...) {
@@ -692,7 +738,7 @@ std::uint64_t Snapshot::allocated() const
 
 Snapshot create_snapshot(const fs::path &instance, const SnapshotOptions &options, const Progress &progress)
 {
-    return as_error([&] { return create_impl(instance, options, progress); });
+    return as_error([&] { return with_disk_full([&] { return create_impl(instance, options, progress); }); });
 }
 
 std::vector<Snapshot> list_snapshots(const fs::path &instance, std::vector<std::string> *problems)
@@ -725,16 +771,29 @@ std::vector<Snapshot> list_snapshots(const fs::path &instance, std::vector<std::
 
 void restore_snapshot(const fs::path &instance, std::string_view id, const Progress &progress)
 {
-    as_error([&] { restore_impl(instance, id, progress); });
+    as_error([&] { with_disk_full([&] { restore_impl(instance, id, progress, rename_file); }); });
+}
+
+void snapshot_detail::restore_snapshot_with(const fs::path &instance, std::string_view id, const Progress &progress,
+                                            const Renamer &rename)
+{
+    as_error([&] { with_disk_full([&] { restore_impl(instance, id, progress, rename); }); });
+}
+
+void check_snapshot(const fs::path &instance, std::string_view id)
+{
+    as_error([&] { (void)restorable(fs::absolute(instance), id); });
 }
 
 void rename_snapshot(const fs::path &instance, std::string_view id, std::string_view name)
 {
     as_error([&] {
-        std::string checked = checked_name(name);
-        Snapshot s = find_snapshot(fs::absolute(instance), id);
-        s.name = checked;
-        io::write_file_atomic(s.dir / kSnapshotManifestName, manifest_json(s).dump(2) + "\n");
+        with_disk_full([&] {
+            std::string checked = checked_name(name);
+            Snapshot s = find_snapshot(fs::absolute(instance), id);
+            s.name = checked;
+            io::write_file_atomic(s.dir / kSnapshotManifestName, manifest_json(s).dump(2) + "\n");
+        });
     });
 }
 
@@ -792,7 +851,7 @@ void finish_interrupted_restore(const fs::path &instance_in)
         auto lock = InstanceLock::try_lock(instance);
         if (!lock)
             throw InUse("the instance " + instance.filename().string() + " is in use (a snapshot is restored)");
-        recover_locked(instance);
+        with_disk_full([&] { recover_locked(instance); });
     });
 }
 
@@ -809,8 +868,6 @@ std::string RestoreJournal::to_json() const
     for (const auto &f : files) {
         json::Value e = json::Value::object();
         e.set("name", f.name);
-        e.set("dev", static_cast<unsigned long long>(f.dev));
-        e.set("ino", static_cast<unsigned long long>(f.ino));
         fl.push(std::move(e));
     }
     o.set("files", std::move(fl));
@@ -834,9 +891,7 @@ RestoreJournal RestoreJournal::from_json(std::string_view text)
     };
     for (const auto &e : v.at("files").items()) {
         RestoreEntry r;
-        r.name = e.get_string("name");
-        r.dev = std::uint64_t(e.get_int("dev"));
-        r.ino = std::uint64_t(e.get_int("ino"));
+        r.name = e.get_string("name");  // (other members, e.g. an earlier format's file ids, are ignored)
         if (!allowed(r.name))
             throw Error("a restore journal names " + r.name);
         j.files.push_back(std::move(r));
@@ -865,6 +920,35 @@ void rename_file(const fs::path &from, const fs::path &to)
 
 namespace {
 
+enum class Step { Pending, Between, Done };
+
+// Where a restored file is in the swap, from the files there are (not
+// their identities, which a copy of the instance or another mount changes).
+// The journal is written once every clone is in the staging directory, and
+// a file's swap is two renames (the instance's file, where it has one, to
+// <name>.old; the clone into the instance), which its undo reverses:
+//   the clone  <name>.old  the instance's  step
+//   yes        no          yes or no       Pending
+//   yes        yes         no              Between
+//   no         yes or no   yes             Done
+// No swap or undo leaves anything else (a file in neither place, or in all
+// three): Error, and nothing is renamed.
+Step step_of(const fs::path &instance, const fs::path &staging, const RestoreJournal &j, const std::string &name)
+{
+    const bool fresh = present(staging / name), old = present(staging / (name + ".old")),
+               live = present(instance / name);
+    if (fresh && !old)
+        return Step::Pending;
+    if (fresh && !live)
+        return Step::Between;
+    if (!fresh && live)
+        return Step::Done;
+    throw Error("the restore of " + j.id + " cannot be completed: " + name +
+                (fresh ? " is in the instance, in " + staging.string() + " and as its " + name + ".old"
+                       : " is neither in the instance nor in " + staging.string()) +
+                "; nothing was renamed, and " + staging.string() + " is kept with the device's earlier files");
+}
+
 void undo(const fs::path &instance, const fs::path &staging, const RestoreJournal &j, const Renamer &mv)
 {
     for (auto n = j.remove.rbegin(); n != j.remove.rend(); ++n) {
@@ -874,10 +958,15 @@ void undo(const fs::path &instance, const fs::path &staging, const RestoreJourna
     }
     for (auto f = j.files.rbegin(); f != j.files.rend(); ++f) {
         fs::path live = instance / f->name, fresh = staging / f->name, old = staging / (f->name + ".old");
-        if (same_file(live, *f))
+        switch (step_of(instance, staging, j, f->name)) {
+        case Step::Done:
             mv(live, fresh);
-        if (present(old) && !present(live))
-            mv(old, live);
+            if (present(old))
+                mv(old, live);
+            break;
+        case Step::Between: mv(old, live); break;
+        case Step::Pending: break;
+        }
     }
 }
 
@@ -885,14 +974,16 @@ void undo(const fs::path &instance, const fs::path &staging, const RestoreJourna
 
 void swap_in(const fs::path &instance, const fs::path &staging, const RestoreJournal &j, const Renamer &mv)
 {
+    std::vector<Step> steps;
+    for (const auto &f : j.files)
+        steps.push_back(step_of(instance, staging, j, f.name));  // before any rename
     try {
-        for (const auto &f : j.files) {
-            fs::path live = instance / f.name, fresh = staging / f.name, old = staging / (f.name + ".old");
-            if (same_file(live, f))
+        for (std::size_t i = 0; i < j.files.size(); i++) {
+            const std::string &n = j.files[i].name;
+            fs::path live = instance / n, fresh = staging / n, old = staging / (n + ".old");
+            if (steps[i] == Step::Done)
                 continue;  // in place (an earlier swap's)
-            if (!same_file(fresh, f))
-                throw Error("the restore's clone " + fresh.string() + " is missing");
-            if (present(live))
+            if (steps[i] == Step::Pending && present(live))
                 mv(live, old);
             mv(fresh, live);
         }

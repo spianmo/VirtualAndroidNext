@@ -435,25 +435,41 @@ allocated when taken, the disks being sparse).
   bytes only it holds, what deleting it frees (APFS,
   `ATTR_CMNEXT_PRIVATESIZE`: 0 right after it is taken, then growing as
   the device writes; a copy: its allocated bytes; a clone elsewhere: -1,
-  unknown). Progress: stage `snapshot`; a cancel or a failure leaves
-  nothing (a full volume: `DiskFull`, `VAN_IMG_ERR_DISK_FULL`).
+  unknown). Each clone and copy is synced before the manifest names it.
+  Progress: stage `snapshot`; a cancel or a failure leaves nothing (a full
+  volume, `ENOSPC` or `EDQUOT` from any write or directory of create,
+  restore or rename: `DiskFull`, `VAN_IMG_ERR_DISK_FULL`). The new id fits
+  `VAN_IMG_SNAPSHOT_ID_SIZE` (65) bytes.
 - Restore refuses a snapshot of another store id or revision than the
   instance's boot.json (`OtherImage`, `VAN_IMG_ERR_OTHER_IMAGE`, vanimg exit
   5) and a damaged one (a file missing or of another length than its
-  manifest's). It clones the snapshot's files into `.restore-<id>/`
-  (progress stage `restore`; until its last progress call a cancel or a
-  failure removes the staging and leaves the instance unchanged), writes
-  `journal.json` (each clone's device and inode, the names to remove:
-  `guest-cutout` and any snapshot file the snapshot lacks) and then
-  renames: each instance file to `<name>.old` in the staging, the clone
-  into its place, `guest-cutout` to `removed-guest-cutout`. A rename that
-  fails undoes the swap (the instance unchanged); a crash leaves the
-  journal, and the next prepare or create or restore completes the swap
-  (a file with the journal's identity is in place). Then the journal and
-  the staging with the old files are removed. The snapshot stays.
+  manifest's); `check_snapshot()` (`van_img_snapshot_check`) makes these
+  checks without the lock, for a caller to make before it stops the guest.
+  It clones the snapshot's files into `.restore-<id>/` (progress stage
+  `restore`; until its last progress call a cancel or a failure removes the
+  staging and leaves the instance unchanged), writes `journal.json` (format
+  1: `snapshot`, `files`: the clones' `name`s, `remove`: `guest-cutout` and
+  any snapshot file the snapshot lacks; other members, such as the device
+  and inode numbers earlier journals held, are ignored) and then renames:
+  each instance file to `<name>.old` in the staging, the clone into its
+  place, `guest-cutout` to `removed-guest-cutout`. A rename that fails
+  undoes the swap (the instance unchanged); one whose undo fails too
+  (`SwapIncomplete`) and a crash leave the journal, and the next prepare
+  or create or restore completes the swap. Where a file is in it follows
+  from the files there are, not from their inode numbers (which a copy of
+  the instance, as a backup restores, changes): the clone without a
+  `<name>.old`: not begun; the clone and `<name>.old` without the
+  instance's file: between the renames; no clone and the instance's file:
+  done. Anything else (a file in neither place, or in all three) is
+  refused before any rename, with the staging kept (it holds the device's
+  earlier files), and the instance cannot be prepared until someone
+  removes it. Then the old files, the journal and the staging are removed,
+  in this order. The snapshot stays.
 - Delete renames `<id>` to `.deleting-<id>-<n>` and removes it.
 - The next prepare, create or restore removes what interrupted operations left
-  (`.partial-*`, `.deleting-*`, a `.restore-*` without a journal).
+  (`.partial-*`, `.deleting-*`, a `.restore-*` without a journal); a
+  `.restore-*` without a journal that holds a `<name>.old` or `removed-*`
+  file (no restore leaves one) is kept and refused.
 
 ## vanimg
 
