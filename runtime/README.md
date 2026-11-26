@@ -1866,7 +1866,13 @@ keyboard stages, on 33 no bluetooth stage either: the script's header):
   turned on again by hand (`allow_listener`): connected; off (a live
   change, the synthetic host's notifications file): the helper
   uninstalled, no record of its listener left, the state none; on again:
-  installed, allowed, connected; no crash or ANR of the helper;
+  installed, allowed, connected; no crash or ANR of the helper. API 33
+  posts no keyboard notification and a shell post cannot carry a content
+  intent (`cmd notification post -c`: the shell may not send as package
+  `android`): there the tap is of a shell post, `no-intent`, the post
+  kept and the helper's task not among Recents' (`open com.android.shell
+  #<hash>: no-intent`), and the history at a connection is a shell post
+  left in place across the off and on, at the host after the on;
 - fingerprint: the guest's fingerprint requests at the host and its
   answers with the app's prompts, no touch of the test's own but the
   panel key's: with a PIN set (`locksettings set-pin`), Settings'

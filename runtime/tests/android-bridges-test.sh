@@ -217,7 +217,14 @@
 #            helper uninstalled (no user-set record left), the host's
 #            state none; on again: installed and allowed anew, connected;
 #            no crash or ANR of the helper. Before the fingerprint stage,
-#            which sets a PIN of its own
+#            which sets a PIN of its own.
+#            API 33 posts no keyboard notification and a shell post
+#            cannot carry a content intent: there a tap of a shell post
+#            is answered "no-intent" (the post kept, the helper's
+#            activity not in Recents, its log line "open
+#            com.android.shell #<hash>: no-intent" instead), and the
+#            history at a connection is a shell post left in place
+#            across the off and on at the stage's end
 #   fingerprint
 #            the guest's fingerprint requests (van_vm_host.fingerprint_request:
 #            the runtime's one logcat of the HAL's, the power service's and
@@ -2251,7 +2258,13 @@ notifications_logged() {
 }
 
 stage_notifications() {
-	local n0 r0 i top
+	local n0 r0 i top tapped kbd_notification=yes
+	# API 33 posts no keyboard notification ("qwerty2 configured"), and a
+	# shell post cannot carry a content intent (cmd notification post -c:
+	# the shell may not send as package android): there the tap of the
+	# keyboard notification is a tap of a shell post, answered no-intent,
+	# and the history at a connection is checked at the last one
+	[ "$sdk" -ge 34 ] || kbd_notification=no
 	# installed and allowed once the boot completed
 	notifications_logged 'helper installed and allowed \(the guest.s data had none\)' 0 240
 	await_notification 0 120 state --field state=1
@@ -2264,7 +2277,7 @@ stage_notifications() {
 	adb 'settings get secure enabled_notification_listeners' | grep -q "$helper/" ||
 		fail "notifications: enabled_notification_listeners lacks the helper"
 	# the history at the connection: Android's keyboard notification, silent
-	await_notification 0 30 posted "--key=$kbd_key" --field package=android
+	[ "$kbd_notification" = no ] || await_notification 0 30 posted "--key=$kbd_key" --field package=android
 	# no launcher icon: no MAIN/LAUNCHER activity, and not in the launcher's app list
 	adb "cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER" \
 		>"$out/launcher-activities.txt"
@@ -2338,34 +2351,54 @@ stage_notifications() {
 	n0=$(notification_calls)
 	adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_bridges|2000'" >/dev/null
 	await_notification "$n0" 30 removed --key '0|com.android.shell|2020|van_bridges|2000' --field reason=18
-	# a tap of the keyboard notification: its content intent, Settings' page
-	n0=$(notification_calls)
-	printf '%s\n' "$kbd_key" >"$notification_open"
-	await_notification "$n0" 30 opened "--key=$kbd_key" --field detail=sent
-	await_notification "$n0" 30 removed "--key=$kbd_key" --field reason=10
-	t=$(( $(date +%s) + 30 ))
-	until top=$(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=') && case $top in *com.android.settings/*) true ;; *) false ;; esac; do
-		alive
-		before "$t" || fail "notifications: the tap did not bring Settings to the front ($top)"
-		sleep 1
-	done
-	say "notifications: after the tap: ${top# *}"
+	if [ "$kbd_notification" = yes ]; then
+		# a tap of the keyboard notification: its content intent, Settings' page
+		tapped=$kbd_key
+		n0=$(notification_calls)
+		printf '%s\n' "$tapped" >"$notification_open"
+		await_notification "$n0" 30 opened "--key=$tapped" --field detail=sent
+		await_notification "$n0" 30 removed "--key=$tapped" --field reason=10
+		t=$(( $(date +%s) + 30 ))
+		until top=$(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=') && case $top in *com.android.settings/*) true ;; *) false ;; esac; do
+			alive
+			before "$t" || fail "notifications: the tap did not bring Settings to the front ($top)"
+			sleep 1
+		done
+		say "notifications: after the tap: ${top# *}"
+	else
+		# a tap of a shell post (no content intent): the helper's activity
+		# claims the ticket and answers no-intent; the post stays
+		tapped='0|com.android.shell|2020|van_open|2000'
+		n0=$(notification_calls)
+		adb "cmd notification post -t 'VAN open' van_open 'VAN open'" >/dev/null
+		await_notification "$n0" 30 posted "--key=$tapped"
+		n0=$(notification_calls)
+		printf '%s\n' "$tapped" >"$notification_open"
+		await_notification "$n0" 30 opened "--key=$tapped" --field detail=no-intent
+		sleep 2
+		python3 -I -B "$check" notification "$logs/kernel.log" removed "--key=$tapped" --after "$n0" >/dev/null &&
+			fail "notifications: the tapped shell post was removed"
+		say "notifications: after the tap: $(adb 'dumpsys activity activities' | grep -m 1 'topResumedActivity=' | sed 's/^ *//')"
+	fi
 	# Recents as the launcher lists them: the helper's task (excludeFromRecents) not among them
 	adb 'dumpsys activity recents' >"$out/notification-recents.txt"
 	python3 -I -B "$check" recents "$out/notification-recents.txt" --absent "$helper" ||
 		fail "notifications: the helper's activity is in Recents"
 	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	[ "$kbd_notification" = yes ] || adb "cmd notification snooze --for 3600000 '$tapped'" >/dev/null
 	# a key that is gone
 	n0=$(notification_calls)
 	printf '%s\n' '0|com.example.none|1|null|10999' >"$notification_open"
 	await_notification "$n0" 30 opened --key '0|com.example.none|1|null|10999' --field detail=gone
 	# the logs name a tapped key's package and hash, never the key (its tag is the app's string)
-	grep -a -q -F -e "$kbd_key" -e '|com.example.none|' "$logs/runtime.log" &&
+	grep -a -q -F -e "$tapped" -e '|com.example.none|' "$logs/runtime.log" &&
 		fail "notifications: the runtime log has a notification's key"
-	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -F -e "$kbd_key" -e '|com.example.none|' &&
+	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -F -e "$tapped" -e '|com.example.none|' &&
 		fail "notifications: the helper's log has a notification's key"
-	grep -a -E -m 1 '^van-rt: android: notifications: open android #[0-9a-f]{8}: sent$' "$logs/runtime.log" |
-		sed 's/^van-rt: /android-bridges-test: /' | grep . || fail "notifications: no 'open android #<hash>: sent' line"
+	local opened='open android #[0-9a-f]{8}: sent'
+	[ "$kbd_notification" = yes ] || opened='open com\.android\.shell #[0-9a-f]{8}: no-intent'
+	grep -a -E -m 1 "^van-rt: android: notifications: $opened\$" "$logs/runtime.log" |
+		sed 's/^van-rt: /android-bridges-test: /' | grep . || fail "notifications: no '$opened' line"
 	# a tap on a locked guest (a PIN) whose unlock comes 40 s later, past
 	# the 30 s in which the helper's activity claims its ticket: no answer
 	# before the unlock, then the notification's (a shell post has no
@@ -2414,6 +2447,12 @@ stage_notifications() {
 	n0=$(notification_calls)
 	adb "cmd notification allow_listener $helper/.NotificationsListener 0" >/dev/null
 	await_notification "$n0" 90 state --field state=1
+	# a post left in place for the history at the last connection (API 33)
+	if [ "$kbd_notification" = no ]; then
+		n0=$(notification_calls)
+		adb "cmd notification post -t 'VAN history' van_history 'VAN history'" >/dev/null
+		await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_history|2000'
+	fi
 	# off: uninstalled, Android's record of its access gone with it
 	n0=$(notification_calls)
 	r0=$(wc -l <"$logs/runtime.log")
@@ -2434,6 +2473,11 @@ stage_notifications() {
 	echo on >"$notifications_file"
 	notifications_logged 'helper installed and allowed' "$r0" 120
 	await_notification "$n0" 60 state --field state=1
+	if [ "$kbd_notification" = no ]; then
+		# the history at this connection: the post left in place
+		await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_history|2000'
+		adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|van_history|2000'" >/dev/null
+	fi
 	# no crash or ANR of the helper
 	adb 'logcat -b crash -d' >"$out/notification-crash.txt"
 	grep -q "$helper" "$out/notification-crash.txt" && fail "notifications: the helper crashed"
