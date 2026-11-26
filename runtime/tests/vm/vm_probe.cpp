@@ -25,9 +25,13 @@
 // touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
 // keyup CODE | text HEX | paste HEX | clip HEX | footprint |
 // battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE | stop MS |
-// quit (footprint: the process's physical footprint in bytes; keyboard:
-// van_vm_set_keyboard() with VALUE as given: 0 default, 1 host, 2 guest),
-// and the guest's files (file_command(): paths and texts hex-encoded)
+// pause MS | resume | cpu | quit (footprint: the process's physical
+// footprint in bytes; keyboard: van_vm_set_keyboard() with VALUE as given:
+// 0 default, 1 host, 2 guest; pause: van_vm_pause() with MS, "ok paused in
+// N ms" or "err pause <code> <reason hex>"; cpu: the process's CPU time,
+// user and system, in ns), and the guest's files (file_command(): paths
+// and texts hex-encoded)
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -501,7 +505,9 @@ int main(int argc, char** argv)
                 " adb=" + std::to_string(info.adb_port) + " frames=" + std::to_string(info.frames) +
                 " display=" + std::to_string(info.display_width) + "x" + std::to_string(info.display_height) +
                 " exit=" + std::to_string(info.exit_status) + " vcpus=" + std::to_string(info.vcpus) +
-                " started=" + std::to_string(info.vcpus_started) +
+                " started=" + std::to_string(info.vcpus_started) + " paused=" + std::to_string(info.paused) +
+                " pauses=" + std::to_string(info.pauses) + " paused_ms=" + std::to_string(info.paused_ms) +
+                " engine_runs=" + std::to_string(info.engine_runs) +
                 " renderer=" + hex(info.renderer, std::strlen(info.renderer)) +
                 " error=" + hex(info.error, std::strlen(info.error)));
         } else if (cmd == "frames") {
@@ -582,6 +588,24 @@ int main(int argc, char** argv)
             const int rc = van_vm_stop(vm, ms);
             const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
             say(rc ? "err stop" : "ok stopped in " + std::to_string(took.count()) + " ms");
+        } else if (cmd == "pause" || cmd == "resume") {
+            uint32_t ms = 5000;
+            in >> ms;
+            const auto t0 = std::chrono::steady_clock::now();
+            const int rc = cmd == "pause" ? van_vm_pause(vm, ms, error, sizeof(error)) : van_vm_resume(vm);
+            const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+            if (rc)
+                say("err " + cmd + " " + std::to_string(rc) + " " + hex(error, std::strlen(error)));
+            else
+                say("ok " + std::string(cmd == "pause" ? "paused" : "resumed") + " in " + std::to_string(took.count()) +
+                    " ms");
+        } else if (cmd == "cpu") {
+            rusage ru{};
+            getrusage(RUSAGE_SELF, &ru);
+            const uint64_t ns = (static_cast<uint64_t>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000ull +
+                                 static_cast<uint64_t>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec)) *
+                                1000ull;
+            say("ok cpu " + std::to_string(ns));
         } else if (cmd == "quit") {
             say("ok");
             break;

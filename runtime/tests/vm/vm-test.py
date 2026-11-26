@@ -1196,6 +1196,160 @@ def files_check(args, data: str) -> int:
     finally:
         probe.close()
 
+# the guest's clocks: /proc/uptime's boot time, and the monotonic clock of
+# /proc/timer_list's "now at" (root: adbd's root: service, a userdebug image)
+TIMER_NOW = re.compile(r"^now at (\d+) nsecs", re.M)
+GAINED = re.compile(r"^\[ *(\d+\.\d+)\].*host suspended for (\d+\.\d+) s: the boot and real-time clocks gained it",
+                    re.M)
+PAUSE_CPU_S = 1.0  # the most CPU time of the process over the pause (all its threads)
+
+
+def guest_clocks(guest: Guest) -> tuple[float, float, float]:
+    """(boot time s, monotonic s, the host's time.time() at the read), read
+    in one shell command"""
+    out = guest.sh("cat /proc/uptime; grep -m1 'now at' /proc/timer_list")
+    host = time.time()
+    m = TIMER_NOW.search(out)
+    if not m:
+        raise Failure(f"no monotonic clock in /proc/timer_list: {out[:200]!r}")
+    return float(out.split()[0]), int(m.group(1)) / 1e9, host
+
+
+def pause_check(args, data: str) -> int:
+    """runtime-vm-darwin-pause: a booted guest paused for args.pause s"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        reply = probe.call("pause 1000")
+        raise Failure(f"a pause before the start was taken: {reply}")
+    except Failure as e:
+        if "err pause -2 " not in str(e):
+            log(f"FAIL: {e}")
+            probe.close()
+            return 1
+        log("pause before the start: refused (NOT_RUNNING)")
+    try:
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
+        guest.boot(600)
+        # the clocks as root (timer_list); adbd restarts as root
+        try:
+            adb.service("127.0.0.1", guest.port(), "root:", 20)
+        except (adb.AdbError, OSError):
+            pass
+        guest.wait("adbd as root", lambda: guest.sh("id -u").strip() == "0", 60, 2)
+        # the guest's own work after the boot settles a little
+        time.sleep(20)
+        boot0, mono0, host0 = guest_clocks(guest)
+        with open(os.path.join(logs, "kernel.log"), "rb") as f:
+            klog_from = len(f.read())
+        frames0, _ = probe.frames()
+        cpu0 = int(probe.call("cpu").split()[2])
+        t_pause = time.monotonic()
+        reply = probe.call("pause 10000", timeout=30)
+        info = probe.info()
+        if info["paused"] != "1" or info["state"] != "3":
+            raise Failure(f"not paused: {info}")
+        runs0 = int(info["engine_runs"])
+        log(f"pause: {reply}; engine runs {runs0}")
+        # a second pause answers at once
+        t = time.monotonic()
+        probe.call("pause 10000")
+        if time.monotonic() - t > 1:
+            raise Failure("a second pause did not answer at once")
+        cpu1 = int(probe.call("cpu").split()[2])
+        time.sleep(args.pause)
+        cpu2 = int(probe.call("cpu").split()[2])
+        info = probe.info()
+        frames1, _ = probe.frames()
+        paused_cpu = (cpu2 - cpu1) / 1e9
+        log(f"paused {args.pause} s: {paused_cpu:.3f} s of the process's CPU time "
+            f"({100 * paused_cpu / args.pause:.2f}% of a core), engine runs {runs0} -> {info['engine_runs']}, "
+            f"frames {frames0} -> {frames1}")
+        if int(info["engine_runs"]) != runs0:
+            raise Failure("an engine run while paused")
+        if frames1 != frames0:
+            raise Failure("frames while paused")
+        if paused_cpu > PAUSE_CPU_S:
+            raise Failure(f"{paused_cpu:.3f} s of CPU time while paused, not at most {PAUSE_CPU_S} s")
+        reply = probe.call("resume")
+        paused_s = time.monotonic() - t_pause
+        info = probe.info()
+        log(f"resume: {reply}; paused {info['paused']}, pauses {info['pauses']}, paused_ms {info['paused_ms']}")
+        if info["paused"] != "0" or info["pauses"] != "1" or int(info["paused_ms"]) < args.pause * 1000:
+            raise Failure(f"the pause not counted: {info}")
+        # the guest answers, its clocks as after a suspend to RAM
+        t = time.monotonic()
+        boot1, mono1, host1 = guest.wait("the guest's clocks after the resume", lambda: guest_clocks(guest), 60, 1)
+        log(f"adb answered {time.monotonic() - t:.1f} s after the resume")
+        host_s = host1 - host0
+        log(f"over {host_s:.1f} s of the host's time ({paused_s:.1f} s paused): the guest's boot clock "
+            f"{boot1 - boot0:.1f} s, its monotonic clock {mono1 - mono0:.1f} s")
+        if abs((boot1 - boot0) - host_s) > 3:
+            raise Failure("the boot clock did not gain the pause")
+        if (mono1 - mono0) > host_s - args.pause + 3 or (mono1 - mono0) < 0:
+            raise Failure("the monotonic clock did not leave the pause out")
+        with open(os.path.join(logs, "kernel.log"), "rb") as f:
+            f.seek(klog_from)
+            klog = f.read().decode("utf-8", "replace")
+        m = GAINED.search(klog)
+        if not m or "van-kernel: paused: " not in klog or "van-kernel: resumed after " not in klog:
+            raise Failure("kernel.log: no pause, resume and gained time lines")
+        log(f"kernel.log: {m.group(0).strip()}")
+        if abs(float(m.group(2)) - paused_s) > 3:
+            raise Failure(f"the kernel gained {m.group(2)} s for {paused_s:.1f} s paused")
+        rt = "".join(runtime_log_lines(logs))
+        if "runtime: paused: the device loops hold" not in rt or "runtime: resumed: the device loops run" not in rt:
+            raise Failure("runtime.log: no pause and resume of the device loops")
+        # frames again after a tap, and the CPU time of the running guest
+        frames_before, _ = probe.frames()
+        probe.call(f"tap {EMPTY[0]} {EMPTY[1]}")
+        guest.wait("a frame after the resume", lambda: probe.frames()[0] > frames_before, 60, 1)
+        cpu3 = int(probe.call("cpu").split()[2])
+        time.sleep(5)
+        cpu4 = int(probe.call("cpu").split()[2])
+        log(f"running: {(cpu4 - cpu3) / 1e9 / 5 * 100:.1f}% of a core over 5 s (paused: "
+            f"{100 * paused_cpu / args.pause:.2f}%); {(cpu1 - cpu0) / 1e9:.3f} s for the pause itself")
+        # a stop while paused
+        probe.call("pause 10000", timeout=30)
+        reply = probe.call("stop 30000", timeout=60)
+        info = probe.info()
+        if info["state"] != "0" or info["paused"] != "0":
+            raise Failure(f"the stop while paused: {info}")
+        log(f"stop while paused: {reply}")
+        try:
+            probe.call("pause 1000")
+            raise Failure("a pause after the stop was taken")
+        except Failure as e:
+            if "err pause -2 " not in str(e):
+                raise
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -1209,6 +1363,7 @@ def main() -> int:
     ap.add_argument("--vcpus", type=int, default=0, help="0: the runtime's default")
     ap.add_argument("--display-change", action="store_true", help="runtime-vm-darwin-display's checks")
     ap.add_argument("--files", action="store_true", help="runtime-vm-darwin-files' checks")
+    ap.add_argument("--pause", type=float, default=0, help="runtime-vm-darwin-pause's checks, paused this long (s)")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -1222,6 +1377,8 @@ def main() -> int:
         return display_change(args, data)
     if args.files:
         return files_check(args, data)
+    if args.pause:
+        return pause_check(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],

@@ -830,6 +830,26 @@ first run's renderer at its display (`van_vm_info`'s display, the frames
 and the surface of that size equal to the readback, `wm size` and `wm
 density` in the guest, the runtime log's line of the renderer of an
 earlier run), and the probe lives through all three.
+`runtime-vm-darwin-pause` (integration, macOS, `vm-test.py --pause 30`)
+pauses a booted guest for 30 s: a pause before the start refused as
+`NOT_RUNNING`; the pause holds (`van_vm_info` paused, state `RUNNING`), a
+second one answers at once; over the 30 s the probe's process takes at
+most 1 s of CPU time (`getrusage`, every thread; about 0.03 s on an M2
+Max, against about half a core running), no engine run starts and no
+frame comes; after the resume the pause is counted (one, its time), adb
+answers, the guest's boot clock (`/proc/uptime`) gained the host's time
+within 3 s and its monotonic clock (`/proc/timer_list`, adbd as root)
+left the pause out within 3 s, `kernel.log` has the host's pause and
+resume and the kernel's `host suspended for N s` with N the time paused,
+`runtime.log` the device loops' hold and run; a tap brings a frame; a
+stop while paused stops the guest, and a pause after it is refused.
+`runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
+`tests/vm/test_vm_image.cpp`) check the same API on the kernel host's
+stand-in image: refused before a start, `LOADING` or held right after
+it, held during the boot (`BOOTING`) with no engine run and no CPU time,
+resumed and counted, stopped while paused; a pause of vCPUs that never
+reach a stop point fails with `VAN_VM_PAUSE_E_TIMEOUT` and its reason,
+the guest running on.
 `runtime-android-renderer` (unit) checks the extension's side with the
 stand-in renderer: the display given to the kept renderer once per change,
 `renderer_serves()`, a refused display failing the run's start, a display
