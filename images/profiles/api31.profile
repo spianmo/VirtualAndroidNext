@@ -9,7 +9,9 @@ include = era-bootconfig.inc
 id = api31
 api = 31
 android = 12
-tier = 2
+# Not supported (tier 0): the reason the library gives.
+tier = 0
+note = Android 12 and 12L run corrupted on more than one vCPU (ART and system_server crash); not supported until that is fixed
 
 [boot]
 # No debug ramdisk: first-stage init sets INIT_FORCE_DEBUGGABLE only when it

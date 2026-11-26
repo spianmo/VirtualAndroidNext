@@ -47,6 +47,10 @@ struct PrepareSettings {
     std::map<std::string, std::string> debug_props;   // more adb_debug.prop lines
     std::map<std::string, std::string> props;   // androidboot.* overrides ("key" without prefix), applied last
     bool reset_data = false;            // recreate userdata, cache and metadata
+    // Developers: an image of a level its profile marks unsupported (tier 0,
+    // the profile's note) is prepared all the same, with that profile
+    // (vanimg prepare --unsupported-level); never the app.
+    bool unsupported_level = false;
 };
 
 using StringPairs = std::vector<std::pair<std::string, std::string>>;

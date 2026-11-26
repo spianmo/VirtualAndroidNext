@@ -81,8 +81,13 @@ kernel's own `tools/bootconfig`.
   the newest supported stable 4 KiB image of any phone tag.
 - Support: 16 KiB pages, API below 28, non-phone form factors and other ABIs
   are unsupported (with a reason string); otherwise the profile of the API
-  level gives the tier (1 = 33-37, 2 = 30-32, 3 = 28-29). A minor level
-  without its own profile (36.1) uses the same major's profile.
+  level gives the tier: 1 for 33-37, which boot with SELinux enforcing; 0
+  (unsupported, the profile's `note` the reason) for 28-32: Android 12 and
+  12L (31, 32) run corrupted on more than one vCPU, Android 11 (30) needs
+  the kernel's ION allocator and adb over the goldfish pipe, and Android 9
+  and 10 (28, 29) cannot run their SELinux policies enforcing on this
+  kernel (tiers 2 and 3 are unused). A minor level without its own profile
+  (36.1) uses the same major's profile.
 
 ## Licences
 
@@ -184,7 +189,7 @@ inherited entry is removed by setting it empty.
 | `props` | `androidboot.<key>` values |
 | `cmdline_props` | plain `key=value` command-line words (API 28-30 `qemu.*`) |
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
-| `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`: `no_boot_animation` (required) |
+| `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`, or `none` alone (no effect on the level): `no_boot_animation` (required; `none` on 33 and 34, whose composer crashes at the first frame without the boot animation) |
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
 | `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only; set from 36, Per API level), `sound` (virtio-snd: 1 from API 33 on, with the kernel feature `virtio_snd`, as the stock emulator gives those images a sound card) and `wifi` (virtio mac80211_hwsim, the radio of the host's access point), on in every profile from 31 (`era-bootconfig.inc`) with `androidboot.qemu.virtiowifi=1` |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
@@ -222,7 +227,9 @@ any profile (`defaults.vulkan` empty, `hardware.vulkan` only as the empty
 
 Pipe transport as each image's `libqemupipe` (`qemu_pipe_open_ns`) opens it:
 the graphics services `opengles`, `GLProcessPipe` and `refcount` open only the
-goldfish pipe device on every level; the other services:
+goldfish pipe device on every level (`/dev/<pipe_device>`: the kernel's pipe
+driver takes that name from prepare's `goldfish_pipe_dprctd.device_name=` on
+28-33); the other services:
 
 | API | `pipe_device` | `services` | `services_fallback` | `adb` | binder | console ports |
 |---|---|---|---|---|---|---|
@@ -259,7 +266,7 @@ the instance directory:
 | File | Contents |
 |---|---|
 | `initrd.img` | stock `ramdisk.img`, then (with `boot.modules_overlay` or the debug ramdisk) at least 4 zero bytes up to a 4-byte boundary and an uncompressed newc cpio that creates `lib/modules/modules.load` empty and/or `force_debuggable` (empty) and `adb_debug.prop`, then (with `boot.props = bootconfig`) the bootconfig: `key="value"` lines, NUL padding to a 4-byte total, le32 size, le32 byte-sum checksum, `#BOOTCONFIG\n` |
-| `cmdline.txt` | the kernel command line: `kernel.cmdline`, the archive's `kernel_cmdline.txt`, `root=` for `initrd = none`, `cmdline_props`, then `androidboot.*` (cmdline delivery) or the word `bootconfig` |
+| `cmdline.txt` | the kernel command line: `kernel.cmdline`, the archive's `kernel_cmdline.txt`, `goldfish_pipe_dprctd.device_name=<transport.pipe_device>` where the profile's pipe device is not the kernel driver's own name (`goldfish_pipe` on 28-33: kernel/README.md), `root=` for `initrd = none`, `cmdline_props`, then `androidboot.*` (cmdline delivery) or the word `bootconfig` |
 | `bootconfig.txt` | the bootconfig text (bootconfig delivery) |
 | `userdata.img` | empty ext4 (our writer), `userdata_mib` sparse; vold encrypts it in place |
 | `cache.img` | empty ext4, volume name `cache` |
@@ -291,9 +298,10 @@ ones it is given:
 | `skin` (`WxH`), `lcd_density` | `qemu.skin`, `qemu.sf.lcd_density` and `display` |
 | `serial`, `avd_name`, `adb_pubkey`, `timezone` | as named |
 | `selinux` | `permissive` adds `androidboot.selinux=permissive` (userdebug images honour it); `enforcing` drops it; empty: `boot.selinux` |
-| `no_boot_animation` | the profile's `options.no_boot_animation` (bootconfig `debug.sf.nobootanimation=1`; on 28-30 the qemud property `qemu.android.bootanim=0`) |
+| `no_boot_animation` | the profile's `options.no_boot_animation` (bootconfig `debug.sf.nobootanimation=1`; on 28-30 the qemud property `qemu.android.bootanim=0`; on 33 and 34 `none`: the boot animation stays, boot.json's `boot_animation` true) |
 | `hw_timeout_multiplier`, `debug_props` | the debug ramdisk: `adb_debug.prop` with `ro.hw_timeout_multiplier=<n>` (1-1000) and the given lines, `/force_debuggable`, and `androidboot.verifiedbootstate=orange`. First-stage init copies the file to `/debug_ramdisk` when `/force_debuggable` exists; second-stage init loads it last only on an unlocked device (`verifiedbootstate` not `green`), so `ro.*` values there override the image's. Refused where `boot.debug_ramdisk = none` (28-31) |
 | `props` | `androidboot.*` overrides, applied last (`""` removes one) |
+| `unsupported_level` | developers only (`vanimg prepare --unsupported-level`; never the app): an image of a level its profile marks unsupported (tier 0, the reason its profile's note) is prepared with that profile all the same; boot.json's `tier` stays 0. Any other unsupported image is refused as without it |
 
 ### Growing the userdata disk
 
@@ -576,7 +584,7 @@ vanimg clean --store DIR
 vanimg prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB] [--serial S]
                [--skin WxH] [--density DPI] [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
                [--selinux enforcing|permissive] [--no-boot-anim] [--hw-timeout-multiplier N]
-               [--debug-prop k=v]... [--prop k=v]... [--reset-data]
+               [--debug-prop k=v]... [--prop k=v]... [--reset-data] [--unsupported-level]
 vanimg snapshot create <instance> [--name N] [--creator TEXT]
 vanimg snapshot list <instance> [--json]
 vanimg snapshot restore|delete|usage <instance> <id>

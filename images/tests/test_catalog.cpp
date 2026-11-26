@@ -245,10 +245,17 @@ TEST(catalog, support_classification)
     CHECK_EQ(s.tier, 1);
     CHECK_EQ(s.profile_id, std::string("api37.0"));
     CHECK_EQ(tier("system-images;android-33;default;arm64-v8a").tier, 1);
-    CHECK_EQ(tier("system-images;android-32;default;arm64-v8a").tier, 2);
-    CHECK_EQ(tier("system-images;android-30;default;arm64-v8a").tier, 2);
-    CHECK_EQ(tier("system-images;android-29;default;arm64-v8a").tier, 3);
-    CHECK_EQ(tier("system-images;android-28;default;arm64-v8a").tier, 3);
+    // 28-32: unsupported, the profile's note the reason
+    for (const char *api : {"32", "30", "29", "28"}) {
+        Support u = tier(std::string("system-images;android-") + api + ";default;arm64-v8a");
+        CHECK_EQ(u.tier, 0);
+        CHECK(u.profile_id.empty());
+        CHECK_EQ(u.reason, ps.by_id(std::string("api") + api)->get("profile.note"));
+    }
+    CHECK(tier("system-images;android-32;default;arm64-v8a").reason.find("more than one vCPU") !=
+          std::string::npos);
+    CHECK(tier("system-images;android-30;default;arm64-v8a").reason.find("ION") != std::string::npos);
+    CHECK(tier("system-images;android-28;default;arm64-v8a").reason.find("SELinux") != std::string::npos);
     Support old = tier("system-images;android-27;default;arm64-v8a");
     CHECK_EQ(old.tier, 0);
     CHECK(old.reason.find("below 28") != std::string::npos);
@@ -335,8 +342,9 @@ TEST(profiles, all_valid)
     for (int api = 28; api <= 37; api++) {
         const Profile *p = ps.for_api(api, 0);
         CHECK(p != nullptr);
-        int tier = api >= 33 ? 1 : api >= 30 ? 2 : 3;
+        int tier = api >= 33 ? 1 : 0;
         CHECK_EQ(p->tier(), tier);
+        CHECK_EQ(p->get("profile.note").empty(), tier > 0);
     }
     CHECK(ps.for_api(27, 0) == nullptr);
     CHECK_EQ(ps.for_api(37, 0)->id(), std::string("api37.0"));
@@ -489,4 +497,12 @@ TEST(profiles, format)
     CHECK_EQ(effects[1].key, std::string("qemu.x"));
     CHECK_EQ(effects[1].value, std::string("0"));
     CHECK_THROWS(parse_option_effects("env:x=1"));
+    // "none": the option has no effect on the level; alone only
+    CHECK(parse_option_effects("none").empty());
+    CHECK(parse_option_effects(" none ").empty());
+    CHECK_THROWS(parse_option_effects("none props:x=1"));
+    CHECK_THROWS(parse_option_effects("props:x=1 none"));
+    CHECK_THROWS(parse_option_effects("none none"));
+    CHECK_EQ(profiles().by_id("api33")->get("options.no_boot_animation"), std::string("none"));
+    CHECK_EQ(profiles().by_id("api34")->get("options.no_boot_animation"), std::string("none"));
 }

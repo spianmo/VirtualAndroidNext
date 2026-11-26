@@ -28,3 +28,9 @@ dalvik_heap = 576m
 
 [archive]
 userdata = seed
+
+# Effects of the launch options: the boot animation stays. Without it the
+# image's ranchu composer3 HAL dereferences a null buffer at the first frame
+# SurfaceFlinger presents and crashes.
+[options]
+no_boot_animation = none

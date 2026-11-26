@@ -73,10 +73,12 @@ commands:
                               [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
                               [--selinux enforcing|permissive] [--no-boot-anim]
                               [--hw-timeout-multiplier N] [--debug-prop key=value]...
-                              [--prop key=value]... [--reset-data]
+                              [--prop key=value]... [--reset-data] [--unsupported-level]
                               boot inputs of an instance; --hw-timeout-multiplier
                               and --debug-prop add the debug ramdisk (adb_debug.prop,
-                              androidboot.verifiedbootstate=orange)
+                              androidboot.verifiedbootstate=orange); --unsupported-level
+                              prepares an image of a level its profile marks
+                              unsupported (developers)
   snapshot create <instance> [--name N] [--creator TEXT]
   snapshot list <instance> [--json]
   snapshot restore <instance> <id>
@@ -812,6 +814,7 @@ int cmd_prepare(const Args &a)
     pairs("--debug-prop", s.debug_props);
     pairs("--prop", s.props);
     s.reset_data = a.flag("--reset-data");
+    s.unsupported_level = a.flag("--unsupported-level");
     PrepareResult r = prepare(a.positional[0], a.get("--out"), profiles, s, make_progress(a));
     const BootInputs &b = r.boot;
     std::printf("prepared %s (profile %s, tier %d, %u MiB RAM, serial %s)\n", r.out_dir.string().c_str(),

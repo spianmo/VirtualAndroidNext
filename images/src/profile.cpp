@@ -254,6 +254,12 @@ std::vector<OptionEffect> parse_option_effects(std::string_view tokens)
     std::istringstream in{std::string(tokens)};
     std::string tok;
     while (in >> tok) {
+        if (tok == "none") {
+            // the option has no effect on this level (alone only)
+            if (!out.empty() || in >> tok)
+                throw Error("option effect 'none' stands alone");
+            return out;
+        }
         auto colon = tok.find(':');
         auto eq = tok.find('=', colon == std::string::npos ? 0 : colon);
         if (colon == std::string::npos || eq == std::string::npos)

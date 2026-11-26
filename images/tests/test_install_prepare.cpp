@@ -129,9 +129,10 @@ TEST(install, every_layout)
         int tier;
     };
     for (const Want &w : {Want{vt::Layout::Api33, "gpt-super", "seed", "image", "gpt-metadata", "api33", 1},
-                          Want{vt::Layout::Api30, "gpt-super", "seed", "image", "gpt-metadata", "api30", 2},
-                          Want{vt::Layout::Api29, "gpt-super", "seed", "image", "raw", "api29", 3},
-                          Want{vt::Layout::Api28, "gpt-system", "seed", "image", "raw", "api28", 3},
+                          // 28-30: unsupported levels (their profiles' notes)
+                          Want{vt::Layout::Api30, "gpt-super", "seed", "image", "gpt-metadata", "", 0},
+                          Want{vt::Layout::Api29, "gpt-super", "seed", "image", "raw", "", 0},
+                          Want{vt::Layout::Api28, "gpt-system", "seed", "image", "raw", "", 0},
                           Want{vt::Layout::Api24, "bare-ext4", "seed", "none", "none", "", 0},
                           Want{vt::Layout::Api37Ps16k, "gpt-super", "empty_data_disk", "image", "gpt-metadata", "", 0}}) {
         fs::path zip = make_zip(dir, w.layout, "img-" + std::to_string(int(w.layout)) + ".zip");
@@ -535,7 +536,14 @@ TEST(prepare, api30_cmdline_props)
     s.userdata_mib = 64;
     s.ram_mib = 3000;
     s.avd_name = "Pixel_Test";
+    // API 30 is unsupported: refused with its profile's note, prepared only
+    // with unsupported_level (developers)
+    CHECK_THROWS_WITH(prepare(inst.dir, dir / "vm", profiles(), s), "ION allocator");
+    CHECK(!fs::exists(dir / "vm" / "boot.json"));
+    s.unsupported_level = true;
     PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r.boot.tier, 0);
+    CHECK_EQ(r.boot.profile, std::string("api30"));
     CHECK_EQ(r.boot.ram_mib, 3000u);
     CHECK_EQ(r.boot.props_delivery, std::string("cmdline"));
     CHECK(fs::exists(dir / "vm" / "instance.json"));
@@ -571,6 +579,7 @@ TEST(prepare, api30_cmdline_props)
     CHECK(has(r.boot.kernel_cmdline, "qemu.skin=720x1280"));
     CHECK(!has(r.boot.kernel_cmdline, "binder.misc_devices=1"));
     CHECK(has(r.boot.kernel_cmdline, "mac80211_hwsim.radios=0"));
+    CHECK(has(r.boot.kernel_cmdline, "goldfish_pipe_dprctd.device_name=goldfish_pipe"));
     // The same instance always gets the same serial, generated once and kept
     // in instance.json, also when the instance directory moves.
     PrepareResult r2 = prepare(inst.dir, dir / "vm", profiles(), s);
@@ -588,6 +597,34 @@ TEST(prepare, api30_cmdline_props)
     CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, std::string("GIVEN1"));
     s.serial.clear();
     CHECK_EQ(prepare(inst.dir, dir / "moved", profiles(), s).boot.serial, r.boot.serial);
+}
+
+TEST(prepare, api33_pipe_device_and_boot_animation)
+{
+    // 33 opens /dev/goldfish_pipe: the kernel's pipe driver is named so on
+    // the command line; its composer needs the boot animation, which
+    // no_boot_animation therefore keeps (the profile's "none").
+    fs::path dir = vt::scratch("prepare33");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api33, "a.zip"), dir / "store");
+    CHECK_EQ(inst.manifest.tier, 1);
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    s.no_boot_animation = true;
+    PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
+    CHECK_EQ(r.boot.profile, std::string("api33"));
+    CHECK(has(r.boot.kernel_cmdline, "goldfish_pipe_dprctd.device_name=goldfish_pipe"));
+    CHECK(r.boot.boot_animation);
+    CHECK(!as_map(r.boot.androidboot).count("androidboot.debug.sf.nobootanimation"));
+    json::Value boot = json::parse(io::read_file(r.boot_json));
+    CHECK(boot.at("boot_animation").as_bool());
+    CHECK_EQ(boot.at("transport").get_string("pipe_device"), std::string("goldfish_pipe"));
+    // 37 opens the driver's own name: no parameter, and the option applies
+    fs::path dir37 = vt::scratch("prepare33-37");
+    InstallResult i37 = do_install(make_zip(dir37, vt::Layout::Api37, "a.zip"), dir37 / "store");
+    PrepareResult r37 = prepare(i37.dir, dir37 / "vm", profiles(), s);
+    CHECK(r37.boot.kernel_cmdline.find("goldfish_pipe_dprctd.device_name") == std::string::npos);
+    CHECK(!r37.boot.boot_animation);
+    CHECK_EQ(as_map(r37.boot.androidboot).at("androidboot.debug.sf.nobootanimation"), std::string("1"));
 }
 
 TEST(prepare, api37_b1_options)
@@ -688,6 +725,7 @@ TEST(prepare, api29_binder_devices_and_options)
     InstallResult inst = do_install(make_zip(dir, vt::Layout::Api29, "a.zip"), dir / "store");
     PrepareSettings s;
     s.userdata_mib = 64;
+    s.unsupported_level = true;
     PrepareResult plain = prepare(inst.dir, dir / "vm", profiles(), s);
     CHECK_EQ(plain.boot.profile, std::string("api29"));
     CHECK(has(plain.boot.kernel_cmdline, "binder.misc_devices=1"));
@@ -772,6 +810,7 @@ TEST(prepare, api28_without_initrd)
     InstallResult inst = do_install(make_zip(dir, vt::Layout::Api28, "a.zip"), dir / "store");
     PrepareSettings s;
     s.userdata_mib = 64;
+    s.unsupported_level = true;
     PrepareResult r = prepare(inst.dir, dir / "vm", profiles(), s);
     CHECK(!r.boot.initrd.has_value());
     CHECK(has(r.boot.kernel_cmdline, "root=/dev/vda1"));
@@ -827,7 +866,9 @@ TEST(prepare, refusals)
     CHECK(!fs::exists(dir / "vm6" / "userdata.img.tmp"));
     InstallResult c30 = do_install(make_zip(dir, vt::Layout::Api30, "d.zip"), dir / "store");
     s.props["huge"] = std::string(5000, 'x');
+    s.unsupported_level = true;
     CHECK_THROWS_WITH(prepare(c30.dir, dir / "vm7", profiles(), s), "command line");
+    s.unsupported_level = false;
     s.props.clear();
     // Launch options are checked before any disk is made.
     PrepareSettings bad;

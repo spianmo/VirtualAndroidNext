@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # API 33, Android 13. As 31/32: bootconfig; the graphics pipes on
-# /dev/goldfish_pipe, the other services on vsock with /dev/goldfish_pipe as
-# their fallback.
+# /dev/goldfish_pipe (the kernel's pipe driver under that name: prepare passes
+# goldfish_pipe_dprctd.device_name=goldfish_pipe), the other services on vsock
+# with /dev/goldfish_pipe as their fallback.
 include = era-bootconfig.inc
 
 [profile]
@@ -28,3 +29,9 @@ dalvik_heap = 512m
 
 [archive]
 userdata = seed
+
+# Effects of the launch options: the boot animation stays. Without it the
+# image's ranchu composer@2.4 HAL dereferences a null buffer at the first frame
+# SurfaceFlinger presents and crashes (on 33 at every boot).
+[options]
+no_boot_animation = none

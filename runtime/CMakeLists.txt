@@ -994,6 +994,42 @@ if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
             RESOURCE_LOCK van-kernel-work)
     endforeach()
 endif()
+# The same boot test of the older supported levels (images/README.md,
+# Support: API 33-36): VAN_ANDROID_TIER_IMAGES lists installed images of
+# them (vanimg store directories, android-<level>_<tag>_arm64-v8a-r<n>);
+# each gets runtime-android-boot-api<level> (the freestanding kernel of
+# VAN_KERNEL_WORK, an aarch64 Linux host) and runtime-android-boot-darwin-
+# api<level> (VAN_KERNEL_IMAGE's package, macOS), on 4 vCPUs with SELinux
+# enforcing, as API 37.0's -smp tests.
+set(VAN_ANDROID_TIER_IMAGES "" CACHE STRING
+    "Installed images of the older supported levels for their boot tests (a list)")
+foreach(tier_image IN LISTS VAN_ANDROID_TIER_IMAGES)
+    get_filename_component(tier_dir "${tier_image}" NAME)
+    if(NOT tier_dir MATCHES "^android-([0-9]+(\\.[0-9]+)?)_")
+        message(FATAL_ERROR "VAN_ANDROID_TIER_IMAGES: ${tier_image} is not a store directory android-<level>_...")
+    endif()
+    set(tier_level "${CMAKE_MATCH_1}")
+    if(VAN_KERNEL_WORK AND TARGET vanimg AND TARGET van_gfx AND TARGET van_runtime_android
+       AND VAN_PLATFORM STREQUAL "linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        van_add_test(NAME runtime-android-boot-api${tier_level} SUITE integration TIMEOUT 3600
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+                --work "${VAN_KERNEL_WORK}" --image "${tier_image}"
+                --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --mode engine --freestanding --host-page 16384 --vcpus 4 --selinux enforcing --timeout 2400
+                ${vkprobe_args}
+            REQUIRES "${VAN_KERNEL_WORK}" "${tier_image}/manifest.json"
+            RESOURCE_LOCK van-kernel-work)
+    endif()
+    if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-run AND TARGET vanimg
+       AND TARGET van_gfx AND TARGET van_runtime_android)
+        van_add_test(NAME runtime-android-boot-darwin-api${tier_level} SUITE integration TIMEOUT 3600
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+                --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
+                --image "${tier_image}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --selinux enforcing --timeout 2400 --vcpus 4 ${vkprobe_args}
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${tier_image}/manifest.json")
+    endif()
+endforeach()
 # The bridges boot test (tests/android-bridges-test.sh; README.md, Host
 # bridges): the freestanding kernel of VAN_KERNEL_WORK on 4 vCPUs in an
 # iPhone's low window, SELinux enforcing, the app's defaults, booted by
