@@ -761,10 +761,13 @@ def check_host(probe: Probe, guest: Guest) -> None:
     battery in dumpsys battery"""
     if guest.sh("getprop vendor.qemu.sf.fake_camera").strip() != "none":
         raise Failure("vendor.qemu.sf.fake_camera is not none with a host camera")
-    ranchu = re.search(r"<fqname>ICameraProvider/(\S+?)</fqname>",
-                       guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml"))
+    # the provider's instance: an <fqname> (ICameraProvider/<instance>) or,
+    # on older vendors, an <instance> of its <interface>
+    manifest = guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml")
+    ranchu = re.search(r"<fqname>[^<]*ICameraProvider/(\S+?)</fqname>", manifest) or \
+        re.search(r"<name>ICameraProvider</name>\s*<instance>(\S+?)</instance>", manifest)
     if not ranchu:
-        raise Failure("no VINTF instance of the ranchu camera provider")
+        raise Failure(f"no VINTF instance of the ranchu camera provider: {manifest[:300]!r}")
     cameras = guest.sh("dumpsys media.camera")
     m = re.search(rf"ICameraProvider/{re.escape(ranchu.group(1))}-\d+ \(.*?\) static info: (\d+) devices", cameras)
     if not m or m.group(1) != "1":
