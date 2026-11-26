@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """runtime-notification-images: the notification helper's image rules
 (runtime/android/helpers/notifications/.../ImageRules.java; the protocol's
-image, guest_notifications.h) on a host's JVM: the helper's Wire.java and
-ImageRules.java (no Android class in them) compiled with a JDK's javac
-(JAVA_HOME or PATH) with notification_images/ImageRulesCheck.java and run
-(its checks: the sizes, the fit, the bound, the id, the ids sent against
-the host's cache, an image's frame); the id's oracle is hashlib's SHA-256
-here. Skipped (77) without a JDK. Its limits agree with
+image, guest_notifications.h) and its writer's queue (Outbox.java) on a
+host's JVM: the helper's Wire.java, ImageRules.java and Outbox.java (no
+Android class in them) compiled with a JDK's javac (JAVA_HOME or PATH)
+with notification_images/ImageRulesCheck.java and run (its checks: the
+sizes, the fit, the bound, the id, the ids sent against the host's cache,
+an image's frame, the icons drawn, the queue's bounds); the id's oracle is
+hashlib's SHA-256 here. Skipped (77) without a JDK. Its limits agree with
 guest_notifications.h's (kMaxImage, kImageCache, the sizes).
 """
 from __future__ import annotations
@@ -70,7 +71,8 @@ def main() -> int:
         out = Path(t)
         try:
             c = subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-Xlint:all,-options", "-Werror",
-                                "-d", str(out), str(JAVA / "Wire.java"), str(JAVA / "ImageRules.java"), str(CHECK)],
+                                "-d", str(out), str(JAVA / "Wire.java"), str(JAVA / "ImageRules.java"),
+                                str(JAVA / "Outbox.java"), str(CHECK)],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             print(f"FAIL javac did not finish within {TIMEOUT} s")

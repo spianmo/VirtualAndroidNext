@@ -771,7 +771,7 @@ TEST(helper_versions_and_signers)
         g.allowed = {kFull};
         g.user_set = {kFull};
         const auto r = g.boot(true);
-        CHECK(kNotificationHelperVersion == 2u);
+        CHECK(kNotificationHelperVersion == 3u);
         CHECK(r.outcome == Outcome::Installed && r.detail == "1" && g.version == kNotificationHelperVersion);
         CHECK(!any_command(g.commands, "allow_listener"));
     }

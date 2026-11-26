@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // runtime-notification-images' checks on a host's JVM
-// (test_notification_images.py compiles this with the helper's Wire.java
-// and ImageRules.java, which use no Android class): the sizes tried and
-// the fit (shape kept, never enlarged, a drawable without a size square),
-// the one-field bound, the image's id (the SHA-256 prefix the script
-// computes too: argument 1 its bytes' hex, argument 2 the id), the ids a
-// connection sent (least recently used dropped first) against a model of
-// the host's cache of 32 (each id a post names is there), and an image's
-// frame (its bytes as one field, a field past 65535 bytes refused).
+// (test_notification_images.py compiles this with the helper's Wire.java,
+// ImageRules.java and Outbox.java, which use no Android class): the sizes
+// tried and the fit (shape kept, never enlarged, a drawable without a size
+// square), the one-field bound, the image's id (the SHA-256 prefix the
+// script computes too: argument 1 its bytes' hex, argument 2 the id), the
+// ids a connection sent (least recently used dropped first) against a
+// model of the host's cache of 32 (each id a post names is there), an
+// image's frame (its bytes as one field, a field past 65535 bytes
+// refused), the icons drawn (never one given as a URI) and the writer's
+// queue (its bounds of count and bytes: 8 MiB of image frames at most,
+// the frames in order, the end after them).
 package org.virtualandroidnext.notifications;
 
 import java.util.Arrays;
@@ -114,6 +117,40 @@ public final class ImageRulesCheck {
         check(Arrays.equals(Wire.frame("removed", "k", "18"),
                 Wire.frame(ImageRules.ascii("removed"), ImageRules.ascii("k"), ImageRules.ascii("18"))),
                 "text fields frame as their bytes");
+        // the icons drawn: a bitmap, its bytes, a resource; never a URI's
+        // (Icon.TYPE_BITMAP 1, TYPE_RESOURCE 2, TYPE_DATA 3, TYPE_URI 4,
+        // TYPE_ADAPTIVE_BITMAP 5, TYPE_URI_ADAPTIVE_BITMAP 6)
+        check(ImageRules.draws(1) && ImageRules.draws(2) && ImageRules.draws(3) && ImageRules.draws(5),
+                "a bitmap's, a resource's and data's icon drawn");
+        check(!ImageRules.draws(4) && !ImageRules.draws(6), "an icon given as a URI never drawn (read on the main thread)");
+        // the writer's queue: an image frame of 65582 bytes, with the host reading nothing
+        Outbox out = new Outbox();
+        int queued = 0;
+        while (out.offer(f)) queued++;
+        check(queued == (int) (Outbox.MAX_BYTES / f.length) && out.bytes() == (long) queued * f.length
+                && out.bytes() <= 8L << 20, "image frames queued up to 8 MiB at most (" + queued + " of "
+                + f.length + " bytes)");
+        check(!out.offer(f) && out.bytes() == (long) queued * f.length, "an image frame past the bytes' bound refused");
+        byte[] small = Wire.frame("removed", "k", "18");
+        boolean inOrder = true;
+        try {
+            inOrder = out.take() == f;
+            check(out.bytes() == (long) (queued - 1) * f.length, "a frame taken: its bytes off the bound");
+            check(out.offer(small), "room again: queued");
+            for (int i = 1; i < queued; i++) inOrder &= out.take() == f;
+            inOrder &= out.take() == small;
+            check(inOrder && out.bytes() == 0, "the frames taken in order, no bytes left");
+            Outbox counted = new Outbox();
+            int n = 0;
+            while (counted.offer(small)) n++;
+            check(n == Outbox.MAX_FRAMES, "at most 4096 frames queued (" + n + ")");
+            counted.end();
+            int left = 0;
+            while (counted.take() != null) left++;
+            check(left == n, "the end after the frames queued, whatever the bounds");
+        } catch (InterruptedException e) {
+            check(false, "interrupted");
+        }
         System.out.println(failures + " failures");
         System.exit(failures == 0 ? 0 : 1);
     }

@@ -8,7 +8,8 @@
 // the guest could reach an abstract socket that SELinux lets it connect to.
 // One client at a time: a new connection replaces the one before. Each
 // client has a writer thread (frames queued in order, never written from the
-// main thread) and a reader thread (the host's requests to the main thread).
+// main thread; Outbox's bounds of count and bytes end a client that stopped
+// reading) and a reader thread (the host's requests to the main thread).
 package org.virtualandroidnext.notifications;
 
 import android.net.LocalServerSocket;
@@ -24,7 +25,6 @@ import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.List;
-import java.util.concurrent.LinkedBlockingQueue;
 
 final class Channel {
     static final String SOCKET = "virtualandroidnext.notifications";
@@ -34,7 +34,7 @@ final class Channel {
 
     /** The listener's side: each call on the main thread */
     interface Owner {
-        /** A client connected: send its hello and the notifications, then start it */
+        /** A client connected: start it, then send its hello and the notifications */
         void attached(Client client);
 
         void detached(Client client);
@@ -146,11 +146,8 @@ final class Channel {
 
     /** One connection of the host */
     final class Client {
-        /** Frames queued past this end the client (a host that stopped reading) */
-        static final int MAX_QUEUED = 4096;
         private final LocalSocket socket;
-        private final LinkedBlockingQueue<byte[]> out = new LinkedBlockingQueue<>();
-        private final byte[] end = new byte[0];
+        private final Outbox out = new Outbox();
         private volatile boolean closed;
         private Thread writer;
 
@@ -158,15 +155,14 @@ final class Channel {
             this.socket = socket;
         }
 
-        /** Queued for the writer, in order; dropped once closed */
+        /** Queued for the writer, in order; dropped once closed. Past
+         *  Outbox's bounds (a host that stopped reading) the client ends */
         void send(byte[] frame) {
             if (closed) return;
-            if (out.size() >= MAX_QUEUED) {
-                Log.w(TAG, "the host reads nothing: connection closed");
+            if (!out.offer(frame)) {
+                Log.w(TAG, "the host reads nothing (" + out.bytes() + " bytes queued): connection closed");
                 close();
-                return;
             }
-            out.offer(frame);
         }
 
         /** Ends the connection: both threads end, the reader reports it */
@@ -183,7 +179,7 @@ final class Channel {
             } catch (IOException e) {
                 // closed
             }
-            out.offer(end);
+            out.end();
         }
 
         void start() {
@@ -197,7 +193,7 @@ final class Channel {
                 OutputStream os = socket.getOutputStream();
                 while (true) {
                     byte[] f = out.take();
-                    if (f == end || closed) break;
+                    if (f == null || closed) break;
                     os.write(f);
                 }
             } catch (IOException e) {

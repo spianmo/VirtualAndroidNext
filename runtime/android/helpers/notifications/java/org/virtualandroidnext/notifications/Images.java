@@ -6,7 +6,8 @@
 // avatar of a conversation's last message (MessagingStyle, API 30 on),
 // else the posting app's icon (an adaptive one drawn with its mask), each
 // drawn into a bitmap of at most ImageRules' size and encoded (PNG for the
-// icons); the small icon (a status bar glyph) never. The app's icon comes from the
+// icons); the small icon (a status bar glyph) never, nor an Icon given as a
+// URI (ImageRules.draws: the next source instead). The app's icon comes from the
 // ApplicationInfo Android puts into each notification's extras (so it needs
 // no visibility of the app), else from the package; it is kept per package
 // until the configuration changes. Anything that cannot be drawn or does
@@ -140,11 +141,11 @@ final class Images {
     }
 
     private Source icon(Icon icon) {
-        if (icon == null) return null;
+        if (icon == null || !ImageRules.draws(icon.getType())) return null;
         try {
             return drawable(icon.loadDrawable(context));
         } catch (RuntimeException e) {
-            // another app's resource or URI that cannot be read
+            // another app's resource that cannot be read
             return null;
         }
     }

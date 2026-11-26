@@ -45,7 +45,7 @@ public final class NotificationsListener extends NotificationListenerService imp
     /** The protocol's version (guest_notifications.h, kNotificationProtocol) */
     static final String PROTOCOL = "1";
     /** The manifest's versionCode (guest_notifications.h, kNotificationHelperVersion) */
-    static final int VERSION = 2;
+    static final int VERSION = 3;
     static final int MAX_TITLE = 256;
     static final int MAX_TEXT = 2048;
     static final int MAX_LABEL = 128;
@@ -170,6 +170,9 @@ public final class NotificationsListener extends NotificationListenerService imp
         entries.clear();
         tickets.clear();
         sent = new ImageRules.Sent(ImageRules.SENT);
+        // its writer first: the history goes out while it is drawn (the
+        // host's requests wait for this call's end on the main thread)
+        c.start();
         c.send(Wire.frame("hello", PROTOCOL, Integer.toString(VERSION)));
         int n = 0;
         try {
@@ -188,7 +191,6 @@ public final class NotificationsListener extends NotificationListenerService imp
             Log.w(Channel.TAG, "the active notifications: " + e);
         }
         c.send(Wire.frame("synced", Integer.toString(n)));
-        c.start();
         Log.i(Channel.TAG, "host connected: " + n + " notifications");
     }
 

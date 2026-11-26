@@ -5,9 +5,9 @@
 // runtime-notification-images runs them on a host's JVM: the sizes tried
 // (an icon's longer side at most ICON_PX, then SMALL_ICON_PX, as PNG; a big
 // picture's PICTURE_PX, then SMALL_PICTURE_PX, as JPEG; never enlarged),
-// the bound (one field: MAX_BYTES), the image's id (its bytes' SHA-256) and
+// the bound (one field: MAX_BYTES), the image's id (its bytes' SHA-256),
 // the ids a connection sent (the host keeps more of them: an image is sent
-// once while the host still has it).
+// once while the host still has it) and the icons drawn (never a URI's).
 package org.virtualandroidnext.notifications;
 
 import java.nio.charset.StandardCharsets;
@@ -34,8 +34,20 @@ final class ImageRules {
     static final String SENDER = "sender";
     static final String APP = "app";
     static final String PICTURE = "picture";
+    /** android.graphics.drawable.Icon's types (getType(), API 28) given as a
+     *  URI: TYPE_URI and TYPE_URI_ADAPTIVE_BITMAP */
+    static final int ICON_URI = 4;
+    static final int ICON_URI_ADAPTIVE = 6;
 
     private ImageRules() {}
+
+    /** An Icon of the type is drawn (a bitmap, its bytes, a resource), never
+     *  one given as a URI (content: or file:): Icon.loadDrawable opens and
+     *  decodes that on the calling thread, the listener's main one, from the
+     *  posting app's provider, with no deadline and at its full size */
+    static boolean draws(int iconType) {
+        return iconType != ICON_URI && iconType != ICON_URI_ADAPTIVE;
+    }
 
     /** The longer sides to try for an image of the kind, in order */
     static int[] sides(String kind) {

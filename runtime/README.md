@@ -1188,8 +1188,13 @@ battery).
     extras, so no visibility of the app is needed, an adaptive icon drawn
     with its mask; kept per app until the configuration changes), each an
     icon PNG of at most 144 px a side (else 96), never enlarged, its shape
-    kept; never the small icon (a status bar glyph); none where it cannot
-    be drawn or does not fit. The worker checks an image's bytes (a PNG's
+    kept; never the small icon (a status bar glyph) nor an icon given as a
+    URI (`content:` or `file:`, which Android's `Icon` would read on the
+    listener's thread from the posting app's provider: the next source
+    instead); none where it cannot be drawn or does not fit. The helper
+    queues at most 4096 frames or 8 MiB for the host (its writer thread
+    started before the history goes): past that a host that stopped
+    reading loses the connection. The worker checks an image's bytes (a PNG's
     IHDR or a JPEG's frame header, sides 1 to 4096; others refused) and
     logs each one it gets (`image <id>: PNG|JPEG <w>x<h>, <n> bytes`). The
     host's `open <key> <ticket>` (a tap), answered with
@@ -1459,7 +1464,9 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   its image (`image_kind` app, a PNG of 48 to 144 px a side), which one
   runtime log line shows received once while a second post of the app
   names the same id; a large icon (`-I data:base64,` of a 200 x 100 PNG)
-  as a PNG of 144 x 72, a big picture (`-S bigpicture`, 800 x 400) as a
+  as a PNG of 144 x 72, one given as a URI (`-I file:///data/local/tmp/...`
+  of a readable PNG) not read, the app's icon instead, a big picture
+  (`-S bigpicture`, 800 x 400) as a
   JPEG of 480 x 240, a conversation (`-S messaging`, its sender without an
   avatar) with the app's icon; the first post's removal (`cmd
   notification snooze`: reason 18); a tap of the keyboard notification
@@ -1730,14 +1737,15 @@ the same sources, JDK and build-tools give the same APK. A change of the
 sources is followed by the generator and, so that guests with the old
 helper get the new one, by a higher versionCode and
 `kNotificationHelperVersion` (the Java side's `VERSION`).
-`runtime-notification-images` (tooling) compiles the helper's `Wire.java`
-and `ImageRules.java` (they use no Android class) with a JDK's javac and
-runs `tests/notification_images/ImageRulesCheck.java` on the host's JVM:
-the sizes tried and the fit, the one-field bound, the id against
-Python's SHA-256, the ids sent against a model of the worker's cache of
-32 (each id a post names is there) and an image's frame; and that
-`kMaxImage` and `kImageCache` agree with the Java side; skipped without a
-JDK (the build server has none). The drawing and encoding are the bridges
+`runtime-notification-images` (tooling) compiles the helper's `Wire.java`,
+`ImageRules.java` and `Outbox.java` (they use no Android class) with a
+JDK's javac and runs `tests/notification_images/ImageRulesCheck.java` on
+the host's JVM: the sizes tried and the fit, the one-field bound, the id
+against Python's SHA-256, the ids sent against a model of the worker's
+cache of 32 (each id a post names is there), an image's frame, the icons
+drawn (none given as a URI) and the writer's queue (8 MiB or 4096 frames
+at most, in order); and that `kMaxImage` and `kImageCache` agree with the
+Java side; skipped without a JDK (the build server has none). The drawing and encoding are the bridges
 test's notifications stage's.
 `runtime-notification-helper` (tooling) checks that the `.inc` is the
 generator's output of the current sources, the APK's stored entries and
