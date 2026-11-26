@@ -119,7 +119,9 @@ switches of a device saved before Speaker, Motion and Vibration),
 `CatalogModelTests`' support reasons (each kind of the fixture's said in
 the app's words), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
-Erase, the opening tab's image before a silent repository's fetch ends),
+Erase, the opening tab's image before a silent repository's fetch ends;
+a prepare without profiles: the library's English as the session log's
+reason, a failure's English words),
 `GuestInputTests` (the key maps against the
 stock keys, the display geometry (aspect-fit, and the guest screen's
 fill within a point with its touches), the scroll, pinch and rotation
@@ -197,10 +199,11 @@ composition, its position kept; its icons' angle;
 `-VANPanelIdleSeconds`, `-VANSafeAreaValue`; the statistics: the CPU share of all cores, its
 history, the memory against the limit, the frame rate, their texts in a
 locale's numbers, this process sampled), `GuestStatusTests` (the guest's
-states, the runtime's reasons in their kinds, the app's own failures, a
-prepare's, and the images library's errors in their kinds, each in
-English and Simplified Chinese from the catalog the bundle carries, with
-the locale's numbers; the session log's English); the model tests compile `Core`,
+states, the runtime's reasons in the shapes the runtime gives them in
+their kinds, the app's own failures, a prepare's, the images library's
+errors in their kinds and the licences' warnings, each in English and
+Simplified Chinese from the catalog the bundle carries, with the
+locale's numbers; the session log's English); the model tests compile `Core`,
 `Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s types through
 `Tests/VanVMTypes`, no guest) and carry `Support/Localizable.xcstrings`.
 
@@ -790,8 +793,9 @@ runtime/README.md, Host bridges). `GuestBridges` holds the bridges;
 `GuestSession` gives the guest a plan at each start and their pushes go
 to the run in progress.
 
-- Before the boot (after the prepare; the state "Settling the host's
-  peripherals"): the guest lists its cameras and sensors once per boot,
+- Before the boot (after the prepare; the state "Checking the
+  permissions…", in the session log "settling the host's peripherals"):
+  the guest lists its cameras and sensors once per boot,
   so the permissions are settled first. What the instance's switches
   allow and the user has not answered is asked (the system's prompts,
   each waited for up to 300 s; an unanswered one is off for this start);
@@ -1464,30 +1468,47 @@ variations. The images library's reasons why an image is not supported
 are said in the app's words (`Model/SupportReason.swift`, by the start of
 the library's text: ABI, page size, API level, no profile, form factor,
 a profile that marks its API unsupported; another reason, a profile's
-own note, as the library has it).
+own note, as the library has it). The library's warning on a licence
+(`van_img_license_warning`: the SDK licence with its Arm
+dynamic-binary-translation clause, a preview's licence, another licence
+than the plain SDK licence) is said in the app's words too
+(`Model/LicenseWarning.swift`, by the licence's id as the library sorts
+it), on the licence sheet and the image's page; the catalog's channels
+(stable, beta, dev, canary) and the boot plan's console ports are words
+of the catalog; the packages the library skipped are listed under the
+app's line "Packages the images library skipped:" with its reasons.
 
 The guest's state is a value (`GuestSession.status`, a `GuestStatus` in
 `GuestVM/GuestStatus.swift`: not started, preparing, checking the
 permissions, loading the kernel, booting with the boot's number, running,
 rebooting, stopping, stopped, halted with the kernel's status, failed with
 a `GuestFailure`) that the app words from the catalog in the user's
-language with the locale's numbers (`text()`; the guest screen over the
-display while it boots, `guest.state.<id>` for the UI tests); the session
-log says it in English (`logText`). Text that comes in English from below
+language with the locale's numbers (`text()`; an exit status's digits as
+they are; the guest screen over the display from each start until its
+first frame, `guest.state.<id>` for the UI tests, and a halted guest's
+status on the guest screen and the Device tab); the session log says it
+in English (`logText`). Text that comes in English from below
 the app is sorted into kinds the app words itself, the English kept as a
 detail line under them (smaller, selectable), and text of no known kind is
 shown under a general title of its kind's family:
 
 - the runtime's reasons (van_vm_create, van_vm_set_host, van_vm_start,
   `van_vm_info.error`; `GuestFailure`, by the start or the words of the
-  runtime's text): memory, the display, a guest already running, vCPUs,
-  the instance's boot.json, the kernel package, the kernel's panic, its
-  fatal end, a vCPU that did not stop, no network, the host's
-  peripherals; another one "Android ran into an error."; the app's own
+  runtime's text, the kernel package's after its path): memory, the
+  display, a guest already running, vCPUs, the instance's boot.json, the
+  kernel package (dlopen's, the image's own and the bridge ABI's words),
+  the kernel's panic, its fatal end, a vCPU that did not stop (also after
+  a panic's or a fatal end's words, and every later start in the process,
+  which the kernel host refuses with "a kernel runs in this process": the
+  advice to close and reopen the app), no network (van_vm_set_host's or
+  van_vm_start's), the host's peripherals; another one "Android ran into
+  an error."; the app's own
   failures (no guest in this build, the app closing, the last start's
   image removed) without a detail, and a prepare's failure under "The
   virtual device could not be prepared." with the prepare's message as the
-  Device tab shows it (its English words in the session log): the guest
+  Device tab shows it (its English words in the session log: the images
+  library's, boot.json's, else the error's domain and code; the profiles'
+  English kept beside their message): the guest
   screen's failure and the Device tab's virtual machine card show the
   title and the detail;
 - the images library's errors (`ImagesError.kind`, by its code and the
@@ -1497,8 +1518,9 @@ shown under a general title of its kind's family:
   a setting the image does not take, the app's files, memory; another one
   "The images library reported an error."; `localizedDescription` is the
   title and the library's words on the next line, under the download's
-  "Install failed." or "Verification failed; the download was deleted."
-  and in the prepare's failure;
+  "Install failed." or "Verification failed; the download was deleted.",
+  in the prepare's failure and under the library page's "Profiles not
+  loaded; support tiers are unknown.";
 - the installer's (`GuestInstallResult`), the guest's files'
   (`GuestFileError`) and ADB over the network's listener (`AdbListenFailure`;
   for one of no known kind its words under "Cannot listen on the network")
@@ -1525,8 +1547,8 @@ call's argument, a memberwise initialiser's localized property, a case
 arm or a return of a function or property of a localized type; the host
 bridges', the guest's models' and the guest session's helpers' files left
 out: their literals are mostly the session log's; the words a text is
-matched against, an error's `english:` words and log calls are not
-shown), that in the files the user sees (`UI/`, `App/`,
+matched against (a case pattern, not an enum's raw value), an error's
+`english:` words and log calls are not shown), that in the files the user sees (`UI/`, `App/`,
 `GuestVM/GuestSession.swift`, `GuestVM/GuestStatus.swift`) no
 `verbatim:` literal has an English word outside a short list of units,
 symbols and names (paths, URLs and hexadecimal numbers are data) and no
@@ -1537,8 +1559,8 @@ source is left out; a key in code of the guest's own builds only, `#if
 canImport(VanVM)`, is extracted only from those, so their words are made
 outside it). `test.sh` runs it on the Simulator build; `app-localization`
 is its tooling test. The model tests carry the catalog (its `en.lproj`
-and `zh-Hans.lproj`) and say the states, the failures and the library's
-errors in both languages (`GuestStatusTests`).
+and `zh-Hans.lproj`) and say the states, the failures, the licences'
+warnings and the library's errors in both languages (`GuestStatusTests`).
 
 ### Guest screen
 

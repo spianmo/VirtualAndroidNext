@@ -184,6 +184,8 @@ targets:
       - path: VirtualAndroidNext/Guest
       - path: VirtualAndroidNext/GuestVM
       - path: VirtualAndroidNext/Bridges
+      # the bridges' settings keep the keys they do not know (UnknownKeys)
+      - path: VirtualAndroidNext/Model/SettingsPassthrough.swift
       - path: ../images/profiles
         type: folder
         buildPhase: resources
