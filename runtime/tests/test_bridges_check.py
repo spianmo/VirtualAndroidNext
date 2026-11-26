@@ -35,12 +35,13 @@ vibration stopped at the run's end, or not); the
 keyboard's event device in getevent -pl; the vibrations of a stage (and one
 call too few, a wrong duration, an amplitude of 0, a vibration not
 forwarded to the input devices, a marker the guest never saw, a call that
-came more than 100 ms after the vibration, no rumble play; API 34's
-records, ignored in the background, of another duration); the soft
+came more than 100 ms after the vibration, no rumble play; API 33's
+records, of another reason; API 34's records, ignored in the background,
+of another duration); the soft
 keyboard's frame (and the hidden keyboard's bar, no keyboard); LatinIME's
 key presses as 12 ms steps at the host (and its prebaked clicks without
 the overlay, a call too few, one before the stage, an amplitude of 0; API
-34's records and prebaked clicks); the
+33's records, 34's records and prebaked clicks); the
 audio stages: a guest playback whose tone reached the host's speaker
 with the speaker's output thread out of standby (and a playback that
 failed, a speaker that got silence or noise, a speaker thread in standby,
@@ -243,6 +244,17 @@ VMS_LINE_34 = ("    createTime: 11-24 11:33:{s}, startTime: 11-24 11:33:{s}, end
                "Step{{amplitude=0.78431374, frequencyHz=0.0, duration=300}}], repeat=-1}}}}, originalEffect: null, "
                "scale: 1.00, callerInfo: CallerInfo{{ attrs=VibrationAttributes: Usage=TOUCH Audio Usage= "
                "USAGE_UNKNOWN Flags=1, uid=0, displayId=0, opPkg=com.android.shell, reason=van-bridges-test}}\n")
+
+# ... and on API 33 (its attributes and caller without CallerInfo)
+VMS_LINE_33 = ("    createTime: 11-24 11:33:{s}, startTime: 01-01 08:00:00.000, endTime: 11-24 11:33:07.567, "
+               "durationMs: 2, status: forwarded_to_input_devices, effect: Mono{{mEffect=Composed{{segments=["
+               "Step{{amplitude=0.78431374, frequencyHz=0.0, duration=300}}], repeat=-1}}}}, originalEffect: null, "
+               "scale: 0.00, attrs: VibrationAttributes: Usage=TOUCH Audio Usage= USAGE_UNKNOWN Flags=1, uid: 0, "
+               "displayId: 0, opPkg: com.android.shell, reason: van-bridges-test\n")
+
+
+def vms_33(*seconds: str) -> str:
+    return "  Previous vibrations for usage TOUCH:\n" + "".join(VMS_LINE_33.format(s=s) for s in seconds)
 
 
 def vms_34(*seconds: str, status: str = "forwarded_to_input_devices") -> str:
@@ -1101,6 +1113,13 @@ def main() -> int:
         expect("vibrate, API 34's records", 0,
                ["vibrate", write(d, "vms-34.txt", vms_34("07.565", "08.970", "10.329")), host, seen, ev, *common],
                "at most 99 ms")
+        expect("vibrate, API 33's records", 0,
+               ["vibrate", write(d, "vms-33.txt", vms_33("07.565", "08.970", "10.329")), host, seen, ev, *common],
+               "at most 99 ms")
+        expect("vibrate, API 33's records of another reason", 1,
+               ["vibrate", write(d, "vms-33-other.txt", vms_33("07.565", "08.970", "10.329").replace(
+                   "reason: van-bridges-test", "reason: van-bridges-test-2")), host, seen, ev, *common],
+               "0 of the service's vibrations of 300 ms forwarded")
         expect("vibrate, API 34's records ignored in the background", 1,
                ["vibrate", write(d, "vms-34-bg.txt", vms_34("07.565", "08.970", "10.329", status="ignored_background")),
                 host, seen, ev, *common], "0 of the service's vibrations of 300 ms forwarded")
@@ -1149,6 +1168,12 @@ def main() -> int:
             "  Previous vibrations for usage IME:\n" + LATIN_PREBAKED_34.format(s="47.303"))
         expect("keyboard-haptics, API 34's records", 0, ["keyboard-haptics", latin34, khost, "--before", before],
                "4 Step=12ms forwarded to the input devices, 1 prebaked")
+        latin33 = write(d, "vms-latin-33.txt", "  Previous vibrations for usage TOUCH:\n" + "".join(
+            LATIN_STEP_34.format(s=x).replace("CallerInfo{ attrs=", "attrs: ").replace(", uid=10112, displayId=0, "
+            "opPkg=com.android.inputmethod.latin, reason=null}", ", uid: 10112, displayId: 0, "
+            "opPkg: com.android.inputmethod.latin, reason: null") for x in ("05.096", "06.471", "07.860", "09.233")))
+        expect("keyboard-haptics, API 33's records", 0, ["keyboard-haptics", latin33, khost, "--before", before],
+               "4 Step=12ms forwarded to the input devices, 0 prebaked")
         expect("keyboard-haptics, API 34's prebaked clicks (no overlay)", 1,
                ["keyboard-haptics", write(d, "vms-latin0-34.txt", "  Previous vibrations for usage IME:\n" + "".join(
                    LATIN_PREBAKED_34.format(s=x) for x in ("47.303", "48.731", "50.098", "51.455"))), before,

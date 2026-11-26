@@ -1914,7 +1914,9 @@ FF_RUMBLE = 0x50
 GUEST_TIME = re.compile(r"^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
 # before API 35 a record of dumpsys vibrator_manager is "createTime: <time>,
 # ..., status: <status>, effect: ...Step{amplitude=..., frequencyHz=...,
-# duration=<ms>}..., callerInfo: CallerInfo{ ..., reason=<reason>}"
+# duration=<ms>}..., callerInfo: CallerInfo{ ..., opPkg=<package>,
+# reason=<reason>}" (API 34) or "..., attrs: ..., opPkg: <package>, reason:
+# <reason>" (API 33)
 GUEST_TIME_OLD = re.compile(r"^createTime: (\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\.(\d{3})\b")
 
 
@@ -1966,7 +1968,8 @@ def service_vibrations(path: str, tag: str, zone_s: int, year: int) -> list[tupl
             continue
         if not m:
             m = GUEST_TIME_OLD.match(line)
-            if not m or f"reason={tag}}}" not in line:
+            if not m or (f"reason={tag}}}" not in line and
+                         not re.search(r"\breason: " + re.escape(tag) + r"(?:,|$)", line)):
                 continue
         mo, d, h, mi, sec, ms = (int(x) for x in m.groups())
         at = (calendar.timegm((year, mo, d, h, mi, sec, 0, 0, 0)) - zone_s) * 1000 + ms
@@ -2091,7 +2094,7 @@ def check_keyboard_haptics(dumpsys: str, host: str, before: str, count: int, dur
         else:
             # before API 35: the played effect, then originalEffect
             m = GUEST_TIME_OLD.match(line)
-            if not m or f"opPkg={LATIN_IME}," not in line:
+            if not m or not re.search(r"\bopPkg(?:=|: )" + re.escape(LATIN_IME) + ",", line):
                 continue
             played = line.split(", originalEffect:", 1)[0]
             step, baked = vibration_step(played, duration), "Prebaked{" in played
