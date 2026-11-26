@@ -147,6 +147,11 @@ void ConsolePort::resume_read()
     });
 }
 
+bool ConsolePort::run_locked(const std::function<void()>& fn)
+{
+    return device_.locked([&](VirtioTransport&) { fn(); });
+}
+
 // ---------------------------------------------------------------------------
 // VirtioConsole
 

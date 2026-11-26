@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -131,6 +132,11 @@ public:
     // RESIZE (console ports).
     void resize(uint16_t cols, uint16_t rows);
     void resume_read();
+    // fn under the transport lock, as a handler callback runs: for a host
+    // thread that changes its handler's state and writes to the port in
+    // the callbacks' lock order (the transport's, then the handler's own).
+    // False (fn not run) while the device is not bound to a transport.
+    bool run_locked(const std::function<void()>& fn);
 
 private:
     friend class VirtioConsole;

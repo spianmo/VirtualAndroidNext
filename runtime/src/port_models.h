@@ -6,13 +6,16 @@
 // which the Android extension adds on the ports "modem" and "uwb".
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
+#include "van/devices/clock.h"
 #include "van/devices/modem/at_modem.h"
 #include "van/devices/uwb/uci_controller.h"
 #include "van/runtime/port_endpoint.h"
@@ -30,13 +33,15 @@ namespace van::runtime {
 // after the guest's close, guest bytes still held (a process that wrote
 // and exited) are read and dropped. Callbacks run under the console's
 // transport lock and never block; from stop() on the endpoint answers
-// nothing and logs its counts once.
+// nothing and logs its counts once. A model may also speak first
+// (host_push(): from a host thread, in the callbacks' lock order).
 class ModelEndpoint : public PortEndpoint {
 public:
     static constexpr size_t kPiece = 256;
     static constexpr size_t kMaxPending = 16 * 1024;
     using Log = std::function<void(const std::string&)>;
 
+    void attached(devices::virtio::ConsolePort& port) override;
     size_t on_data(devices::virtio::ConsolePort& port, const uint8_t* data, size_t len) override;
     void on_guest_open(devices::virtio::ConsolePort& port, bool open) override;
     void on_writable(devices::virtio::ConsolePort& port) override;
@@ -53,6 +58,12 @@ protected:
     virtual void receive(const uint8_t* data, size_t len, std::string& out) = 0;
     virtual void restart() = 0;
     virtual std::string summary() const = 0;
+    // From a host thread that holds no lock the port's callbacks take:
+    // fn(out) under the console's transport lock and the endpoint's lock,
+    // its bytes to the guest after the replies before them (dropped while
+    // the guest has the port closed); false (fn not run) before attached()
+    // or after stop(), or while the console has no transport
+    bool host_push(const std::function<void(std::string& out)>& fn);
     mutable std::recursive_mutex mu_;
 
 private:
@@ -60,6 +71,7 @@ private:
     size_t waiting() const { return pending_.size() - pending_off_; }
 
     Log log_;
+    devices::virtio::ConsolePort* port_ = nullptr;  // attached()'s
     std::string pending_;  // replies from pending_off_ on
     size_t pending_off_ = 0;
     bool flushing_ = false;
@@ -73,28 +85,66 @@ private:
 
 // The radio HAL's modem ("modem", devices' AtModem): no SIM, no network;
 // or with options.sim the virtual SIM on its virtual network. With a trace,
-// each command line and its reply (a dialled number, a USSD string and an
-// SMS PDU left out), on the console's thread under the endpoint's lock.
+// each command line and its reply (a dialled number, a USSD string, an SMS
+// PDU and the calls' numbers left out), on the console's thread under the
+// endpoint's lock.
+//
+// Calls (devices' calls.h): with a scheduler, the calls' timed changes (a
+// simulated call's alerting and answer, a ringing call's RING, an
+// unanswered call's end) run on its thread; the modem's events for the
+// host (a call handed to it, the guest's end of one) go to CallHooks::events
+// as they happen, under the console's transport lock and the endpoint's
+// (post them on; never block), and each call change is a line of the log
+// (no number). The host's side (the pushes below) comes from a host thread
+// that holds no lock the callbacks take.
+struct ModemCallHooks {
+    devices::Scheduler* scheduler = nullptr;  // null: no timed change happens
+    std::function<void(const devices::modem::Calls::Event&)> events;
+};
+
 class ModemEndpoint final : public ModelEndpoint {
 public:
     using Trace = devices::modem::AtModem::Trace;
-    explicit ModemEndpoint(Log log, devices::modem::AtModem::Options options = {}, Trace trace = nullptr)
-        : ModelEndpoint(std::move(log)), modem_(options)
-    {
-        modem_.set_trace(std::move(trace));
-    }
+    using Calls = devices::modem::Calls;
+    using CallHooks = ModemCallHooks;
+    explicit ModemEndpoint(Log log, devices::modem::AtModem::Options options = {}, Trace trace = nullptr,
+                           CallHooks calls = {});
+    void stop() override;
     uint64_t commands() const;
     uint64_t unsupported() const;
     bool radio_on() const;
     bool sim() const { return modem_.sim(); }
     uint64_t data_calls() const;
 
+    // The host's side of the calls (AtModem's): false or -1 as the modem
+    // says, and before the port is attached or after stop()
+    bool incoming_call(std::string_view number);
+    bool remote_hangup();
+    int handoff_state(uint32_t id, Calls::HostState state);
+    void set_outgoing_to_host(bool on);
+    // The virtual SIM registered (its radio on): an incoming call may come
+    bool registered() const { return registered_.load(); }
+    // An incoming call of a good number would ring now (the modem's
+    // state under the endpoint's lock: registered, no call that rings,
+    // dials or alerts, room for one more); any thread
+    bool can_take_incoming_call() const;
+    // The calls' counts and the hand-offs whose guest side is open
+    Calls::Counts call_counts() const;
+    std::vector<uint32_t> open_handoffs() const;
+
 private:
-    void receive(const uint8_t* data, size_t len, std::string& out) override { modem_.receive(data, len, out); }
+    void receive(const uint8_t* data, size_t len, std::string& out) override;
     void restart() override { modem_.restart_framing(); }
     std::string summary() const override;
+    // Under the endpoint's lock: the modem's events to the hook, the
+    // registration's flag, the timer at the next timed change
+    void after_change();
+    void on_timer();
 
     devices::modem::AtModem modem_;
+    std::function<void(const Calls::Event&)> events_;
+    std::atomic<bool> registered_{false};
+    devices::Timer timer_;  // last: destroyed before the state it touches
 };
 
 // The UWB HAL's controller ("uwb"): the stack's initialization (devices'

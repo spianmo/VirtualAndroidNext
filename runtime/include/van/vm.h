@@ -24,18 +24,19 @@
  *
  * Host peripherals (runtime/README.md, Host bridges): van_vm_host says what
  * the application's bridges offer the guest (sensors, location, cameras,
- * audio, network, vibration, keyboard, Bluetooth LE, the modem's SIM); van_vm_set_host() copies it while no run is in
+ * audio, network, vibration, keyboard, Bluetooth LE, the modem's SIM and calls); van_vm_set_host() copies it while no run is in
  * progress, and each run takes it at its start (the guest lists its
  * cameras and sensors once per boot). The pushes (van_vm_sensor_event()
  * ...) feed the run in progress.
  *  - The van_vm_host callbacks run on the guest's threads: the pipe
  *    services' thread, which holds the services' pipe lock, the sound
- *    device's, (vibrate, bluetooth_*) the device models' event loop
- *    thread, or (fingerprint_request) the runtime's thread that reads the
- *    guest's fingerprint requests. They must return at once: no I/O, no wait for
- *    another thread, no AVFoundation, Core Motion, Core Location or
- *    LocalAuthentication or Core Bluetooth call inline (hop to a queue of
- *    the application's). They may call the pushes; they must not call
+ *    device's, (vibrate, bluetooth_*, call_handoff) the device models'
+ *    event loop thread, or (fingerprint_request) the runtime's thread that
+ *    reads the guest's fingerprint requests. They must return at once: no
+ *    I/O, no wait for another thread, no AVFoundation, Core Motion, Core
+ *    Location, LocalAuthentication or Core Bluetooth call inline, no
+ *    UIApplication.open (hop to a queue of the application's). They may
+ *    call the pushes; they must not call
  *    van_vm_set_host(), van_vm_stop() or van_vm_destroy().
  *  - On and off are balanced: when a run ends (a stop, a failure, a guest
  *    reboot between two runs) every callback still on is called off
@@ -43,7 +44,8 @@
  *    camera_stop, vibrate(0, 0) for a vibration not yet at its end,
  *    fingerprint_request(VAN_VM_FINGERPRINT_NONE) for a request,
  *    bluetooth_scan with on = 0 for a scan, bluetooth_connect with on = 0
- *    for every peripheral asked for) on a
+ *    for every peripheral asked for, call_handoff(VAN_VM_CALL_GUEST_ENDED)
+ *    for a hand-off open) on a
  *    runtime thread, before the state callback reports
  *    VAN_VM_STOPPED, VAN_VM_FAILED or VAN_VM_REBOOTING. The one exception
  *    is a guest call into a callback that does not return (the services'
@@ -92,8 +94,9 @@ extern "C" {
  * 7: the guest paused and resumed (van_vm_pause, van_vm_resume)
  * 8: the guest's file lanes (quick operations beside a transfer, the
  *    transfers' queue: VAN_VM_FILES_QUEUED)
- * 9: Bluetooth LE (van_vm_bluetooth_*) */
-#define VAN_VM_ABI_VERSION 9u
+ * 9: Bluetooth LE (van_vm_bluetooth_*)
+ * 10: the modem's calls (van_vm_modem_*) */
+#define VAN_VM_ABI_VERSION 10u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -274,10 +277,10 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-/* 6: cellular (each version's struct is the next one's up to the fields
- * that version adds; 5: bluetooth; 4: keyboard; 3: fingerprint_request;
- * 2: vibrate) */
-#define VAN_VM_HOST_VERSION 6u
+/* 7: calls (outgoing_calls, call_handoff); 6: cellular (each version's
+ * struct is the next one's up to the fields that version adds; 5:
+ * bluetooth; 4: keyboard; 3: fingerprint_request; 2: vibrate) */
+#define VAN_VM_HOST_VERSION 7u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -341,6 +344,27 @@ enum van_vm_keyboard {
 enum van_vm_audio_dir {
 	VAN_VM_AUDIO_OUT = 0,	/* the guest plays: van_vm_audio_read() */
 	VAN_VM_AUDIO_IN = 1,	/* the guest records: van_vm_audio_write() */
+};
+
+/* Where the guest's outgoing calls go (van_vm_host.outgoing_calls,
+ * van_vm_modem_set_outgoing_calls()); an emergency number's always goes to
+ * the host, whatever this says (runtime/README.md, Host bridges: calls) */
+enum van_vm_outgoing_calls {
+	VAN_VM_OUTGOING_SIMULATED = 0,	/* simulated on the virtual SIM's network (also an earlier version's caller) */
+	VAN_VM_OUTGOING_HOST = 1,	/* handed to the host (call_handoff): the host's phone calls */
+};
+
+/* A hand-off's event for the host (van_vm_host.call_handoff) */
+enum van_vm_call_event {
+	VAN_VM_CALL_DIAL = 0,		/* the guest dialled number: the host's phone calls it */
+	VAN_VM_CALL_GUEST_ENDED = 1,	/* the guest ended its side (the host's call, if any, goes on) */
+};
+
+/* The host's call of a hand-off (van_vm_modem_handoff_state()) */
+enum van_vm_handoff_state {
+	VAN_VM_HANDOFF_DIALING = 0,	/* the host's call is being placed (its user asked, or it dials) */
+	VAN_VM_HANDOFF_ACTIVE = 1,	/* it connected: the guest's call is active */
+	VAN_VM_HANDOFF_ENDED = 2,	/* it ended, or never began (its user cancelled): the guest's call ends */
 };
 
 /* What the guest's fingerprint HAL waits for (van_vm_host.fingerprint_request) */
@@ -582,11 +606,32 @@ typedef struct van_vm_host {
 	/* Version 6. The guest's modem: 1 the virtual SIM (runtime/README.md,
 	 * Host bridges: a SIM of a virtual network, registered at home over
 	 * LTE; mobile data on the guest's eth0 through a slirp network of its
-	 * own, the host's network as the Wi-Fi's; calls fail at once and SMS
-	 * go nowhere; a build without libslirp refuses it); 0 (also an earlier
-	 * version's caller) no SIM card ("No service"). */
+	 * own, the host's network as the Wi-Fi's; calls as version 7 says and
+	 * SMS go nowhere; a build without libslirp refuses it); 0 (also an
+	 * earlier version's caller) no SIM card ("No service"). */
 	uint32_t cellular;
 	uint32_t reserved6;
+
+	/* Version 7. Calls (runtime/README.md, Host bridges: calls). The
+	 * modem's outgoing calls at the start (enum van_vm_outgoing_calls;
+	 * VAN_VM_OUTGOING_HOST needs call_handoff) for every run of the start,
+	 * until van_vm_modem_set_outgoing_calls(). The guest's calls on the
+	 * virtual SIM's network are simulated (an outgoing one dials, alerts
+	 * and is answered; incoming ones from van_vm_modem_incoming_call();
+	 * the other side is silent). call_handoff gets the calls handed to the
+	 * host: event VAN_VM_CALL_DIAL with the hand-off's id, the dialled
+	 * number (as Android dialled it: digits, a leading '+', * # A-D; valid
+	 * during the call) and emergency 1 for an emergency number (one of
+	 * 110 119 120 122 112 911 999 000 08 118, or any number Android dials
+	 * as an emergency call), which always comes here, with the virtual SIM
+	 * or without; the host answers with van_vm_modem_handoff_state() (the
+	 * guest's call dials until then). VAN_VM_CALL_GUEST_ENDED: the guest
+	 * ended its side, number NULL. Called on the device models' event loop
+	 * thread. NULL: no call reaches the host, and an emergency call fails
+	 * at once (it is never simulated). */
+	uint32_t outgoing_calls;
+	uint32_t reserved7;
+	void (*call_handoff)(void *opaque, int32_t event, uint32_t id, const char *number, int32_t emergency);
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
@@ -670,6 +715,30 @@ int van_vm_bluetooth_gatt_result(van_vm *vm, uint64_t peripheral, uint64_t reque
 /* A characteristic's notification or indication (the host confirmed it) */
 int van_vm_bluetooth_notification(van_vm *vm, uint64_t peripheral, uint32_t attribute, const uint8_t *value,
 				  size_t len);
+
+/* The modem's calls (van_vm_host version 7; runtime/README.md, Host
+ * bridges: calls). Any thread, a callback too; they return at once (the
+ * modem takes them on the device models' event loop, the runtime log says
+ * what it did). */
+/* A simulated incoming call from number (NULL or "": an unknown caller; else
+ * '+' and up to 20 digits, or up to 20 digits): it rings until the guest
+ * answers or rejects it, or 30 s pass. 0 when it is passed to the modem
+ * to ring, -1 without a run, without the virtual SIM registered
+ * (van_vm_host.cellular 1, the guest's radio on), while another call rings
+ * or is being set up, with 7 calls (the modem's state at this call), or
+ * for a bad number; a change of the guest's in the moment before the
+ * modem takes it still drops it (logged). */
+int van_vm_modem_incoming_call(van_vm *vm, const char *number);
+/* The host's call of hand-off id (enum van_vm_handoff_state): the guest's
+ * call follows it; 0, or -1 without a run or for a bad state (an id the
+ * guest has no call of is ignored, logged) */
+int van_vm_modem_handoff_state(van_vm *vm, uint32_t id, int32_t state);
+/* The guest's outgoing calls (enum van_vm_outgoing_calls) from now on: for
+ * the run in progress at once and for its start's later runs (a later
+ * van_vm_start() takes van_vm_host.outgoing_calls again); VAN_VM_OUTGOING_HOST
+ * reaches the host only with the start's call_handoff (else the calls stay
+ * simulated). 0, or -1 for another value */
+int van_vm_modem_set_outgoing_calls(van_vm *vm, uint32_t outgoing);
 
 /* ---- The guest's files (runtime/README.md, The guest's files) ----
  *

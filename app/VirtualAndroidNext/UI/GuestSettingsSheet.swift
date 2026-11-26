@@ -14,7 +14,8 @@
 // Clipboard: the host's text pasted into the guest; Diagnostics: the log
 // bundle and the renderer's readback as a PNG; then Restart, Stop and
 // Close. The host bridges' sections join between Diagnostics and the
-// power section (hostSections).
+// power section (hostSections): Calls (GuestCallsSection: the outgoing
+// calls' choice, a simulated incoming call, the in-call state line).
 import SwiftUI
 import UIKit
 
@@ -324,7 +325,8 @@ struct GuestSettingsSheet: View {
 
     @ViewBuilder
     private var hostSections: some View {
-        EmptyView()
+        // the calls (UI/GuestCallsViews.swift)
+        GuestCallsSection()
     }
 
     // ---- power ----

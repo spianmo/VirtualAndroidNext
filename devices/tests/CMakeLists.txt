@@ -29,6 +29,7 @@ set(VAN_DEVICES_TESTS
     teardown
     at_modem
     sim_card
+    modem_calls
     uci_controller
     bt_hci
     bt_le

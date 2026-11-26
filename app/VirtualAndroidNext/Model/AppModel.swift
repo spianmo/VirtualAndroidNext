@@ -472,6 +472,23 @@ final class AppModel: ObservableObject {
         if session.configuration?.image == instance { session.setKeyboard(choice) }
     }
 
+    /// Where an instance's guest's outgoing calls go (by its installed
+    /// image's directory name): the device's choice (the Device features
+    /// card's Calls row and the guest screen's settings), simulated while
+    /// none was made
+    func outgoingCalls(for instance: String) -> GuestOutgoingCalls {
+        settings.device(instance).outgoingCalls ?? .appDefault
+    }
+
+    /// A choice of the instance's outgoing calls: kept in its device's
+    /// settings, and the running guest of that instance gets it at once
+    func setOutgoingCalls(_ choice: GuestOutgoingCalls, for instance: String, session: GuestSession) {
+        var d = settings.device(instance)
+        d.outgoingCalls = choice
+        settings.devices[instance] = d
+        if session.configuration?.image == instance { session.setOutgoingCalls(choice) }
+    }
+
     func selectVMImage(_ image: InstalledImage) {
         settings.vmImage = image.dir.lastPathComponent
         if bootPlanImage != image.id {

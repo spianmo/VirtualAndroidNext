@@ -67,11 +67,36 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the guest's Wi-Fi off a connected cellular network the default,
         eth0 with 10.0.2.15/24, the name resolved to 10.0.2.2, the host's
         blob whole through 10.0.2.2 (and, with --external, example.com); a
-        dial refused by the modem (the radio log's DIAL error
-        NO_NETWORK_FOUND) and no call left (mCallState=0); an SMS taken
+        dial answered by the modem (the radio log's DIAL without an error:
+        a simulated call) and, once ended, no call left (mCallState=0); an
+        SMS taken
         (the ISms call without an exception, SEND_SMS answered with error
         code 0); the radio HAL the same pid as --props-before and running,
         no tombstone, crash or ANR of it or of com.android.phone
+    bridges-check.py calls --telecom <dumpsys telecom> --after N --radio <logcat -b radio>
+                           --host <kernel.log> --runtime <runtime.log> --logcat <logcat>
+                           --crash <crash log> --props-before <getprop> --props <getprop>
+                           --number <dialled number> --emergency <emergency number>
+        the calls stage's six calls (runtime/README.md, Host bridges:
+        calls): Telecom's records after CallTC@N in order, a simulated
+        outgoing call dialling, active, disconnected; an incoming one
+        ringing, active, disconnected; an unknown caller's ringing and
+        disconnected, never active; a cancelled hand-off dialling and
+        disconnected, never active; a connected hand-off dialling, active,
+        disconnected; the emergency call disconnected, never active; the
+        radio log's call lists with the outgoing call DIALING, ALERTING,
+        ACTIVE and the incoming one INCOMING, ACTIVE; the synthetic host's
+        two hand-offs of the number (the first cancelled, the second
+        connected and ended by the guest) and one of the emergency number
+        as an emergency number, and its incoming calls (one from a number,
+        one without); the emergency call through Android's emergency path:
+        the radio log's EMERGENCY_DIAL request answered without an error
+        (and no DIAL error of the emergency number's) and the runtime log's
+        modem line of a dial in the HAL's emergency form; no number in the
+        runtime log, its line of the calls' plan; the radio HAL the same
+        pid as --props-before and running, no tombstone of it or of
+        com.android.phone, no death, ANR or crash of com.android.phone, no
+        "Can't parse" or "Timeout for" of the HAL
     bridges-check.py uwb <logcat> <crash log> <getprop>
         the UWB stack on the runtime's controller: UwbServiceCore's
         "Initialization success", vendor.uwb_hal running; no UWB enable
@@ -768,16 +793,18 @@ def check_cellular(a) -> int:
         else:
             problems.append(f"HTTP from the internet: status {code} ({len(ext)} bytes)")
     radio = read_text(a.radio)
-    dials = re.findall(r"< DIAL error: com\.android\.internal\.telephony\.CommandException: (\w+)", radio)
+    # the dial: a simulated call (the calls stage follows it), answered
+    # without an error, none left after the guest's end
+    dials = re.findall(r"\]< DIAL(?: error: com\.android\.internal\.telephony\.CommandException: (\w+))?", radio)
     if not dials:
-        problems.append("the radio log has no refused DIAL")
-    elif any(d != "NO_NETWORK_FOUND" for d in dials):
-        problems.append(f"a DIAL refused with {dials}, not NO_NETWORK_FOUND")
+        problems.append("the radio log has no answered DIAL")
+    elif any(d for d in dials):
+        problems.append(f"a DIAL refused with {[d for d in dials if d]}")
     calls = re.findall(r"mCallState=(\d+)", read_text(a.dial))
     if not calls or any(c != "0" for c in calls):
         problems.append(f"a call left after the dial (mCallState {calls})")
-    if dials and calls and all(c == "0" for c in calls):
-        found.append(f"dial: refused ({dials[-1]}), no call left")
+    if dials and not any(dials) and calls and all(c == "0" for c in calls):
+        found.append("dial: a simulated call, ended, no call left")
     sms = read_text(a.sms)
     if not re.search(r"Result: Parcel\(\s*00000000\s", sms):
         problems.append(f"the ISms call failed: {sms.strip()[:200]!r}")
@@ -814,6 +841,156 @@ def check_cellular(a) -> int:
     for f in found:
         say(f"cellular: {f}")
     say(f"cellular: {RADIO} pid {pid1} since the first capture")
+    return 0
+
+
+def telecom_records(text: str) -> list[dict]:
+    """dumpsys telecom's call records (Historical Events): each CallTC@<n>
+    with its direction (MO, MT) and its events in order, a disconnect's
+    cause code"""
+    records: list[dict] = []
+    cur: dict | None = None
+    for line in text.splitlines():
+        m = re.match(r"\s*CallTC@(\d+) \[[^]]*\]\((MO|MT) - ", line)
+        if m:
+            cur = {"n": int(m.group(1)), "dir": m.group(2), "events": [], "code": None}
+            records.append(cur)
+            continue
+        if cur is None:
+            continue
+        m = re.match(r"\s*\d\d:\d\d:\d\d\.\d+ - ([A-Z_]+)\b", line)
+        if m:
+            cur["events"].append(m.group(1))
+            if m.group(1) == "SET_DISCONNECTED":
+                c = re.search(r"Code: \((\w+)\)", line)
+                cur["code"] = c.group(1) if c else None
+        elif re.match(r"\S", line):
+            cur = None
+    return records
+
+
+def radio_call_states(text: str) -> list[list[str]]:
+    """The call lists of RILJ's GET_CURRENT_CALLS answers, in order: each
+    call's state ("DIALING", "ALERTING", ...) with its direction (mo, mt)"""
+    lists: list[list[str]] = []
+    for line in text.splitlines():
+        if "< GET_CURRENT_CALLS" not in line:
+            continue
+        lists.append([f"{s}/{d}" for s, d in re.findall(r"id=\d+,([A-Z]+),toa=\d+,\w+,(mo|mt),", line)])
+    return lists
+
+
+def check_calls(a) -> int:
+    problems: list[str] = []
+    found: list[str] = []
+    # Telecom: the stage's six calls after --after, in order
+    recs = [r for r in telecom_records(read_text(a.telecom)) if r["n"] > a.after]
+    want = [
+        ("the simulated outgoing call", "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], True),
+        ("the simulated incoming call", "MT", ["SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED"], True),
+        ("the unknown caller's call, rejected", "MT", ["SET_RINGING", "SET_DISCONNECTED"], False),
+        ("the cancelled hand-off", "MO", ["SET_DIALING", "SET_DISCONNECTED"], False),
+        ("the connected hand-off", "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], True),
+        ("the emergency call", "MO", ["SET_DISCONNECTED"], False),
+    ]
+    if len(recs) < len(want):
+        problems.append(f"Telecom has {len(recs)} calls after CallTC@{a.after}, not {len(want)}")
+    for (what, direction, events, active), r in zip(want, recs):
+        seq = [e for e in r["events"] if e in ("SET_DIALING", "SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED")]
+        it = iter(seq)
+        in_order = all(e in it for e in events)
+        if r["dir"] != direction or not in_order or ("SET_ACTIVE" in seq) != active:
+            problems.append(f"{what}: Telecom's CallTC@{r['n']} {r['dir']} {seq}, not {direction} {events}")
+        else:
+            found.append(f"{what}: CallTC@{r['n']} {r['dir']} {' '.join(seq)} ({r['code']})")
+    # the radio log: the simulated outgoing call dialling, alerting, active;
+    # the incoming one ringing, then active
+    states = [s for lst in radio_call_states(read_text(a.radio)) for s in lst]
+    for what, seq in (("outgoing", ["DIALING/mo", "ALERTING/mo", "ACTIVE/mo"]), ("incoming", ["INCOMING/mt", "ACTIVE/mt"])):
+        it = iter(states)
+        if all(s in it for s in seq):
+            found.append(f"radio log: {what} {' -> '.join(seq)}")
+        else:
+            problems.append(f"the radio log's call lists have no {what} {' -> '.join(seq)}")
+    # the synthetic host: the hand-offs with their numbers, answered
+    host = read_text(a.host)
+    dials = re.findall(r"van-run-bridges: call: hand-off (\d+) dial (\S+) emergency (\d)", host)
+    normal = [d for d in dials if d[1] == a.number and d[2] == "0"]
+    emergency = [d for d in dials if d[1] == a.emergency and d[2] == "1"]
+    others = [d for d in dials if d not in normal and d not in emergency]
+    if len(normal) != 2:
+        problems.append(f"the host got {len(normal)} hand-offs of {a.number}, not 2")
+    if not emergency:
+        problems.append(f"the host got no hand-off of {a.emergency} as an emergency number")
+    if others:
+        problems.append(f"the host got other hand-offs {others}")
+    if normal:
+        first, second = normal[0][0], normal[-1][0]
+        if f"call: hand-off {first}: cancelled (ended)" not in host:
+            problems.append(f"hand-off {first} was not cancelled")
+        if f"call: hand-off {second}: connected (active)" not in host or \
+                f"call: hand-off {second} guest ended" not in host:
+            problems.append(f"hand-off {second}: not connected, or the guest's end did not reach the host")
+    if normal and emergency:
+        found.append(f"host: hand-offs {', '.join(d[0] for d in normal)} of {a.number}, "
+                     f"{', '.join(d[0] for d in emergency)} of {a.emergency} (emergency)")
+    # the emergency number through Android's emergency path: the radio
+    # HAL's emergency dial (EMERGENCY_DIAL, the modem's ATD<number>@...)
+    # answered without an error
+    radio = read_text(a.radio)
+    asked = re.findall(r"\[(\d+)\]> EMERGENCY_DIAL\b", radio)
+    answered = re.findall(r"\[(\d+)\]< EMERGENCY_DIAL(?! error)\b", radio)
+    refused = re.findall(r"\[(\d+)\]< EMERGENCY_DIAL error", radio)
+    if not asked:
+        problems.append("the radio log has no EMERGENCY_DIAL: the emergency number did not take the emergency path")
+    elif refused:
+        problems.append(f"EMERGENCY_DIAL answered with an error ({sorted(set(refused))})")
+    elif not set(asked) & set(answered):
+        problems.append("the radio log's EMERGENCY_DIAL has no answer")
+    else:
+        found.append(f"radio log: EMERGENCY_DIAL [{sorted(set(asked) & set(answered))[0]}] answered")
+    if not re.search(r"^van-rt: android: modem: call \d+ \(outgoing, to the host, emergency\): dialling "
+                     r"\(the HAL's emergency dial\)$", read_text(a.runtime), re.M):
+        problems.append("the runtime log has no modem dial in the HAL's emergency form")
+    if "call: incoming +" not in host:
+        problems.append("the host sent no incoming call")
+    if "call: incoming: sent" not in host:
+        problems.append("the host sent no unknown caller's call")
+    # no number in the runtime's log
+    rt = read_text(a.runtime)
+    for n in (a.number, a.emergency + ";"):
+        if n in rt:
+            problems.append(f"the runtime log has the number {n!r}")
+    if "android: modem: calls simulated; emergency numbers to the host" not in rt:
+        problems.append("the runtime log has no plan of the modem's calls")
+    # the radio HAL and com.android.phone: unharmed, and every line parsed
+    log = read_text(a.logcat)
+    crash = read_text(a.crash)
+    before, props = getprops(read_text(a.props_before)), getprops(read_text(a.props))
+    pid0, pid1 = before.get(f"init.svc_debug_pid.{RADIO}", ""), props.get(f"init.svc_debug_pid.{RADIO}", "")
+    if props.get(f"init.svc.{RADIO}") != "running" or not pid0 or pid0 != pid1:
+        problems.append(f"{RADIO} {props.get(f'init.svc.{RADIO}', '')!r}, pid {pid0!r} then {pid1!r}")
+    for cmdline in ("/vendor/bin/hw/android.hardware.radio-service.ranchu", "com.android.phone"):
+        n = tombstones(crash + "\n" + log, cmdline)
+        if n:
+            problems.append(f"tombstones of {cmdline} x{n}")
+    dead = len(re.findall(r"ActivityManager: Process com\.android\.phone \(pid \d+\) has died", log))
+    anrs = len(re.findall(r"ActivityManager: ANR in com\.android\.phone\b", log))
+    if dead or anrs:
+        problems.append(f"com.android.phone: died x{dead}, ANR x{anrs}")
+    if re.search(r"Process: com\.android\.phone\b", crash):
+        problems.append("the crash log has a crash of com.android.phone")
+    for what in ("Can't parse", "Timeout for"):
+        n = len(re.findall(r"radio-service\.ranchu: .*" + re.escape(what), log))
+        if n:
+            problems.append(f"the radio HAL logged {what!r} x{n}")
+    for p in problems:
+        say(f"FAIL: {p}")
+    if problems:
+        return 1
+    for f in found:
+        say(f"calls: {f}")
+    say(f"calls: {RADIO} pid {pid1} since the stage's start")
     return 0
 
 
@@ -1992,6 +2169,11 @@ def main() -> int:
                  "--radio", "--sms", "--logcat", "--crash", "--props-before"):
         p.add_argument(name, required=True)
     p.add_argument("--external")
+    p = sub.add_parser("calls")
+    for name in ("--telecom", "--radio", "--host", "--runtime", "--logcat", "--crash", "--props-before", "--props",
+                 "--number", "--emergency"):
+        p.add_argument(name, required=True)
+    p.add_argument("--after", type=int, required=True)
     p = sub.add_parser("uwb")
     p.add_argument("logcat")
     p.add_argument("crash")
@@ -2148,6 +2330,8 @@ def main() -> int:
             return check_cellular_default(a.dumpsys)
         if a.op == "cellular":
             return check_cellular(a)
+        if a.op == "calls":
+            return check_calls(a)
         if a.op == "uwb":
             return check_uwb(a.logcat, a.crash, a.props)
         if a.op == "bluetooth-on":

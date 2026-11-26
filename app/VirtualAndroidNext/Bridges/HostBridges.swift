@@ -10,7 +10,8 @@
 // fingerprint requests (fingerprint_request, host version 3) to
 // GuestFingerprintAuto; the start's keyboard is host version 4's
 // (keyboard); the host's Bluetooth LE central (bluetooth, host version 5)
-// is BluetoothBridge's.
+// is BluetoothBridge's; the calls handed to the host (call_handoff, host
+// version 7) go to GuestCallBridge.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The
@@ -38,6 +39,8 @@ final class GuestBridges: @unchecked Sendable {
     let haptics = GuestHaptics()
     let fingerprint: GuestFingerprintAuto
     let bluetooth: BluetoothBridge
+    /// The calls handed to the iPhone (van_vm_host version 7)
+    let calls: GuestCallBridge
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -49,6 +52,7 @@ final class GuestBridges: @unchecked Sendable {
         audio = AudioBridge(output: output)
         fingerprint = GuestFingerprintAuto(output: output)
         bluetooth = BluetoothBridge(output: output)
+        calls = GuestCallBridge(output: output)
     }
 
     /// Where the pushes go (nil: dropped)
@@ -113,10 +117,11 @@ final class GuestBridges: @unchecked Sendable {
     }
 
 #if canImport(VanVM) || canImport(VanVMTypes)
-    /// The van_vm_host of a plan, with the start's keyboard. `opaque` is
-    /// unretained: the owner (GuestSession) keeps the bridges alive longer
-    /// than the guest.
-    func makeHost(_ plan: GuestPeripheralPlan, keyboard: GuestKeyboardChoice? = nil) -> van_vm_host {
+    /// The van_vm_host of a plan, with the start's keyboard and outgoing
+    /// calls. `opaque` is unretained: the owner (GuestSession) keeps the
+    /// bridges alive longer than the guest.
+    func makeHost(_ plan: GuestPeripheralPlan, keyboard: GuestKeyboardChoice? = nil,
+                  outgoingCalls: GuestOutgoingCalls = .appDefault) -> van_vm_host {
         var h = van_vm_host()
         h.size = UInt64(MemoryLayout<van_vm_host>.size)
         h.version = VAN_VM_HOST_VERSION
@@ -167,6 +172,13 @@ final class GuestBridges: @unchecked Sendable {
         h.network = plan.network ? 1 : 0
         // van_vm_host version 6: the modem's virtual SIM
         h.cellular = plan.cellular ? 1 : 0
+        // version 7: the calls. Every plan takes the calls handed to the
+        // host (an emergency number's always comes; never simulated), the
+        // outgoing ones too with the instance's choice (GuestCallBridge)
+        h.outgoing_calls = outgoingCalls.vmValue
+        h.call_handoff = { opaque, event, id, number, emergency in
+            GuestBridges.from(opaque).calls.guestCall(event, id: id, number: number, emergency: emergency)
+        }
         h.audio_stream = { opaque, dir, on, rate, channels in
             guard let d = AudioBridge.Direction(rawValue: dir) else { return }
             GuestBridges.from(opaque).audio.stream(d, on: on != 0, rate: Int(rate), channels: Int(channels))

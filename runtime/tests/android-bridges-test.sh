@@ -227,10 +227,36 @@
 #            host's address 10.0.2.2, an HTTP fetch of 100 KiB from the
 #            host's 127.0.0.1 through 10.0.2.2 whole, example.com when the
 #            host reaches it; the Wi-Fi on again and joined; a dial (am
-#            start CALL) refused by the modem and no call left, an SMS
-#            (ISms through the shell) taken by the modem without an error;
-#            the radio HAL the same process since the boot's 240 s, no
-#            tombstone, crash or ANR of it or of com.android.phone
+#            start CALL) answered by the modem (a simulated call) and,
+#            after the end call key, no call left, an SMS (ISms through
+#            the shell) taken by the modem without an error; the radio HAL
+#            the same process since the boot's 240 s, no tombstone, crash
+#            or ANR of it or of com.android.phone
+#   calls    the modem's calls (needs --sim on; van_vm_host version 7 of
+#            the synthetic host, its call file), from 240 s of guest
+#            uptime on with voice in service, fictional numbers (NANP
+#            202-555-01XX) and one emergency number that only the host
+#            gets: a simulated outgoing call (am start CALL) dialling,
+#            alerting and active in the radio log's call lists, off-hook,
+#            ended by the end call key; the host's incoming call ringing
+#            (call state 1; another of the host's meanwhile refused at
+#            once, van_vm_modem_incoming_call() -1 and the runtime's line,
+#            the ringing one going on), answered by the call key, active,
+#            ended; an
+#            unknown caller's (no number) ringing, rejected by the end call
+#            key; with
+#            the outgoing calls live to the host, a dial reaching the
+#            host's call_handoff with its number, the host's cancel (the
+#            iOS prompt's) ending the guest's call; a hand-off the host
+#            connects active in the guest and the guest's end reaching
+#            the host; with the outgoing calls simulated again, 112
+#            through Android's emergency path (CALL_PRIVILEGED, as root)
+#            reaching the host as an emergency number, cancelled and
+#            ended; Telecom's records of the six calls (dialling or
+#            ringing, active or not, disconnected), no number in the
+#            runtime log, the radio HAL the same process, no tombstone,
+#            crash or ANR of it or of com.android.phone and no line the
+#            HAL could not parse
 #   uwb      from 240 s of guest uptime on: the UWB stack initialized on
 #            the runtime's controller (UwbServiceCore "Initialization
 #            success"), no bug report, no SIGSYS of media.c2's HAL
@@ -250,7 +276,12 @@
 #            three off at the run's end (the host's vibrate(0, 0)) and
 #            ended the request (one "none" at the host after the stop) and
 #            nothing the run turned on is left on (runtime.log; also its
-#            sound card's counts); after the bluetooth stage, the
+#            sound card's counts); after the calls stage, first a call
+#            handed to the host that the host connects (before Camera2:
+#            the in-call screen comes to the front), left open: the
+#            runtime ended it at the run's end ("android: call hand-off
+#            <id> ended at the run's end") and the host heard its guest
+#            end after the stop; after the bluetooth stage, the
 #            controller's counts at the run's end show an inquiry it ended,
 #            after the bluetooth-le stage its LE counts the stage's scan,
 #            connection, ATT requests and notifications, and nothing of the
@@ -282,7 +313,7 @@ root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
 usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest] [--bluetooth on|off] [--sim on|off]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth bluetooth-le camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem cellular uwb health offs"
+vcpus=4 low_window=0 stages="bluetooth bluetooth-le camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem cellular calls uwb health offs"
 stages_given=0
 keyboard=default bluetooth=on sim=on
 while [ $# -gt 0 ]; do
@@ -323,13 +354,15 @@ if [ "$bluetooth" = off ]; then
 	fi
 fi
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|bluetooth-le|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|cellular|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|bluetooth-le|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|cellular|calls|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
-# the cellular stage is the virtual SIM's
+# the cellular and calls stages are the virtual SIM's
 case " $stages " in *" cellular "*) [ "$sim" = on ] ||
 	{ echo "android-bridges-test: the cellular stage needs the virtual SIM (--sim on)" >&2; exit 2; } ;; esac
+case " $stages " in *" calls "*) [ "$sim" = on ] ||
+	{ echo "android-bridges-test: the calls stage needs the virtual SIM (--sim on)" >&2; exit 2; } ;; esac
 # offs ends the run: the last stage
 case " $stages " in *" offs "*) [ "${stages##* }" = offs ] ||
 	{ echo "android-bridges-test: offs ends the run, so it is the last stage" >&2; exit 2; } ;; esac
@@ -390,8 +423,11 @@ args=(--kernel "$kernel" --vm "$vm" --logs "$logs" --timeout "$timeout_s" --host
 [ "$low_window" -eq 0 ] || args+=(--low-window)
 [ "$sim" = off ] || args+=(--option net.backend=slirp --ext android.sim=on)
 stop_file=$scratch/stop-request battery_hold=$scratch/battery-hold finger_file=$scratch/finger
-keyboard_file=$scratch/keyboard touch_file=$scratch/touch
-rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file" "$touch_file"
+keyboard_file=$scratch/keyboard touch_file=$scratch/touch call_file=$scratch/calls
+# the calls stage's numbers: fictional (NANP 202-555-01XX), and an
+# emergency number (only the synthetic host gets it; nothing is called)
+call_number=2025550123 call_incoming=12025550142 call_emergency=112
+rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file" "$touch_file" "$call_file"
 # the host's battery steps (low, charging) end with the battery stage, or
 # never start without it: no low-battery or charging sound in the audio
 # stages
@@ -400,7 +436,7 @@ start=$(date +%s)
 VAN_BRIDGES_BLUETOOTH=$bluetooth \
 VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BATTERY_HOLD=$battery_hold \
 	VAN_BRIDGES_FINGER_FILE=$finger_file VAN_BRIDGES_TOUCH_FILE=$touch_file VAN_BRIDGES_KEYBOARD=$keyboard \
-	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
+	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file VAN_BRIDGES_CALL_FILE=$call_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
 	"$launcher" "${args[@]}" </dev/null >"$scratch/run.out" 2>&1 &
 runner=$!
 stop_kernel() {
@@ -1558,17 +1594,20 @@ stage_cellular() {
 	# the guest's Wi-Fi on again: joined again
 	adb 'svc wifi enable' >/dev/null
 	wifi_ready
-	# a dial: the modem refuses it, Android ends the call; an SMS through
-	# the shell's ISms (sendTextForSubscriber: the default SMS
-	# subscription, the shell's package, no attribution tag, no service
-	# centre, no intents, persisted, message id 0)
+	# a dial: a simulated call (the calls stage follows its states), ended
+	# by the guest's end call key; an SMS through the shell's ISms
+	# (sendTextForSubscriber: the default SMS subscription, the shell's
+	# package, no attribution tag, no service centre, no intents,
+	# persisted, message id 0)
 	adb 'am start -a android.intent.action.CALL -d tel:5555550123' >"$out/cellular-dial-start.txt"
 	t=$(( $(date +%s) + 30 ))
-	until adb 'logcat -b radio -d' | grep -q '< DIAL error'; do
+	until adb 'logcat -b radio -d' | grep -q '< DIAL'; do
 		alive
 		before "$t" || break
 		sleep 2
 	done
+	sleep 2
+	adb 'input keyevent KEYCODE_ENDCALL' >/dev/null
 	sleep 5
 	adb 'dumpsys telephony.registry' >"$out/cellular-dial.txt"
 	adb 'input keyevent KEYCODE_HOME' >/dev/null
@@ -1593,6 +1632,174 @@ stage_cellular() {
 		fail "cellular"
 	say "cellular: $(grep -m 1 '^van-rt: android: modem: virtual SIM' "$logs/runtime.log" | sed 's/^van-rt: android: modem: //')"
 	say "cellular: PASS"
+}
+
+# ---- calls (van_vm_host version 7): the synthetic host's call file ----
+
+call_serial=0
+# One command of the host's call file (test_host.cpp, VAN_BRIDGES_CALL_FILE)
+call_cmd() {
+	call_serial=$((call_serial + 1))
+	printf '%s %s\n' "$call_serial" "$*" >"$call_file.tmp"
+	mv "$call_file.tmp" "$call_file"
+}
+# Waits up to $2 s for a line of the host's matching the ERE $1 (kernel.log)
+host_line() {
+	local t=$(( $(date +%s) + $2 ))
+	until grep -a -E -q "^van-run-bridges: $1" "$logs/kernel.log"; do
+		alive
+		before "$t" || return 1
+		sleep 1
+	done
+}
+# Waits up to $3 s for a line of the host's matching the ERE $2 after byte
+# $1 of kernel.log
+host_line_after() {
+	local t=$(( $(date +%s) + $3 ))
+	until tail -c +"$(($1 + 1))" "$logs/kernel.log" | grep -a -E -q "^van-run-bridges: $2"; do
+		alive
+		before "$t" || return 1
+		sleep 1
+	done
+}
+# The guest's call state (dumpsys telephony.registry's mCallState: 0 idle,
+# 1 ringing, 2 off-hook)
+call_state() { adb 'dumpsys telephony.registry' | grep -m 1 -o 'mCallState=[0-9]*' | cut -d= -f2; }
+# Waits up to $2 s for call state $1
+await_call_state() {
+	local t=$(( $(date +%s) + $2 )) s
+	while :; do
+		alive
+		s=$(call_state)
+		[ "$s" = "$1" ] && return 0
+		before "$t" || { say "calls: the call state is ${s:-?}, not $1"; return 1; }
+		sleep 1
+	done
+}
+# Waits up to $2 s for the radio log's call list to have a call in state
+# $1 (RILJ's GET_CURRENT_CALLS answers: "[id=1,ACTIVE,...")
+await_radio_call() {
+	local t=$(( $(date +%s) + $2 ))
+	until adb 'logcat -b radio -d' | grep -a 'GET_CURRENT_CALLS' | tail -n 1 | grep -q "id=[0-9]*,$1,"; do
+		alive
+		before "$t" || return 1
+		sleep 1
+	done
+}
+# Ends the guest's call as its user does (the end call key)
+end_call() { adb 'input keyevent KEYCODE_ENDCALL' >/dev/null; }
+
+stage_calls() {
+	local tc0 t
+	wait_uptime 240
+	t=$(( $(date +%s) + 120 ))
+	until adb 'dumpsys telephony.registry' | grep -q 'mVoiceRegState=0(IN_SERVICE)'; do
+		alive
+		before "$t" || fail "calls: the virtual SIM's voice is not in service"
+		sleep 2
+	done
+	await_call_state 0 30 || fail "calls: a call is in progress before the stage"
+	adb 'su 0 getprop' >"$out/calls-props-0.txt"
+	# the calls before the stage's (Telecom's call records, CallTC@<n>)
+	tc0=$(adb 'dumpsys telecom' | grep -o 'CallTC@[0-9]*' | cut -d@ -f2 | sort -n | tail -n 1)
+	tc0=${tc0:-0}
+	# 1. a simulated outgoing call: dialling, alerting, active; ended by the guest
+	adb "am start -a android.intent.action.CALL -d tel:$call_number" >"$out/calls-dial-1.txt"
+	await_radio_call ALERTING 20 || fail "calls: the simulated call did not alert"
+	await_radio_call ACTIVE 20 || fail "calls: the simulated call did not become active"
+	await_call_state 2 10 || fail "calls: the guest is not off-hook in the simulated call"
+	sleep 3
+	end_call
+	await_call_state 0 20 || fail "calls: the simulated call did not end"
+	say "calls: a simulated outgoing call dialled, alerted, was active and ended"
+	# 2. a simulated incoming call: rings, answered (the call key), ended
+	call_cmd incoming "+$call_incoming"
+	host_line "call: incoming \+$call_incoming: sent" 10 || fail "calls: the host's incoming call was not sent"
+	await_call_state 1 30 || fail "calls: the incoming call does not ring"
+	await_radio_call INCOMING 5 || fail "calls: the radio log has no incoming call"
+	# another of the host's incoming calls while that one rings: refused at
+	# once (van_vm_modem_incoming_call() -1, where the modem would drop
+	# it), the ringing one goes on
+	call_cmd incoming
+	host_line "call: incoming: refused" 10 || fail "calls: a second incoming call was not refused while one rings"
+	t=$(( $(date +%s) + 10 ))
+	until grep -q "^van-rt: android: modem: the host's incoming call refused (a call rings or is being set up, or 7 calls)\$" \
+		"$logs/runtime.log"; do
+		alive
+		before "$t" || fail "calls: the runtime did not log the refused incoming call"
+		sleep 1
+	done
+	await_call_state 1 5 || fail "calls: the ringing call did not go on after the refused one"
+	sleep 2
+	adb 'input keyevent KEYCODE_CALL' >/dev/null
+	await_call_state 2 20 || fail "calls: the incoming call was not answered"
+	await_radio_call ACTIVE 10 || fail "calls: the answered call is not active"
+	sleep 3
+	end_call
+	await_call_state 0 20 || fail "calls: the incoming call did not end"
+	say "calls: a simulated incoming call rang (another meanwhile refused), was answered and ended"
+	# 2b. an unknown caller (no number), rejected by the guest (the end call
+	# key while it rings)
+	call_cmd incoming
+	host_line "call: incoming: sent" 10 || fail "calls: the host's unknown caller was not sent"
+	await_call_state 1 30 || fail "calls: the unknown caller's call does not ring"
+	sleep 3
+	end_call
+	await_call_state 0 20 || fail "calls: the rejected call did not end"
+	say "calls: an unknown caller's call rang and was rejected"
+	# 3. handed to the host, its user cancels iOS's prompt: ended
+	call_cmd outgoing host
+	host_line "call: outgoing host: set" 10 || fail "calls: the outgoing calls did not go to the host"
+	t=$(( $(date +%s) + 10 ))
+	until grep -q 'android: modem: outgoing calls to the host from now on' "$logs/runtime.log"; do
+		alive
+		before "$t" || fail "calls: the modem did not take the outgoing calls' change"
+		sleep 1
+	done
+	adb "am start -a android.intent.action.CALL -d tel:$call_number" >"$out/calls-dial-3.txt"
+	host_line "call: hand-off [0-9]+ dial $call_number emergency 0" 20 || fail "calls: the host got no hand-off"
+	host_line "call: hand-off [0-9]+: cancelled \(ended\)" 10 || fail "calls: the host did not cancel"
+	await_call_state 0 20 || fail "calls: the cancelled hand-off's call did not end in the guest"
+	say "calls: a hand-off the host's user cancelled ended in the guest"
+	# 4. handed to the host, connected: active; the guest's end reaches the host
+	call_cmd handoff connect
+	host_line "call: handoff connect: set" 10 || fail "calls: the host's answer was not set"
+	adb "am start -a android.intent.action.CALL -d tel:$call_number" >"$out/calls-dial-4.txt"
+	host_line "call: hand-off [0-9]+: connected \(active\)" 20 || fail "calls: the host did not connect"
+	await_radio_call ACTIVE 15 || fail "calls: the connected hand-off is not active in the guest"
+	await_call_state 2 10 || fail "calls: the guest is not off-hook in the connected hand-off"
+	sleep 3
+	end_call
+	host_line "call: hand-off [0-9]+ guest ended" 20 || fail "calls: the guest's end did not reach the host"
+	await_call_state 0 20 || fail "calls: the connected hand-off's call did not end in the guest"
+	say "calls: a connected hand-off was active and its guest end reached the host"
+	# 5. an emergency number with the outgoing calls simulated: to the host
+	# (the privileged CALL Android's emergency dialer sends; root holds
+	# CALL_PRIVILEGED), cancelled there, ended
+	call_cmd outgoing simulated
+	call_cmd handoff cancel
+	host_line "call: handoff cancel: set" 10 || fail "calls: the host's answer was not set"
+	adb "su 0 am start -a android.intent.action.CALL_PRIVILEGED -d tel:$call_emergency" >"$out/calls-dial-5.txt"
+	host_line "call: hand-off [0-9]+ dial $call_emergency emergency 1" 60 ||
+		fail "calls: the emergency number did not reach the host"
+	host_line "call: hand-off [0-9]+: cancelled \(ended\)" 10 || fail "calls: the host did not cancel"
+	await_call_state 0 60 || fail "calls: the emergency call did not end in the guest"
+	say "calls: the emergency number went to the host with the outgoing calls simulated"
+	adb 'input keyevent KEYCODE_HOME' >/dev/null
+	sleep 5
+	adb 'dumpsys telecom' >"$out/calls-telecom.txt"
+	adb 'logcat -b radio -d' >"$out/calls-radio.txt"
+	adb 'logcat -b crash -d' >"$out/calls-crash.txt"
+	adb 'su 0 getprop' >"$out/calls-props-1.txt"
+	alive
+	python3 -I -B "$check" calls --telecom "$out/calls-telecom.txt" --after "$tc0" --radio "$out/calls-radio.txt" \
+		--host "$logs/kernel.log" --runtime "$logs/runtime.log" --logcat "$logs/logcat.log" \
+		--crash "$out/calls-crash.txt" --props-before "$out/calls-props-0.txt" --props "$out/calls-props-1.txt" \
+		--number "$call_number" --emergency "$call_emergency" || fail "calls"
+	grep -h '^van-rt: android: \(modem: calls\|call hand-off\)' "$logs/runtime.log" | sed 's/^van-rt: /android-bridges-test: /'
+	# Camera2 left the front (the in-call screens): a later stage starts it again
+	camera_on=0
+	say "calls: PASS"
 }
 
 stage_uwb() {
@@ -1807,7 +2014,29 @@ stage_health() {
 }
 
 stage_offs() {
-	local t vibrating k0 k1
+	local t vibrating k0 k1 hk handoff=
+	if has calls; then
+		# a hand-off open at the stop: handed to the host, connected
+		# there, never ended (before Camera2, which the in-call screen
+		# would send to the background)
+		hk=$(wc -c <"$logs/kernel.log")
+		# one command at a time (the host reads the file's latest content)
+		call_cmd outgoing host
+		host_line_after "$hk" "call: outgoing host: set" 10 || fail "offs: the outgoing calls did not go to the host"
+		call_cmd handoff connect
+		host_line_after "$hk" "call: handoff connect: set" 10 || fail "offs: the host's answer was not set"
+		sleep 1
+		adb "am start -a android.intent.action.CALL -d tel:$call_number" >"$out/offs-dial.txt"
+		host_line_after "$hk" "call: hand-off [0-9]+ dial $call_number emergency 0" 20 ||
+			fail "offs: the dial did not reach the host"
+		host_line_after "$hk" "call: hand-off [0-9]+: connected \(active\)" 20 || fail "offs: the host did not connect"
+		handoff=$(tail -c +"$((hk + 1))" "$logs/kernel.log" | grep -a -o -m 1 -E \
+			"^van-run-bridges: call: hand-off [0-9]+: connected \(active\)" | grep -o -E '[0-9]+' | head -n 1)
+		await_call_state 2 15 || fail "offs: the guest is not off-hook in the connected hand-off"
+		say "offs: hand-off $handoff connected, left open for the stop"
+		# the in-call screen took the front from Camera2: start it again
+		camera_on=0
+	fi
 	start_camera2
 	grep -q '^van-rt: android: host location on' "$logs/runtime.log" || fail "the host's location is not on"
 	# a vibration of a minute playing (its shell command waits for it, in
@@ -1858,6 +2087,13 @@ stage_offs() {
 		fail "the host heard '$(requests_since "$k1")' after the stop, not one none"
 	[ "$(touches_since "$k0")" -eq 0 ] || fail "the host touched for finger file 0"
 	say "offs: the open fingerprint request: heard $(requests_since "$k0"), ended at the run's end"
+	if [ -n "$handoff" ]; then
+		grep -q "^van-rt: android: call hand-off $handoff ended at the run's end\$" "$logs/runtime.log" ||
+			fail "the runtime did not end the open hand-off $handoff at the run's end"
+		tail -c +"$((k1 + 1))" "$logs/kernel.log" | grep -a -q "^van-run-bridges: call: hand-off $handoff guest ended\$" ||
+			fail "the host heard no end of the open hand-off $handoff after the stop"
+		say "offs: the open hand-off $handoff: ended at the run's end, the host heard its end"
+	fi
 	if has bluetooth; then
 		python3 -I -B "$check" bluetooth-counts "$logs/runtime.log" || fail "the Bluetooth controller's counts"
 	fi

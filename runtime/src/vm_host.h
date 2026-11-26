@@ -28,15 +28,17 @@ namespace van::runtime::vm {
 // each version's struct ends before the field the next one adds (version
 // 1's before vibrate, version 2's before fingerprint_request,
 // kHostKeyboardVersion - 1's before keyboard, version 4's before
-// bluetooth, version 5's before cellular), the last one's is this runtime's
+// bluetooth, version 5's before cellular, kHostCallsVersion - 1's before
+// outgoing_calls), the last one's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
 inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
 inline constexpr uint64_t kHostSizeV3 = offsetof(van_vm_host, keyboard);
 inline constexpr uint64_t kHostSizeV4 = offsetof(van_vm_host, bluetooth);
 inline constexpr uint64_t kHostSizeV5 = offsetof(van_vm_host, cellular);
-inline constexpr uint64_t kHostSizeV6 = sizeof(van_vm_host);
-inline constexpr uint64_t kHostSizes[] = {0, kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4, kHostSizeV5,
-                                          kHostSizeV6};
+inline constexpr uint64_t kHostSizeV6 = offsetof(van_vm_host, outgoing_calls);
+inline constexpr uint64_t kHostSizeV7 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizes[] = {0,           kHostSizeV1, kHostSizeV2, kHostSizeV3,
+                                          kHostSizeV4, kHostSizeV5, kHostSizeV6, kHostSizeV7};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 // The version whose struct adds keyboard (van/vm.h), which is its first
 // field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
@@ -50,6 +52,11 @@ static_assert(kHostSizes[kHostBluetoothVersion - 1] == offsetof(van_vm_host, blu
 // reads as 0 (no virtual SIM)
 inline constexpr uint32_t kHostCellularVersion = 6;
 static_assert(kHostSizes[kHostCellularVersion - 1] == offsetof(van_vm_host, cellular));
+// The version whose struct adds outgoing_calls and call_handoff: a caller
+// of an earlier one has simulated outgoing calls and no hand-off (an
+// emergency call fails at once)
+inline constexpr uint32_t kHostCallsVersion = 7;
+static_assert(kHostSizes[kHostCallsVersion - 1] == offsetof(van_vm_host, outgoing_calls));
 inline constexpr uint64_t kBtAdvertisementSizeV1 = sizeof(van_vm_bt_advertisement);
 // A GATT database's attributes, at most (each takes a handle at least)
 inline constexpr uint32_t kMaxBtAttributes = 0xffff;

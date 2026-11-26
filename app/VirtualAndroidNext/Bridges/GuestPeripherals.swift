@@ -106,6 +106,22 @@ protocol GuestPeripheralSink: AnyObject, Sendable {
     /// The frames moved (the stream's channels each)
     func audioRead(_ pcm: UnsafeMutablePointer<Int16>, frames: Int, channels: Int) -> Int
     func audioWrite(_ pcm: UnsafePointer<Int16>, frames: Int, channels: Int) -> Int
+    /// The guest's outgoing calls from now on (van_vm_modem_set_outgoing_calls())
+    func outgoingCalls(_ choice: GuestOutgoingCalls)
+    /// A simulated incoming call (van_vm_modem_incoming_call()): false when
+    /// the run's modem cannot take it (no run, the virtual SIM not
+    /// registered, another call ringing or being set up, 7 calls, a bad
+    /// number)
+    func incomingCall(_ number: String) -> Bool
+    /// The iPhone's call of a hand-off (van_vm_modem_handoff_state())
+    func handoffState(id: UInt32, _ state: GuestHandoffState)
+}
+
+/// The calls' pushes of a sink that takes none (a test's)
+extension GuestPeripheralSink {
+    func outgoingCalls(_ choice: GuestOutgoingCalls) {}
+    func incomingCall(_ number: String) -> Bool { false }
+    func handoffState(id: UInt32, _ state: GuestHandoffState) {}
 }
 
 /// The sink of the bridges, replaced when the guest is made anew

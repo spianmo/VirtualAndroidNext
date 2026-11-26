@@ -25,7 +25,10 @@
 // UWB controller on the API 37 board's ports of those names, their counts
 // logged at the run's stop (the modem's virtual SIM with ext.android.sim
 // on: named at init with its data link, its counts; another value refused); a port the option file gives a sink keeps it;
-// none on a board without the ports. The Bluetooth controller is the
+// none on a board without the ports. The modem's calls through the
+// extension: the init's plan from the host's call_handoff and outgoing
+// calls, the pushes taken by the run's modem and logged, refused without
+// a run and for bad values. The Bluetooth controller is the
 // endpoint of the console port "bluetooth" where the board has one and the
 // option file gives it no sink, and logs its counts at the run's end;
 // with a host's Bluetooth LE (van_vm_host.bluetooth) it is the host's
@@ -49,6 +52,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -543,6 +547,115 @@ public:
 
 }  // namespace
 
+// The modem's calls through the extension (van_vm_host version 7): the
+// init's plan from the host's call_handoff and the outgoing calls' choice;
+// the pushes posted to the run's modem and logged (a live change of the
+// outgoing calls, a hand-off state of an id the guest has no call of, an
+// incoming call refused while the radio is off, a remote hang-up without a
+// call); every push refused without a run and for bad values; no
+// call_handoff without a hand-off open
+static std::mutex g_handoff_mu;
+static std::vector<std::string> g_handoffs;
+static void on_call_handoff(void*, int32_t event, uint32_t id, const char*, int32_t emergency)
+{
+    std::lock_guard lock(g_handoff_mu);
+    g_handoffs.push_back(std::to_string(event) + " " + std::to_string(id) + " " + std::to_string(emergency));
+}
+
+TEST(modem_calls_through_the_extension)
+{
+    void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    REQUIRE(ram != MAP_FAILED);
+    const char* scratch = std::getenv("VAN_TEST_SCRATCH");
+    const std::string log_path = std::string(scratch ? scratch : "/tmp") + "/van-rt-android-calls.log";
+    auto run = [&](const van_vm_host* host, bool sim, const std::function<void(const std::string&)>& during) {
+        ::unlink(log_path.c_str());
+        android::Embedder e;
+        e.host = host;
+        e.keep_renderer = false;
+        android::set_embedder(&e);
+        Config c;
+        c.api_level = 37;
+        c.console_ports = stock_console_ports(37);
+        c.console_sinks["hvc0"] = Sink{Sink::Kind::Null, {}};
+        c.log = Sink{Sink::Kind::File, log_path};
+        c.extensions = {"android"};
+        c.console2 = true;
+        std::string err;
+        REQUIRE(parse_console_ports("- port:modem", c.console2_ports, &err));
+        if (sim) c.extension_options["android.sim"] = "on";
+        auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
+        REQUIRE(rt);
+        REQUIRE(rt->start(&err));
+        during(log_path);
+        rt->stop();
+        rt.reset();
+        android::set_embedder(nullptr);
+    };
+    // a line in the log within 5 s (the pushes are taken on the event loop)
+    auto logged = [](const std::string& path, const std::string& line) {
+        for (int i = 0; i < 500; i++) {
+            if (read_file(path).find(line) != std::string::npos) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    // no run: every push refused; bad values refused
+    CHECK(!android::modem_incoming_call("+15555550199"));
+    CHECK(!android::modem_handoff_state(1, VAN_VM_HANDOFF_ENDED));
+    CHECK(!android::modem_remote_hangup());
+    CHECK(!android::set_outgoing_calls(2));
+    CHECK(android::set_outgoing_calls(VAN_VM_OUTGOING_HOST));
+    CHECK_EQ(android::outgoing_calls(), uint32_t{VAN_VM_OUTGOING_HOST});
+
+    van_vm_host h{};
+    h.size = sizeof(h);
+    h.version = VAN_VM_HOST_VERSION;
+    h.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    h.call_handoff = on_call_handoff;
+    run(&h, true, [&](const std::string& path) {
+        CHECK(logged(path, "van-rt: android: modem: calls simulated, the outgoing ones to the host; emergency "
+                           "numbers to the host\n"));
+        // the radio is off (no guest): no incoming call
+        CHECK(!android::modem_incoming_call("+15555550199"));
+        CHECK(!android::modem_incoming_call("12ab"));
+        CHECK(!android::modem_incoming_call("+" + std::string(21, '1')));
+        CHECK(!android::modem_handoff_state(1, 3));
+        CHECK(android::modem_handoff_state(7, VAN_VM_HANDOFF_ACTIVE));
+        CHECK(logged(path, "van-rt: android: call hand-off 7: the host's active ignored (the guest has no such "
+                           "call)\n"));
+        CHECK(android::modem_remote_hangup());
+        CHECK(logged(path, "van-rt: android: modem: the other side hung up (no simulated call)\n"));
+        CHECK(android::set_outgoing_calls(VAN_VM_OUTGOING_SIMULATED));
+        CHECK(logged(path, "van-rt: android: modem: outgoing calls simulated from now on\n"));
+        CHECK(android::set_outgoing_calls(VAN_VM_OUTGOING_HOST));
+        CHECK(logged(path, "van-rt: android: modem: outgoing calls to the host from now on\n"));
+    });
+    // no hand-off was open: none ended at the run's end
+    {
+        std::lock_guard lock(g_handoff_mu);
+        CHECK(g_handoffs.empty());
+    }
+    // after the run: refused again
+    CHECK(!android::modem_remote_hangup());
+    CHECK(!android::modem_handoff_state(7, VAN_VM_HANDOFF_ENDED));
+    // a host without call_handoff (an earlier version's): no host takes
+    // calls, and the outgoing choice reaches no modem's host
+    van_vm_host old{};
+    old.size = van::runtime::vm::kHostSizes[van::runtime::vm::kHostCallsVersion - 1];
+    old.version = van::runtime::vm::kHostCallsVersion - 1;
+    run(&old, true, [&](const std::string& path) {
+        CHECK(logged(path, "van-rt: android: modem: calls simulated; no host takes calls (an emergency call fails "
+                           "at once)\n"));
+    });
+    // no SIM: no calls but the host's emergency numbers
+    run(&h, false, [&](const std::string& path) {
+        CHECK(logged(path, "van-rt: android: modem: calls none without a SIM; emergency numbers to the host\n"));
+    });
+    CHECK(android::set_outgoing_calls(VAN_VM_OUTGOING_SIMULATED));
+    ::munmap(ram, kRamSize);
+}
+
 // The extension's init adds the modem and UWB endpoints on the board's
 // ports of those names (the stock API 37 board with its second console):
 // taken, so no other endpoint fits; their counts logged at the run's
@@ -603,7 +716,7 @@ TEST(console_port_models_on_the_boards_ports)
         CHECK(log.find("van-rt: android: modem: virtual SIM on network 310260 (Virtual Network), no mobile "
                        "data (virtio-net has no network: net.backend none)\n") != std::string::npos);
         CHECK(log.find("van-rt: android: modem: 0 commands (not supported 0), radio off; virtual SIM: 0 data calls, "
-                       "0 dials refused, 0 SMS taken\n") != std::string::npos);
+                       "0 dials, 0 SMS taken\n") != std::string::npos);
         // off is the default's; another value is refused
         c.extension_options["android.sim"] = "off";
         ::unlink(log_path.c_str());

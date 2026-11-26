@@ -103,6 +103,22 @@
 //              measurement notified every second while notifications are on
 //              ("bluetooth: notification <n>"); a connection to the beacon
 //              fails (van_vm_bluetooth_disconnected(..., FAILED))
+//   calls      the modem's calls (van_vm_host version 7): call_handoff
+//              logs each event ("call: hand-off <id> dial <number>
+//              emergency <0|1>", "call: hand-off <id> guest ended") and
+//              answers a dial as the app's user would: cancel (the
+//              default: iOS's prompt cancelled, VAN_VM_HANDOFF_ENDED 1.5 s
+//              after the dial) or connect (DIALING at once, ACTIVE 1.5 s
+//              after the dial); VAN_BRIDGES_OUTGOING (simulated or host;
+//              unset: simulated) is van_vm_host.outgoing_calls; with
+//              VAN_BRIDGES_CALL_FILE set, each new content "<serial>
+//              <command>" of that file is one command: "incoming
+//              <number>" (an incoming call), "hangup" (the simulated
+//              calls' other side hangs up), "outgoing simulated|host" (a
+//              live change), "handoff cancel|connect" (how the next dials
+//              are answered), "handoff-end" (the host's calls end), each a
+//              line "call: <command>: <outcome>"; watched for
+//              VAN_BRIDGES_STOP_WAIT seconds
 //   stop       with VAN_BRIDGES_STOP_FILE set, once that file exists the
 //              run is asked to stop (van_kernel_host_request_stop(), as
 //              van_vm_stop() asks: no guest shutdown), so the runtime's end
@@ -130,6 +146,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -202,6 +219,7 @@ struct State {
     };
     std::vector<BtRequest> bt_requests;
     std::vector<uint64_t> bt_refused;
+    std::vector<uint32_t> dials;                   // hand-offs dialled, not yet answered
     std::vector<std::string> lines;  // the callbacks' lines, for the feeder to write
 };
 
@@ -822,6 +840,79 @@ void watch_stop_file(std::string path, std::chrono::seconds wait)
     if (van_kernel_host_request_stop() != 0) say("no kernel runs to stop");
 }
 
+// ---- the calls (VAN_BRIDGES_CALL_FILE, the hand-offs' answers) ----
+
+void watch_calls(std::string path, std::chrono::seconds wait)
+{
+    const auto deadline = Clock::now() + wait;
+    std::string last;
+    bool connect = false;
+    struct Pending {
+        uint32_t id;
+        Clock::time_point at;
+    };
+    std::vector<Pending> answers;
+    std::vector<uint32_t> active;
+    while (Clock::now() < deadline) {
+        const auto now = Clock::now();
+        std::vector<uint32_t> dials;
+        {
+            std::lock_guard lock(state().mu);
+            dials.swap(state().dials);
+        }
+        for (uint32_t id : dials) {
+            if (connect) {
+                const bool ok = android::modem_handoff_state(id, VAN_VM_HANDOFF_DIALING);
+                say("call: hand-off %u: the host's call dials%s", id, ok ? "" : " (not passed on)");
+            }
+            answers.push_back({id, now + std::chrono::milliseconds(1500)});
+        }
+        for (auto it = answers.begin(); it != answers.end();) {
+            if (now < it->at) {
+                ++it;
+                continue;
+            }
+            const int32_t st = connect ? VAN_VM_HANDOFF_ACTIVE : VAN_VM_HANDOFF_ENDED;
+            const bool ok = android::modem_handoff_state(it->id, st);
+            say("call: hand-off %u: %s%s", it->id, connect ? "connected (active)" : "cancelled (ended)",
+                ok ? "" : " (not passed on)");
+            if (connect) active.push_back(it->id);
+            it = answers.erase(it);
+        }
+        std::string content;
+        if (!path.empty()) {
+            std::ifstream f(path);
+            std::getline(f, content);
+        }
+        if (!content.empty() && content != last) {
+            last = content;
+            std::string serial, command, arg;
+            std::istringstream in(content);
+            in >> serial >> command >> arg;
+            std::string outcome = "unknown command";
+            if (command == "incoming") {
+                outcome = android::modem_incoming_call(arg) ? "sent" : "refused";
+            } else if (command == "hangup") {
+                outcome = android::modem_remote_hangup() ? "sent" : "refused";
+            } else if (command == "outgoing" && (arg == "simulated" || arg == "host")) {
+                outcome = android::set_outgoing_calls(arg == "host" ? VAN_VM_OUTGOING_HOST : VAN_VM_OUTGOING_SIMULATED)
+                              ? "set"
+                              : "refused";
+            } else if (command == "handoff" && (arg == "cancel" || arg == "connect")) {
+                connect = arg == "connect";
+                outcome = "set";
+            } else if (command == "handoff-end") {
+                for (uint32_t id : active) android::modem_handoff_state(id, VAN_VM_HANDOFF_ENDED);
+                outcome = std::to_string(active.size()) + " ended";
+                active.clear();
+            }
+            say("call: %s%s%s: %s", command.c_str(), arg.empty() ? "" : " ", arg.c_str(), outcome.c_str());
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    say("the call file is not watched any longer");
+}
+
 // A keyboard's name (default, host, guest) as van/vm.h's value; UINT32_MAX
 // for another
 uint32_t keyboard_value(const std::string& k)
@@ -878,6 +969,11 @@ void start_feeder()
                 watch_keyboard_file(path, std::chrono::seconds(wait));
             }).detach();
         }
+        // the hand-offs' answers, and the call file's commands
+        const char* calls = std::getenv("VAN_BRIDGES_CALL_FILE");
+        van::runtime::start_host_thread([path = std::string(calls ? calls : ""), wait] {
+            watch_calls(path, std::chrono::seconds(wait));
+        }).detach();
     });
 }
 
@@ -1020,6 +1116,27 @@ void bt_gatt(void*, const van_vm_bt_gatt_request* r)
     start_feeder();
 }
 
+void call_handoff(void*, int32_t event, uint32_t id, const char* number, int32_t emergency)
+{
+    {
+        std::lock_guard lock(state().mu);
+        if (event == VAN_VM_CALL_DIAL) {
+            note("call: hand-off %u dial %s emergency %d", id, number ? number : "(none)", emergency);
+            state().dials.push_back(id);
+        } else {
+            note("call: hand-off %u guest ended", id);
+        }
+    }
+    start_feeder();
+}
+
+// VAN_BRIDGES_OUTGOING: the start's outgoing calls (unset or another value: simulated)
+uint32_t start_outgoing()
+{
+    const char* o = std::getenv("VAN_BRIDGES_OUTGOING");
+    return o && std::string(o) == "host" ? uint32_t{VAN_VM_OUTGOING_HOST} : uint32_t{VAN_VM_OUTGOING_SIMULATED};
+}
+
 void boot_completed(void*)
 {
     {
@@ -1065,6 +1182,8 @@ van_vm_host make_host()
         h.bluetooth_connect = bt_connect;
         h.bluetooth_gatt = bt_gatt;
     }
+    h.outgoing_calls = start_outgoing();
+    h.call_handoff = call_handoff;
     return h;
 }
 
@@ -1086,8 +1205,9 @@ struct Install {
     Install()
     {
         android::set_embedder(&g_embedder);
-        // the start's keyboard, as van_vm_start() gives van_vm_host.keyboard
+        // the start's keyboard and outgoing calls, as van_vm_start() gives them
         android::set_keyboard(g_host.keyboard);
+        android::set_outgoing_calls(g_host.outgoing_calls);
     }
 } g_install;
 

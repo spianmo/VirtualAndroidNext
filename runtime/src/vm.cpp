@@ -514,6 +514,8 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     g_host = vm->host;
     g_embedder.host = vm->has_host ? &g_host : nullptr;
     android::set_keyboard(vm->has_host ? vm->host.keyboard : uint32_t{VAN_VM_KEYBOARD_DEFAULT});
+    // and its outgoing calls (van_vm_modem_set_outgoing_calls() changes them)
+    android::set_outgoing_calls(vm->has_host ? vm->host.outgoing_calls : uint32_t{VAN_VM_OUTGOING_SIMULATED});
     vm->stop_requested.store(false);
     vm->booting = true;
     vm->boots = 0;
@@ -875,6 +877,21 @@ VAN_VM_EXPORT int van_vm_bluetooth_notification(van_vm* vm, uint64_t peripheral,
                                                 const uint8_t* value, size_t len)
 {
     return vm && android::bluetooth_notification(peripheral, attribute, value, len) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_modem_incoming_call(van_vm* vm, const char* number)
+{
+    return vm && android::modem_incoming_call(number ? number : "") ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_modem_handoff_state(van_vm* vm, uint32_t id, int32_t state)
+{
+    return vm && android::modem_handoff_state(id, state) ? 0 : -1;
+}
+
+VAN_VM_EXPORT int van_vm_modem_set_outgoing_calls(van_vm* vm, uint32_t outgoing)
+{
+    return vm && android::set_outgoing_calls(outgoing) ? 0 : -1;
 }
 
 // ---- adb on the network ----

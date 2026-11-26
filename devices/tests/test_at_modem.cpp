@@ -134,9 +134,7 @@ TEST(the_rest_of_the_table)
     const std::vector<std::pair<std::string, std::string>> table = {
         {"AT", "\rOK\r"},
         {"ATZ", "\rOK\r"},
-        {"ATH", "\rOK\r"},
         {"ATD112;", "\r+CME ERROR: 30\r"},
-        {"ATA", "\r+CME ERROR: 3\r"},
         {"AT+CMEE?", "\r+CMEE: 1\rOK\r"},
         {"AT+CREG?", "\r+CREG: 0,0\rOK\r"},
         {"AT+CREG=2", "\rOK\r"},
@@ -160,8 +158,6 @@ TEST(the_rest_of_the_table)
         {"AT+COPS=1,2,\"00101\"", "\r+CME ERROR: 30\r"},
         {"AT+COPS=2", "\rOK\r"},
         {"AT+CGSN", "\r004999010640000\rOK\r"},
-        {"AT+CHLD=1", "\r+CME ERROR: 3\r"},
-        {"AT+VTS=1", "\r+CME ERROR: 3\r"},
         {"AT+CCWA?", "\r+CCWA: 0\rOK\r"},
         {"AT+CCWA=1,2,1", "\r+CME ERROR: 30\r"},
         {"AT+CCFCU=2,2,1,2,\"\"", "\r+CME ERROR: 30\r"},
@@ -200,6 +196,9 @@ TEST(the_rest_of_the_table)
         CHECK_BYTES(got, want);
         CHECK(well_formed(got));
     }
+    // the call commands the HAL sends without waiting: no result at all
+    // (calls.h; test_modem_calls.cpp)
+    for (const char* cmd : {"ATH", "ATA", "AT+CHLD=1", "AT+VTS=1"}) CHECK_BYTES(feed(m, std::string(cmd) + "\r"), "");
     CHECK(!m.radio_on());
     CHECK_EQ(m.unsupported(), uint64_t{0});
 }
@@ -347,9 +346,9 @@ const std::vector<std::pair<std::string, std::string>>& sim_conversation()
         // a data call, as RadioData sets one up
         v.push_back({"AT+CGDCONT=1,\"IP\",\"phone\",,0,0", "\rOK\r"});
         v.push_back({"AT+CGCONTRDP=1", "\r+CGCONTRDP: 1,5,\"phone\",10.0.2.15/24,10.0.2.2,10.0.2.3\rOK\r"});
-        // a dial, the call poll after it
-        v.push_back({"ATD5555550123;", "\r+CME ERROR: 30\r"});
-        v.push_back({"AT+CLCC", "\rOK\r"});
+        // a dial, the call poll after it: a simulated call (calls.h)
+        v.push_back({"ATD5555550123;", "\rOK\r"});
+        v.push_back({"AT+CLCC", "\r+CLCC: 1,0,2,0,0,5555550123,129\rOK\r"});
         // an SMS: the prompt, the PDU (Ctrl-Z, then the HAL's CR) taken
         v.push_back({"AT+CMGS=17", "\r> \r"});
         v.push_back({"0011000B915155550521F30000AA05E8329BFD06\x1a", "\r+CMGS: 0\rOK\r"});
@@ -547,14 +546,16 @@ TEST(sim_calls_and_sms)
 {
     AtModem m(sim());
     feed(m, "AT+CMEE=1\rAT+CFUN=1\r");
-    // dials, emergency ones too, fail at once; nothing to answer or hold
-    CHECK_BYTES(feed(m, "ATD+15555550123;\r"), "\r+CME ERROR: 30\r");
+    // calls (calls.h; test_modem_calls.cpp): an emergency dial without a
+    // host fails at once (never simulated); a dial is a simulated call, a
+    // second one waits for it; ATH ends it, without a result
     CHECK_BYTES(feed(m, "ATD112@,#;\r"), "\r+CME ERROR: 30\r");
-    CHECK_BYTES(feed(m, "ATDi5555550123;\r"), "\r+CME ERROR: 30\r");
+    CHECK_BYTES(feed(m, "ATD+15555550123;\r"), "\rOK\r");
+    CHECK_BYTES(feed(m, "AT+CLCC\r"), "\r+CLCC: 1,0,2,0,0,15555550123,145\rOK\r");
+    CHECK_BYTES(feed(m, "ATD5555550123i;\r"), "\r+CME ERROR: 3\r");
+    CHECK_BYTES(feed(m, "ATA\r"), "");
+    CHECK_BYTES(feed(m, "ATH\r"), "");
     CHECK_BYTES(feed(m, "AT+CLCC\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "ATA\r"), "\r+CME ERROR: 3\r");
-    CHECK_BYTES(feed(m, "ATH\r"), "\rOK\r");
-    CHECK_BYTES(feed(m, "AT+CHLD=1\r"), "\r+CME ERROR: 3\r");
     CHECK_EQ(m.dials(), uint64_t{3});
     // SMS: refs count; the PDU in pieces, its CR after Ctrl-Z answers
     // nothing; ESC cancels; a PDU that is not hex is refused
