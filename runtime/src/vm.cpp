@@ -628,10 +628,12 @@ VAN_VM_EXPORT int van_vm_pause(van_vm* vm, uint32_t timeout_ms, char* error, siz
         // next ask finds) or the time between two runs or before one
         return vm->stop_requested.load() ? VAN_VM_PAUSE_E_NOT_RUNNING : VAN_VM_PAUSE_E_LOADING;
     }
-    // no kernel code runs: the device loops hold too (a runtime that
-    // stopped meanwhile holds nothing)
+    // no kernel code runs: the device loops hold too, if the runtime is
+    // still the paused run's (a run's end clears the kernel's pause before
+    // its runtime goes, and a later run's runtime comes after that; a
+    // runtime that stopped holds nothing)
     with_runtime([](Runtime& rt) {
-        rt.pause();
+        if (van_kernel_host_paused()) rt.pause();
         return 0;
     });
     std::lock_guard lock(vm->mu);
