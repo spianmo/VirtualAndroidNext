@@ -1212,8 +1212,9 @@ a `vibrate` that logs each call with the host's realtime, the guest's
 fingerprint requests answered as the app answers them after Face ID,
 with the app's prompts (`fingerprint_request`: a line `fingerprint:
 prompt for <kind>` when a request begins, but for an enroll within 5 s
-of the end of an enroll it touched and for an authenticate within 2 s of
-the end of a request finger 1 answered or of such a re-request, which
+of the end of an enroll it touched and for an authenticate within half a
+second of the end of a request finger 1 answered or of such a re-request
+(the app's rule with the app and the guest screen always there), which
 get no prompt and an authenticate no touch; a prompted authenticate one
 touch of half a second (`fingerprint_touch()`) half a second after it
 began, with the finger `VAN_BRIDGES_FINGER_FILE` names then (1 without

@@ -16,7 +16,9 @@
 // (or such a re-request) asks nothing until the guest was quiet for
 // longer, a recorded API 37 enrolment followed by Settings' fingerprint
 // list listening again after each touch among them (one prompt per
-// intent: 3);
+// intent: 3), while another client's request a moment later asks and the
+// app or the screen away ends that (a re-request, or a request that came
+// while away, asked on the return);
 // off, nothing, also on the screen's return. LocalAuthentication's answers
 // as outcomes and as the device's biometrics. And the switch (settings.json
 // without it, the plan, the van_vm_host a plan makes, the card's state line).
@@ -217,11 +219,12 @@ final class GuestFingerprintTests: XCTestCase {
         XCTAssertEqual(m.promptEnded(token: 1, .passed), [.touch(1)])
         XCTAssertFalse(m.rerequest)
         XCTAssertEqual(m.guestRequested(.none, now: 10.6), [])
-        // again 30 ms later: no prompt, nothing on the screen's return
+        // again 30 ms later, Face ID's sheet still up: no prompt, nor once
+        // the sheet went
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
         XCTAssertEqual(m.guestRequested(.authenticate, now: 10.63), [])
         XCTAssertTrue(m.rerequest)
-        XCTAssertEqual(m.presence(screen: false, phase: .active), [])
-        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
         XCTAssertEqual(m.presence(screen: true, phase: .active), [])
         // a touch of the panel's key ends it, the client listens again: still
         // a re-request, also at the window's last moment
@@ -248,13 +251,88 @@ final class GuestFingerprintTests: XCTestCase {
         // an enrolment's end opens it: an authenticate right after goes on
         XCTAssertEqual(m.promptEnded(token: 6, .passed), [.enrollTouches(true)])
         XCTAssertEqual(m.guestRequested(.none, now: 90), [.enrollTouches(false)])
-        XCTAssertEqual(m.guestRequested(.authenticate, now: 91), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 90.3), [])
         XCTAssertTrue(m.rerequest)
         // the runs' end ends it
         XCTAssertEqual(m.guestRequested(.none, now: 92), [])
         XCTAssertEqual(m.begin(enabled: true), [])
         _ = m.presence(screen: true, phase: .active)
         XCTAssertEqual(m.guestRequested(.authenticate, now: 92.05), [.prompt(.authenticate, token: 7)])
+    }
+
+    /// The re-request rule only breaks a loop: another client's request a
+    /// moment after an answered one asks (an app's BiometricPrompt once the
+    /// lock screen went, the lock screen again after the display off and
+    /// on), and the app or the guest screen away ends the window: a
+    /// re-request that went on without a prompt, or a request that comes
+    /// while away, is asked once they are back
+    func testOnlyAnAuthenticateAtOnceIsAReRequest() {
+        let gap = Machine.rerequestGap
+        var m = ready()
+        // the lock screen unlocked by Face ID; an app's BiometricPrompt
+        // 0.8 s after its end, Face ID's sheet still up: asked once it went
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 10), [.prompt(.authenticate, token: 1)])
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [])
+        XCTAssertEqual(m.promptEnded(token: 1, .passed), [.touch(1)])
+        XCTAssertEqual(m.guestRequested(.none, now: 10.6), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 11.4), [])
+        XCTAssertFalse(m.rerequest)
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 2)])
+        XCTAssertEqual(m.promptEnded(token: 2, .passed), [.touch(1)])
+        // the lock screen after the display off and on, 1.4 s after: asked
+        XCTAssertEqual(m.guestRequested(.none, now: 12), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 13.4), [.prompt(.authenticate, token: 3)])
+        XCTAssertEqual(m.promptEnded(token: 3, .passed), [.touch(1)])
+        // a re-request, then the app in the background: asked on the return
+        XCTAssertEqual(m.guestRequested(.none, now: 14), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 14.03), [])
+        XCTAssertTrue(m.rerequest)
+        XCTAssertEqual(m.presence(screen: true, phase: .inactive), [], "Face ID's sheet is not away")
+        XCTAssertTrue(m.rerequest)
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertFalse(m.rerequest)
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 4)])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [], "once")
+        // passed: the client listening again at once is a re-request again;
+        // the guest screen covered and back asks it as well
+        XCTAssertEqual(m.promptEnded(token: 4, .passed), [.touch(1)])
+        XCTAssertEqual(m.guestRequested(.none, now: 45), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 45.02), [])
+        XCTAssertTrue(m.rerequest)
+        XCTAssertEqual(m.presence(screen: false, phase: .active), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 5)])
+        // the app gone right after an answered request: an authenticate at
+        // once while away is no re-request, asked on the return
+        XCTAssertEqual(m.promptEnded(token: 5, .passed), [.touch(1)])
+        XCTAssertEqual(m.guestRequested(.none, now: 50), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 50.2), [])
+        XCTAssertFalse(m.rerequest)
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [.prompt(.authenticate, token: 6)])
+        // ... also when the answered request ends while away, and when the
+        // return comes within the window
+        XCTAssertEqual(m.promptEnded(token: 6, .passed), [.touch(1)])
+        XCTAssertEqual(m.presence(screen: true, phase: .background), [])
+        XCTAssertEqual(m.guestRequested(.none, now: 60), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 60 + gap / 2), [.prompt(.authenticate, token: 7)])
+        XCTAssertFalse(m.rerequest)
+        // a re-request the guest ends without a touch, its retry later: asked
+        XCTAssertEqual(m.promptEnded(token: 7, .passed), [.touch(1)])
+        XCTAssertEqual(m.guestRequested(.none, now: 70), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 70.05), [])
+        XCTAssertTrue(m.rerequest)
+        XCTAssertEqual(m.guestRequested(.none, now: 80), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 81.5), [.prompt(.authenticate, token: 8)])
+        // a re-request that the guest ends while away asks nothing on the
+        // return
+        XCTAssertEqual(m.promptEnded(token: 8, .passed), [.touch(1)])
+        XCTAssertEqual(m.guestRequested(.none, now: 90), [])
+        XCTAssertEqual(m.guestRequested(.authenticate, now: 90.05), [])
+        XCTAssertEqual(m.presence(screen: false, phase: .active), [])
+        XCTAssertEqual(m.guestRequested(.none, now: 91), [])
+        XCTAssertEqual(m.presence(screen: true, phase: .active), [])
+        XCTAssertEqual(m.request, .none)
     }
 
     /// A recorded API 37 enrolment in Settings on an iPhone (seconds of the

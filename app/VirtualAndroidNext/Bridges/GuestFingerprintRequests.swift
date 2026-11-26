@@ -25,9 +25,10 @@
 //   rerequestGap seconds of the end of a request that finger 1 answered
 //   (a passed prompt's touch, an enrolment's touches) or that was itself
 //   such a re-request goes on without a prompt (a client that listens
-//   again at once after each identified touch, as Settings' fingerprint
-//   list does, gets one prompt, not one per touch); the guest's quiet for
-//   longer ends that.
+//   again at once after each identified touch gets one prompt, not one
+//   per touch); the guest's quiet for longer ends that, and so does the
+//   app or the guest screen going away: a re-request then, and any
+//   request that comes while they are away, is asked once they are back.
 // - Enrolment: one prompt, then touches paced like a real finger (down,
 //   lifted, the next) until the guest's enroll ends; an enroll that starts
 //   within enrollmentGap seconds of the last passed one's end goes on
@@ -77,12 +78,12 @@ struct GuestFingerprintRequests: Sendable {
     /// on without a prompt
     static let enrollmentGap = 5.0
     /// Seconds after the end of a request finger 1 answered (or of a
-    /// re-request) in which the guest's next authenticate is a re-request:
-    /// no prompt. Settings' fingerprint list listens again 10-70 ms after
-    /// each identified touch at the host (iPhone, the guest's busiest
-    /// moments included); a person's next request comes after Face ID's
-    /// sheet went and the guest's app asked, seconds later
-    static let rerequestGap = 2.0
+    /// re-request) in which the guest's next authenticate, the app and the
+    /// guest screen there all the while, is a re-request: no prompt (a
+    /// client listening again at once does so within tens of milliseconds,
+    /// a third of a second on a busy guest; another client asks seconds
+    /// after the last one's end)
+    static let rerequestGap = 0.5
 
     /// The switch and the device's biometrics, for this start's runs
     private(set) var enabled = false
@@ -99,7 +100,7 @@ struct GuestFingerprintRequests: Sendable {
     /// This request is a re-request: it goes on without a prompt
     private(set) var rerequest = false
     // finger 1 answered this request, or it is a re-request: its end opens
-    // the re-request window
+    // the re-request window (not while away)
     private var answered = false
     private var rerequestUntil: Double?
     /// The guest screen is up with nothing over it
@@ -143,7 +144,7 @@ struct GuestFingerprintRequests: Sendable {
             enrollGrantUntil = now + Self.enrollmentGap
         }
         if request != .none {
-            rerequestUntil = answered ? now + Self.rerequestGap : nil
+            rerequestUntil = answered && !away ? now + Self.rerequestGap : nil
         }
         if r == .authenticate { enrollGrantUntil = nil }
         request = r
@@ -173,8 +174,18 @@ struct GuestFingerprintRequests: Sendable {
     mutating func presence(screen: Bool, phase: GuestAppPhase) -> [Action] {
         self.screen = screen
         self.phase = phase
-        if !screen || phase == .background { awaitingReturn = false }
-        if prompting != nil, !screen || phase == .background {
+        if away {
+            awaitingReturn = false
+            // the window ends: the next authenticate is no re-request, and
+            // one that went on without a prompt is asked on the return
+            rerequestUntil = nil
+            if rerequest {
+                rerequest = false
+                answered = false
+                asked = false
+            }
+        }
+        if prompting != nil, away {
             // left: asked again on the return
             asked = false
             return stop()
@@ -204,6 +215,9 @@ struct GuestFingerprintRequests: Sendable {
         default: return []
         }
     }
+
+    /// The app in the background, or the guest screen closed or covered
+    private var away: Bool { !screen || phase == .background }
 
     private mutating func ask() -> [Action] {
         guard enabled, request != .none, !asked, !awaitingReturn, prompting == nil, screen, phase == .active else {

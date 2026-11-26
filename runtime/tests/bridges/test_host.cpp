@@ -64,8 +64,9 @@
 //              when a request begins ("fingerprint: prompt for
 //              authenticate|enroll"), but for an enroll within 5 s of the
 //              end of an enroll it touched ("fingerprint: enroll without a
-//              prompt ...") and for an authenticate within 2 s of the end
-//              of a request finger 1 answered or of such a re-request
+//              prompt ...") and for an authenticate within half a second
+//              of the end of a request finger 1 answered or of such a
+//              re-request (the app and the guest screen always there)
 //              ("fingerprint: authenticate without a prompt ...": no
 //              touch); half a second after a prompted authenticate began,
 //              one touch of half a second (android_host.h,
@@ -134,7 +135,7 @@ constexpr auto kBatteryStep = std::chrono::seconds(15);
 constexpr auto kCountsPeriod = std::chrono::seconds(1);
 // the app's prompts (GuestFingerprintRequests.enrollmentGap, .rerequestGap)
 constexpr auto kEnrollmentGap = std::chrono::seconds(5);
-constexpr auto kRerequestGap = std::chrono::seconds(2);
+constexpr auto kRerequestGap = std::chrono::milliseconds(500);
 constexpr uint32_t kSensors[] = {VAN_VM_SENSOR_ACCELERATION, VAN_VM_SENSOR_GYROSCOPE, VAN_VM_SENSOR_MAGNETIC_FIELD,
                                  VAN_VM_SENSOR_PRESSURE, VAN_VM_SENSOR_LIGHT};
 

@@ -162,8 +162,12 @@ the background) and not without that, an enrolment's one prompt and
 touches until it ends with Settings' second enroll session without a
 prompt, an authenticate right after an answered request or a re-request
 without a prompt until the guest was quiet for longer (not after a
-failed, cancelled or withdrawn one), the iPhone's recorded Settings
-fingerprint list after an enrolment with 3 prompts, not one per touch,
+failed, cancelled or withdrawn one), another client's request a moment
+later asked (an app's BiometricPrompt after the lock screen, the lock
+screen again), the app or the screen away ending that (a re-request, or
+a request that came while away, asked on the return), the iPhone's
+recorded Settings fingerprint list after an enrolment with 3 prompts,
+not one per touch,
 nothing when off, also on the screen's return; LocalAuthentication's
 errors as outcomes and as the device's biometrics; the switch in
 `settings.json` from before it, the plan (a lockout answers, not set up,
@@ -966,14 +970,18 @@ to the run in progress.
   lifted) until it ends; an enroll that starts within 5 s of a passed
   one's end goes on without a prompt (Settings' enrolment is two enroll
   sessions, 0.2 s apart), and a failed or cancelled prompt enrols nothing.
-  One prompt per intent: an authenticate that starts within 2 s
-  (`GuestFingerprintRequests.rerequestGap`) of the end of a request
-  finger 1 answered (a passed prompt's touch, an enrolment's touches) or
-  of such a re-request goes on without a prompt, until the guest was
-  quiet for longer (a client that listens again at once after each
-  identified touch, 10-70 ms later on the iPhone, gets one prompt, not
-  one per touch; Settings' fingerprint list, which does so, is no
-  request at all: runtime/README.md, Host bridges). The session log has
+  One prompt per intent: an authenticate that starts within half a
+  second (`GuestFingerprintRequests.rerequestGap`) of the end of a
+  request finger 1 answered (a passed prompt's touch, an enrolment's
+  touches) or of such a re-request, with the app active or under Face
+  ID's sheet and the guest screen up all the while, goes on without a
+  prompt, until the guest was quiet for longer (a client that listens
+  again at once after each identified touch, 10-70 ms later on the
+  iPhone, gets one prompt, not one per touch; Settings' fingerprint
+  list, which does so, is no request at all: runtime/README.md, Host
+  bridges); the app in the background or the guest screen closed or
+  covered ends that: a re-request then, and a request that comes while
+  away, is asked once they are back. The session log has
   the guest's requests, the prompts and their outcomes, a re-request's
   `fingerprint: no prompt: ...`, and the touches (`fingerprint: ...`).
 - Time zone: every prepare passes the device's (`TimeZone.current`) as
