@@ -1038,7 +1038,9 @@ to the run in progress.
   other permissions); the plan has them only with the permission (else a
   note, and `VAN_VM_NOTIFICATIONS_OFF`). Every plan gives
   `van_vm_host.notifications` (van_vm_host version 8): `ON` with the
-  plan's notifications, else `OFF`, so the runtime installs and allows
+  plan's notifications, else `OFF` (the macOS viewer, which has no
+  notification centre: `DEFAULT`, the guest's helper left as it is), so
+  the runtime installs and allows
   Android's notification helper, "VirtualAndroid notifications", or
   removes it (runtime/README.md, Guest settings: a guest change the user
   approved; no icon on Android's home screen, listed in Android's

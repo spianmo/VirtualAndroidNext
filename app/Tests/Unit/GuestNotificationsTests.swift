@@ -288,11 +288,17 @@ final class GuestNotificationsTests: XCTestCase {
         var h = bridges.makeHost(plan)
         XCTAssertEqual(h.version, VAN_VM_HOST_VERSION)
         XCTAssertGreaterThanOrEqual(VAN_VM_HOST_VERSION, 8)
-        XCTAssertEqual(h.notifications, UInt32(VAN_VM_NOTIFICATIONS_OFF.rawValue), "off: the helper removed")
-        plan.notifications = true
-        h = bridges.makeHost(plan)
-        XCTAssertEqual(h.notifications, UInt32(VAN_VM_NOTIFICATIONS_ON.rawValue))
+        XCTAssertEqual(h.notifications, GuestBridges.notificationsMode(plan, offered: GuestBridges.notificationsOffered))
         XCTAssertEqual(h.notification != nil, GuestBridges.notificationsOffered)
+        // the iOS app: off removes the helper, on keeps it
+        XCTAssertEqual(GuestBridges.notificationsMode(plan, offered: true), UInt32(VAN_VM_NOTIFICATIONS_OFF.rawValue))
+        plan.notifications = true
+        XCTAssertEqual(GuestBridges.notificationsMode(plan, offered: true), UInt32(VAN_VM_NOTIFICATIONS_ON.rawValue))
+        h = bridges.makeHost(plan)
+        XCTAssertEqual(h.notifications, GuestBridges.notificationsMode(plan, offered: GuestBridges.notificationsOffered))
+        // the macOS viewer: nothing chosen, the guest's helper left alone
+        XCTAssertEqual(GuestBridges.notificationsMode(plan, offered: false),
+                       UInt32(VAN_VM_NOTIFICATIONS_DEFAULT.rawValue))
     }
 
     func testCardLineForTheHelper() {

@@ -115,6 +115,17 @@ final class GuestBridges: @unchecked Sendable {
 #endif
     }
 
+#if canImport(VanVM) || canImport(VanVMTypes)
+    /// van_vm_host.notifications of a plan: on a host that offers them ON
+    /// where the plan has them, else OFF, which removes the helper a start
+    /// with them made; a host without a notification centre (the macOS
+    /// viewer) chooses nothing (DEFAULT: the guest's helper left as it is)
+    static func notificationsMode(_ plan: GuestPeripheralPlan, offered: Bool) -> UInt32 {
+        guard offered else { return UInt32(VAN_VM_NOTIFICATIONS_DEFAULT.rawValue) }
+        return plan.notifications ? UInt32(VAN_VM_NOTIFICATIONS_ON.rawValue) : UInt32(VAN_VM_NOTIFICATIONS_OFF.rawValue)
+    }
+#endif
+
     static func from(_ opaque: UnsafeMutableRawPointer?) -> GuestBridges {
         Unmanaged<GuestBridges>.fromOpaque(opaque!).takeUnretainedValue()
     }
@@ -190,12 +201,10 @@ final class GuestBridges: @unchecked Sendable {
                 GuestBridges.from(opaque).fingerprint.guestRequested(kind)
             }
         }
-        // Android's notifications: ON with the callback where the plan has
-        // them, else OFF, which removes the helper a start with them made
-        // (van_vm_set_notifications() turns them on later in the run: the
-        // callback is there whenever this host offers them)
-        h.notifications = plan.notifications ? UInt32(VAN_VM_NOTIFICATIONS_ON.rawValue)
-            : UInt32(VAN_VM_NOTIFICATIONS_OFF.rawValue)
+        // Android's notifications (notificationsMode); the callback is there
+        // whenever this host offers them (van_vm_set_notifications() turns
+        // them on later in the run)
+        h.notifications = Self.notificationsMode(plan, offered: Self.notificationsOffered)
         if Self.notificationsOffered {
             h.notification = { opaque, n in
                 guard let n, let e = GuestNotificationEvent.from(n.pointee) else { return }
