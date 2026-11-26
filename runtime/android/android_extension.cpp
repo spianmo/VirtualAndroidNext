@@ -1012,13 +1012,6 @@ void start_guest_cutout(Runtime& rt)
 
 // ---- the userdata filesystem's grow (userdata_grow.h) ----
 
-// the probe once a try, up to 3 tries 5 s apart where the guest's adbd
-// does not answer; resize2fs writes the new groups' inode tables (about
-// 1/64 of the growth) through the guest's encryption, so it may take minutes
-constexpr auto kGrowProbe = std::chrono::seconds(60);
-constexpr int kGrowProbeTries = 3;
-constexpr auto kGrowResize = std::chrono::minutes(15);
-
 // The instance's userdata disk from boot.json: its path and its slot
 // (its name in the guest)
 bool userdata_disk(const std::string& boot_json, std::string* path, std::string* slot)
@@ -1081,31 +1074,9 @@ void plan_userdata_grow(Runtime& rt)
     }
 }
 
-// The record with this try's result, or false (logged)
-bool save_grow_record(Runtime* rt, State* s, const van::runtime::android::grow::Record& r)
-{
-    if (write_small_file(s->grow_record, van::runtime::android::grow::record_text(r))) return true;
-    rt->log("android: userdata grow: cannot write %s", s->grow_record.c_str());
-    return false;
-}
-
-// The filesystem fills the disk: the clone from before the grow, then the
-// record, deleted
-void grow_done(Runtime* rt, State* s, const van::runtime::android::grow::Record& r, const char* how,
-               const std::string& detail)
-{
-    if (!r.backup.empty()) {
-        const std::string backup = s->grow_instance + "/" + r.backup;
-        if (unlink(backup.c_str()) != 0 && errno != ENOENT)
-            rt->log("android: userdata grow: cannot delete %s: %s", backup.c_str(), std::strerror(errno));
-    }
-    if (unlink(s->grow_record.c_str()) != 0 && errno != ENOENT)
-        rt->log("android: userdata grow: cannot delete %s: %s", s->grow_record.c_str(), std::strerror(errno));
-    rt->log("android: userdata grow: %s (%s); the record and the copy from before it deleted", how, detail.c_str());
-}
-
-// On its own thread, after the boot completed: the probe, the decision and
-// resize2fs (userdata_grow.h); bounded, cancelled by the run's stop
+// On its own thread, after the boot completed: one try of the grow
+// (grow::run_job()) through the guest's adbd; bounded, cancelled by the
+// run's stop
 void userdata_grow_job(Runtime* rt, State* s)
 {
     namespace gr = van::runtime::android::grow;
@@ -1123,65 +1094,29 @@ void userdata_grow_job(Runtime* rt, State* s)
         return;
     }
     const uint32_t port = rt->config().adb_port;
-    auto run = [vsock, port, s](const std::string& command, std::chrono::milliseconds timeout, std::string* out,
-                                std::string* why) {
-        return van::runtime::android::guest_shell(*vsock, port, command, timeout, s->settings_cancel, out, why);
+    gr::JobHost host;
+    host.shell = [vsock, port, s](const std::string& command, std::chrono::milliseconds timeout, std::string* out,
+                                  std::string* failure) {
+        return van::runtime::android::guest_shell(*vsock, port, command, timeout, s->settings_cancel, out, failure);
     };
-    std::string out;
-    bool answered = false;
-    for (int i = 0; i < kGrowProbeTries && !answered && !s->settings_cancel.load(); i++) {
-        if (i && !settings_pause(s, kSettingRetry)) return;
-        answered = run(gr::probe_command(), kGrowProbe, &out, &why);
-        if (!answered && !s->settings_cancel.load())
-            rt->log("android: userdata grow: probe try %d: %s", i + 1, why.c_str());
-    }
-    if (s->settings_cancel.load()) return;
-    r.attempts++;
-    if (!answered) {
-        r.error = "the guest's adbd did not answer: " + why;
-        r.fs_bytes = 0;
-        save_grow_record(rt, s, r);
-        rt->log("android: userdata grow: try %d of %d failed: %s", r.attempts, gr::kMaxAttempts, r.error.c_str());
-        return;
-    }
-    const gr::Answer probe = gr::parse_answer(out);
-    const gr::Outcome p = gr::probe_outcome(probe, s->grow_disk_bytes, s->grow_disk);
-    if (p.kind == gr::Outcome::Kind::Full) {
-        grow_done(rt, s, r, "/data fills the disk already", p.detail);
-        return;
-    }
-    if (p.kind != gr::Outcome::Kind::Resize) {
-        r.error = p.detail;
-        r.fs_bytes = p.fs_bytes;
-        save_grow_record(rt, s, r);
-        rt->log("android: userdata grow: try %d of %d failed: %s", r.attempts, gr::kMaxAttempts, r.error.c_str());
-        return;
-    }
-    // the try counts from here: a run that ends during resize2fs leaves it
-    // counted, its filesystem unmeasured
-    r.error = "the run ended during resize2fs";
-    r.fs_bytes = 0;
-    if (!save_grow_record(rt, s, r)) return;
-    rt->log("android: userdata grow: resize2fs %s (%s)", probe.device.c_str(), p.detail.c_str());
-    const auto t0 = std::chrono::steady_clock::now();
-    if (!run(gr::resize_command(probe.device), kGrowResize, &out, &why)) {
-        if (s->settings_cancel.load()) return;
-        r.error = "resize2fs did not answer: " + why;
-        save_grow_record(rt, s, r);
-        rt->log("android: userdata grow: try %d of %d failed: %s", r.attempts, gr::kMaxAttempts, r.error.c_str());
-        return;
-    }
-    const auto ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    const gr::Outcome done = gr::resize_outcome(probe, gr::parse_answer(out));
-    if (done.kind == gr::Outcome::Kind::Grew) {
-        grow_done(rt, s, r, "/data grew", done.detail + " in " + std::to_string(ms) + " ms");
-        return;
-    }
-    r.error = done.detail;
-    r.fs_bytes = done.fs_bytes;
-    save_grow_record(rt, s, r);
-    rt->log("android: userdata grow: try %d of %d failed: %s", r.attempts, gr::kMaxAttempts, r.error.c_str());
+    host.cancelled = [s] { return s->settings_cancel.load(); };
+    host.pause = [s](std::chrono::milliseconds d) { return settings_pause(s, d); };
+    host.save = [rt, s](const std::string& record) {
+        if (write_small_file(s->grow_record, record)) return true;
+        rt->log("android: userdata grow: cannot write %s", s->grow_record.c_str());
+        return false;
+    };
+    host.finish = [rt, s](const std::string& backup) {
+        if (!backup.empty()) {
+            const std::string path = s->grow_instance + "/" + backup;
+            if (unlink(path.c_str()) != 0 && errno != ENOENT)
+                rt->log("android: userdata grow: cannot delete %s: %s", path.c_str(), std::strerror(errno));
+        }
+        if (unlink(s->grow_record.c_str()) != 0 && errno != ENOENT)
+            rt->log("android: userdata grow: cannot delete %s: %s", s->grow_record.c_str(), std::strerror(errno));
+    };
+    host.log = [rt](const std::string& line) { rt->log("android: userdata grow: %s", line.c_str()); };
+    gr::run_job(std::move(r), s->grow_disk_bytes, s->grow_disk, host);
 }
 
 // The guest's boot completed (on a vCPU with the pipe lock held): the

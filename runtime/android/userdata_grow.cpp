@@ -136,8 +136,12 @@ bool parse_record(std::string_view text, Record* out, std::string* why)
     uint64_t attempts = 0;
     if (!uint_member(r.doc, "attempts", &attempts, why)) return false;
     r.attempts = attempts > 1000 ? 1000 : static_cast<int>(attempts);
+    // a record without the member: any try may have resized
+    const json::Value* resized = r.doc.find("resized");
+    r.resized = resized && resized->is_bool() ? resized->as_bool() : (r.attempts > 0 || r.fs_bytes > 0);
     r.backup = string_member(r.doc, "backup");
     r.error = string_member(r.doc, "error");
+    r.reason = string_member(r.doc, "reason");
     if (r.backup.find('/') != std::string::npos || r.backup == "." || r.backup == "..")
         return fail(why, "backup is not a file name");
     *out = std::move(r);
@@ -146,25 +150,27 @@ bool parse_record(std::string_view text, Record* out, std::string* why)
 
 std::string record_text(const Record& r)
 {
+    // the runtime's members, in the record's order where it has them
+    std::vector<std::pair<std::string, json::Value>> own;
+    own.emplace_back("attempts", json::Value::make_int(r.attempts));
+    own.emplace_back("fs_bytes", json::Value::make_int(static_cast<int64_t>(r.fs_bytes)));
+    own.emplace_back("resized", json::Value::make_bool(r.resized));
+    own.emplace_back("error", json::Value::make_string(r.error));
+    own.emplace_back("reason", json::Value::make_string(r.reason));
+    std::vector<bool> placed(own.size(), false);
     std::vector<std::pair<std::string, json::Value>> members;
-    bool attempts = false, fs = false, error = false;
     for (const auto& [key, value] : r.doc.members()) {
-        if (key == "attempts") {
-            members.emplace_back(key, json::Value::make_int(r.attempts));
-            attempts = true;
-        } else if (key == "fs_bytes") {
-            members.emplace_back(key, json::Value::make_int(static_cast<int64_t>(r.fs_bytes)));
-            fs = true;
-        } else if (key == "error") {
-            members.emplace_back(key, json::Value::make_string(r.error));
-            error = true;
-        } else {
+        size_t i = 0;
+        while (i < own.size() && own[i].first != key) i++;
+        if (i == own.size()) {
             members.emplace_back(key, value);
+        } else if (!placed[i]) {
+            members.push_back(own[i]);
+            placed[i] = true;
         }
     }
-    if (!attempts) members.emplace_back("attempts", json::Value::make_int(r.attempts));
-    if (!fs) members.emplace_back("fs_bytes", json::Value::make_int(static_cast<int64_t>(r.fs_bytes)));
-    if (!error) members.emplace_back("error", json::Value::make_string(r.error));
+    for (size_t i = 0; i < own.size(); i++)
+        if (!placed[i]) members.push_back(own[i]);
     return json::write(json::Value::make_object(std::move(members))) + "\n";
 }
 
@@ -269,16 +275,21 @@ Outcome probe_outcome(const Answer& a, uint64_t disk_bytes, const std::string& d
     o.kind = Outcome::Kind::Failed;
     if (a.su_missing) {
         o.detail = "the image has no su: growing /data needs root";
+        o.reason = kReasonNoSu;
         return o;
     }
     if (!a.su_error.empty()) {
         o.detail = "su did not give root: " + a.su_error;
+        o.reason = kReasonNoRoot;
         return o;
     }
     if (!a.complete) {
         o.detail = "the probe's answer is incomplete";
+        o.reason = kReasonNoAnswer;
         return o;
     }
+    // what follows: /data where it cannot grow
+    o.reason = kReasonUnsupported;
     if (a.mount.empty()) {
         o.detail = "/data is not mounted";
         return o;
@@ -323,18 +334,19 @@ Outcome probe_outcome(const Answer& a, uint64_t disk_bytes, const std::string& d
         return o;
     }
     const uint64_t fs = a.blocks * a.block_size;
-    const uint64_t group = a.blocks_per_group * a.block_size;
     o.fs_bytes = fs;
     if (fs > a.device_bytes) {
         o.detail = "the filesystem (" + std::to_string(fs) + " bytes) is larger than its device";
         return o;
     }
-    if (fs + group > a.device_bytes) {
+    o.reason.clear();
+    if (fs + a.block_size > a.device_bytes) {
         o.kind = Outcome::Kind::Full;
         o.detail = "the filesystem has " + bytes(fs) + " of the disk's " + bytes(a.device_bytes) + "; df /data " +
                    std::to_string(a.df_kib) + " KiB";
         return o;
     }
+    // resize2fs decides on a remainder smaller than a group
     o.kind = Outcome::Kind::Resize;
     o.detail = "the filesystem has " + bytes(fs) + " of the disk's " + bytes(a.device_bytes);
     return o;
@@ -346,14 +358,17 @@ Outcome resize_outcome(const Answer& probe, const Answer& a)
     o.kind = Outcome::Kind::Failed;
     if (!a.su_error.empty() || a.su_missing) {
         o.detail = "su did not give root: " + (a.su_missing ? std::string("no su") : a.su_error);
+        o.reason = kReasonNoRoot;
         return o;
     }
     if (!a.complete) {
         o.detail = "resize2fs's answer is incomplete";
+        o.reason = kReasonNoAnswer;
         return o;
     }
     const uint64_t fs = a.blocks * a.block_size;
     o.fs_bytes = fs;
+    o.reason = kReasonResize;
     if (a.resize_status != 0) {
         std::string last;
         for (size_t at = 0; at < a.resize_output.size();) {
@@ -377,15 +392,79 @@ Outcome resize_outcome(const Answer& probe, const Answer& a)
                    " after resize2fs";
         return o;
     }
+    if (fs == probe.blocks * probe.block_size) {
+        // resize2fs left out the rest, smaller than a group's metadata
+        o.kind = Outcome::Kind::Full;
+        o.reason.clear();
+        o.detail = "resize2fs left the filesystem at " + bytes(fs) + " of the disk's " + bytes(probe.device_bytes) +
+                   " (the rest is too small for a block group); df /data " + std::to_string(a.df_kib) + " KiB";
+        return o;
+    }
     if (a.df_kib <= probe.df_kib) {
         o.detail = "df /data shows " + std::to_string(a.df_kib) + " KiB after resize2fs, " +
                    std::to_string(probe.df_kib) + " KiB before";
         return o;
     }
     o.kind = Outcome::Kind::Grew;
+    o.reason.clear();
     o.detail = "from " + bytes(probe.blocks * probe.block_size) + " to " + bytes(fs) + "; df /data " +
                std::to_string(probe.df_kib) + " -> " + std::to_string(a.df_kib) + " KiB";
     return o;
+}
+
+JobResult run_job(Record r, uint64_t disk_bytes, const std::string& disk, const JobHost& host)
+{
+    std::string out, why;
+    bool answered = false;
+    for (int i = 0; i < kProbeTries && !answered && !host.cancelled(); i++) {
+        if (i && !host.pause(kProbeRetry)) return JobResult::Cancelled;
+        answered = host.shell(probe_command(), kProbeTimeout, &out, &why);
+        if (!answered && !host.cancelled()) host.log("probe try " + std::to_string(i + 1) + ": " + why);
+    }
+    if (host.cancelled()) return JobResult::Cancelled;
+    r.attempts++;
+    // a failed try: its error and kind, and the filesystem's size where
+    // measured (a measurement since the last resize2fs stays valid)
+    auto failed = [&](const std::string& error, const char* reason, uint64_t fs_bytes) {
+        r.error = error;
+        r.reason = reason;
+        if (fs_bytes) r.fs_bytes = fs_bytes;
+        host.save(record_text(r));
+        host.log("try " + std::to_string(r.attempts) + " of " + std::to_string(kMaxAttempts) + " failed: " + r.error +
+                 (r.attempts >= kMaxAttempts ? "; given up" : ""));
+        return JobResult::Failed;
+    };
+    auto finished = [&](JobResult result, const std::string& how) {
+        host.finish(r.backup);
+        host.log(how + "; the record and the copy from before it deleted");
+        return result;
+    };
+    if (!answered) return failed("the guest's adbd did not answer: " + why, kReasonNoAnswer, 0);
+    const Answer probe = parse_answer(out);
+    const Outcome p = probe_outcome(probe, disk_bytes, disk);
+    if (p.kind == Outcome::Kind::Full) return finished(JobResult::Full, "/data fills the disk already (" + p.detail + ")");
+    if (p.kind != Outcome::Kind::Resize) return failed(p.detail, p.reason.c_str(), p.fs_bytes);
+    // the try counts from here: a run that ends during resize2fs leaves it
+    // counted, resized, its filesystem unmeasured
+    r.resized = true;
+    r.error = "the run ended during resize2fs";
+    r.reason = kReasonInterrupted;
+    r.fs_bytes = 0;
+    if (!host.save(record_text(r))) return JobResult::NotSaved;
+    host.log("resize2fs " + probe.device + " (" + p.detail + ")");
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!host.shell(resize_command(probe.device), kResizeTimeout, &out, &why)) {
+        if (host.cancelled()) return JobResult::Cancelled;
+        return failed("resize2fs did not answer: " + why, kReasonNoAnswer, 0);
+    }
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    const Outcome done = resize_outcome(probe, parse_answer(out));
+    if (done.kind == Outcome::Kind::Grew)
+        return finished(JobResult::Grew, "/data grew (" + done.detail + " in " + std::to_string(ms) + " ms)");
+    if (done.kind == Outcome::Kind::Full)
+        return finished(JobResult::Full, "/data fills the disk already (" + done.detail + ")");
+    return failed(done.detail, done.reason.c_str(), done.fs_bytes);
 }
 
 }  // namespace van::runtime::android::grow
