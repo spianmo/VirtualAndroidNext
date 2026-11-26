@@ -1247,12 +1247,19 @@ def check_bluetooth_enable(logcat: str, props: str) -> int:
 
 
 def check_bluetooth_scan(logcat: str) -> int:
+    """A discovery that started and ran to its end (at least 10 s): the
+    adapter's discoveryStateChangeCallback states (API 35 on), or the
+    stack's device search, BTA_DM_API_SEARCH_EVT to BTA_DM_SEARCH_CMPL_EVT
+    (API 34, which logs no state at the stream's level)"""
     changes = []
     for line in read_text(logcat).splitlines():
         m = re.search(r"discoveryStateChangeCallback with state:(\d)", line)
+        if not m:
+            m = re.search(r"bta_dm_search_sm_execute: state:BTA_DM_SEARCH_\w+, event:BTA_DM_(API_SEARCH|SEARCH_CMPL)_EVT",
+                          line)
         t = logcat_time(line)
         if m and t is not None:
-            changes.append((t, int(m.group(1))))
+            changes.append((t, 1 if m.group(1) in ("1", "API_SEARCH") else 0))
     for i, (t, state) in enumerate(changes):
         if state != 1:
             continue

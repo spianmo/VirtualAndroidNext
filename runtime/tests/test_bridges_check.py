@@ -817,6 +817,15 @@ def main() -> int:
         no_mult = write(d, "props-nomult.txt", "[ro.build.version.sdk]: [37]\n")
         expect("bluetooth enable", 0, ["bluetooth-enable", bt_log, no_mult],
                "BLE 0.455 s, profiles 0.488 s; the stack's limit 4 s each, the least margin 3.512 s")
+        bt_search = write(d, "bt-search.txt", (
+            "11-27 00:18:47.277  1058  1175 I bluetooth: packages/modules/Bluetooth/system/bta/dm/bta_dm_main.cc:96 "
+            "bta_dm_search_sm_execute: state:BTA_DM_SEARCH_IDLE, event:BTA_DM_API_SEARCH_EVT[0x200]\n"
+            "11-27 00:19:00.097  1058  1175 I bluetooth: packages/modules/Bluetooth/system/bta/dm/bta_dm_main.cc:96 "
+            "bta_dm_search_sm_execute: state:BTA_DM_SEARCH_ACTIVE, event:BTA_DM_DISCOVERY_RESULT_EVT[0x207]\n"
+            "11-27 00:19:00.098  1058  1175 I bluetooth: packages/modules/Bluetooth/system/bta/dm/bta_dm_main.cc:96 "
+            "bta_dm_search_sm_execute: state:BTA_DM_SEARCH_ACTIVE, event:BTA_DM_SEARCH_CMPL_EVT[0x206]\n"))
+        expect("bluetooth scan (API 34: the stack's search)", 0, ["bluetooth-scan", bt_search],
+               "discovery: started, ended 12.8 s later (2 changes)")
         expect("bluetooth enable (API 33-36)", 0, ["bluetooth-enable", write(d, "bt-log-old.txt", BT_LOG_OLD), no_mult],
                "BLE 0.426 s, profiles 0.310 s; the stack's limit 4 s each")
         slow = write(d, "bt-slow.txt", BT_LOG.format(on="32.610 ", scan_end="41.197"))
