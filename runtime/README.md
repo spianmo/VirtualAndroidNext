@@ -215,10 +215,14 @@ snapshot is being taken or restored, or another guest runs it)`), and the
 boot thread lets go of it after the last run, before it reports `STOPPED`
 or `FAILED` (an embedder may prepare the instance as soon as it reads
 them), once no vCPU of the runs is left (a run whose vCPU never stopped
-keeps it for the process, as it keeps `kernel.log` open); `van-run` holds it while it runs (the kernel process
-does not inherit it). So the images library's prepare and snapshots refuse
-to write, take or restore an instance's storage while its guest runs
-(`src/instance.h`, `lock_instance()`; `runtime-config`).
+keeps it for the process, as it keeps `kernel.log` open). `van-run` holds it
+while it runs, and its kernel process holds it too: the spawn puts a copy of
+the lock's descriptor on descriptor 10, which stays across the kernel's exec
+at a guest reboot, so the instance stays locked until both have exited, also
+when `van-run` itself is killed (`src/instance_lock_spawn.h`). So the
+images library's prepare and snapshots refuse to write, take or restore an
+instance's storage while its guest runs (`src/instance.h`,
+`lock_instance()`; `runtime-config`).
 
 ## Interrupts (`van,uml-intc`)
 

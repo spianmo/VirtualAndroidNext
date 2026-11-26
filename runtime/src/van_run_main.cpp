@@ -56,6 +56,7 @@
 #include <vector>
 
 #include "instance.h"
+#include "instance_lock_spawn.h"
 #include "kernel_host_platform.h"
 #include "van/kernel_bridge.h"
 #include "van/kernel_host.h"
@@ -268,9 +269,11 @@ int main(int argc, char** argv)
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) return usage(why.c_str());
     logs = plan.logs;
-    // the instance's lock, held while van-run runs (images/README.md,
-    // Snapshots); the kernel process does not inherit it
-    if (van::runtime::lock_instance(plan.vm, &why) < 0) {
+    // the instance's lock, held while van-run runs and, on kKernelLockFd,
+    // by the kernel process (images/README.md, Snapshots;
+    // src/instance_lock_spawn.h)
+    const int instance_lock = van::runtime::lock_instance(plan.vm, &why);
+    if (instance_lock < 0) {
         std::fprintf(stderr, "van-run: %s\n", why.c_str());
         return 1;
     }
@@ -295,9 +298,14 @@ int main(int argc, char** argv)
     }
 
     // the kernel process: its own process group; standard output and error
-    // to kernel.log
+    // to kernel.log; the instance's lock on kKernelLockFd
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
+    if (van::runtime::add_lock_to_spawn(&fa, instance_lock, &why) < 0) {
+        std::fprintf(stderr, "van-run: %s\n", why.c_str());
+        posix_spawn_file_actions_destroy(&fa);
+        return 1;
+    }
     if (!use_stdin) posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
     const std::string kernel_log = logs + "/kernel.log";
     posix_spawn_file_actions_addopen(&fa, 1, kernel_log.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0644);

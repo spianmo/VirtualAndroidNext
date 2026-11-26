@@ -2,7 +2,11 @@
 //
 // The option file, boot.json (both formats, and as van_images writes it)
 // and the JSON reader under them; an instance's boot planned from them; the
-// instance's lock.
+// instance's lock, also held by van-run's kernel process.
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdlib>
@@ -12,6 +16,7 @@
 #include <vector>
 
 #include "../src/instance.h"
+#include "../src/instance_lock_spawn.h"
 #include "../src/json.h"
 #include "../src/kernel_cmdline.h"
 #include "check.h"
@@ -21,6 +26,8 @@
 #include "van/images/prepare.hpp"
 #include "van/images/snapshot.hpp"
 #endif
+
+extern char** environ;
 
 using namespace van::runtime;
 
@@ -530,4 +537,51 @@ TEST(instance_lock)
     CHECK_EQ(lock_instance(vm + "/missing", &err), -1);
     CHECK(err.find("cannot open") != std::string::npos);
     REQUIRE(std::system(("rm -rf '" + vm + "'").c_str()) == 0);
+}
+
+// van-run's kernel process holds the instance's lock too
+// (src/instance_lock_spawn.h): a process spawned with the file actions
+// keeps the instance locked after the spawner's descriptor is closed (as
+// when van-run is killed) and until it exits; also when the spawner's lock
+// is on kKernelLockFd itself
+TEST(instance_lock_kernel_process)
+{
+    for (int on_target = 0; on_target < 2; on_target++) {
+        char tmpl[] = "/tmp/van-instance-lock-XXXXXX";
+        REQUIRE(mkdtemp(tmpl) != nullptr);
+        const std::string vm = tmpl;
+        std::string err;
+        int fd = lock_instance(vm, &err);
+        REQUIRE(fd >= 0);
+        if (on_target) {
+            REQUIRE(dup2(fd, kKernelLockFd) == kKernelLockFd);
+            REQUIRE(fcntl(kKernelLockFd, F_SETFD, FD_CLOEXEC) == 0);
+            close(fd);
+            fd = kKernelLockFd;
+        }
+        posix_spawn_file_actions_t fa;
+        REQUIRE(posix_spawn_file_actions_init(&fa) == 0);
+        fd = add_lock_to_spawn(&fa, fd, &err);
+        REQUIRE(fd >= 0);
+        CHECK(fd != kKernelLockFd);
+        // a child as the kernel process is one: an exec, no wait for it
+        std::string sleep = "sleep", seconds = "60";
+        char* argv[] = {sleep.data(), seconds.data(), nullptr};
+        pid_t pid = -1;
+        REQUIRE(posix_spawnp(&pid, "sleep", &fa, nullptr, argv, environ) == 0);
+        posix_spawn_file_actions_destroy(&fa);
+        close(fd);
+        CHECK_EQ(lock_instance(vm, &err), -1);
+        CHECK(err.find("is in use") != std::string::npos);
+#if VAN_RUNTIME_TEST_IMAGES
+        CHECK(!van::images::InstanceLock::try_lock(vm).has_value());
+#endif
+        REQUIRE(kill(pid, SIGKILL) == 0);
+        int status = 0;
+        REQUIRE(waitpid(pid, &status, 0) == pid);
+        const int again = lock_instance(vm, &err);
+        CHECK(again >= 0);
+        close(again);
+        REQUIRE(std::system(("rm -rf '" + vm + "'").c_str()) == 0);
+    }
 }
