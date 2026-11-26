@@ -133,6 +133,12 @@ file, 64 MiB, `--files-apk`'s APK: the image's BasicDreams.apk); and
 `GuestKeyboardUITests`, the Simulator's run of it (with `--pinyin` and
 Apple's Pinyin the iPhone's current keyboard its composition checked);
 `app/README.md`, The guest on the iPhone) and
+`app/scripts/device-pause-test.sh <dir>` (Android paused in the
+background: `GuestPauseDeviceUITests` presses the home button for 60 s,
+the guest's adb silent in the background, the same boot after it, the
+boot clock on by the time away and the monotonic clock not; the session
+log's pause within 3.5 s, under 1% of a core over it in the background,
+and the resume) and
 `app/scripts/device-adb-network-test.sh build|run <dir>` (ADB over the
 network with the Mac's Google adb as the computer on the iPhone's Wi-Fi:
 a new key's prompt over a share sheet with its fingerprint, Deny shown as

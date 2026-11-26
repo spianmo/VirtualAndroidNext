@@ -120,7 +120,10 @@ final class GuestPauseTests: XCTestCase {
         XCTAssertFalse(c.paused, "resumed at once")
         try await eventually("resumed") { p.calls.count == 2 && lines.all.contains { $0.hasPrefix("resume:") } }
         XCTAssertEqual(p.calls, ["pause \(GuestPauseController.timeoutMs)", "resume"])
-        XCTAssertTrue(lines.all.contains { $0.hasPrefix("resume: Android resumed in ") && $0.contains("s paused") })
+        XCTAssertTrue(lines.all.contains {
+            $0.hasPrefix("resume: Android resumed in ") && $0.contains("s paused")
+                && $0.contains("% of a core) in ") && $0.contains("s in the background")
+        })
         XCTAssertEqual(changes, [true, false])
         // a second stay pauses again
         c.phaseChanged(.background)

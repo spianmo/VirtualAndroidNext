@@ -88,6 +88,9 @@ final class GuestPauseController {
     private var backgroundSince: Date?
     private var pausedAt: Date?
     private var cpuAtPause = 0.0
+    // the app left the background while paused (inactive on its way back):
+    // the pause's time and CPU time in the background end there
+    private var leftBackground: (at: Date, cpu: Double)?
 
     init(delay: Double = 2, tasks: GuestBackgroundTasks? = GuestPauseController.systemTasks()) {
         self.delay = delay
@@ -133,7 +136,11 @@ final class GuestPauseController {
             if pausing || paused { resume() }
             endBackgroundTask()
         case .inactive:
-            break
+            // on the way back from the background (Android still paused):
+            // the end of the pause's time in the background
+            if background, paused, leftBackground == nil {
+                leftBackground = (Date(), processCPUSeconds())
+            }
         }
     }
 
@@ -142,6 +149,7 @@ final class GuestPauseController {
     func runEnded() {
         pending?.cancel()
         pending = nil
+        leftBackground = nil
         if paused {
             onLog?("pause: the run ended while paused")
             setPaused(false)
@@ -215,8 +223,13 @@ final class GuestPauseController {
             setPaused(false)
             return
         }
-        let pausedFor = pausedAt.map { Date().timeIntervalSince($0) }
-        let cpuPaused = processCPUSeconds() - cpuAtPause
+        let now = Date(), cpuNow = processCPUSeconds()
+        let pausedFor = pausedAt.map { now.timeIntervalSince($0) }
+        // in the background: up to the app's leaving it (inactive), else now
+        let inBackground = pausedAt.map { (leftBackground?.at ?? now).timeIntervalSince($0) } ?? 0
+        let cpuInBackground = (leftBackground?.cpu ?? cpuNow) - cpuAtPause
+        let cpuPaused = cpuNow - cpuAtPause
+        leftBackground = nil
         let wasPaused = paused
         let t0 = Date()
         queue.async {
@@ -226,8 +239,10 @@ final class GuestPauseController {
                     let ms = Int((Date().timeIntervalSince(t0) * 1000).rounded())
                     if wasPaused, let pausedFor {
                         self.onLog?(String(format: "resume: Android resumed in %d ms after %.1f s paused; the "
-                                           + "process's CPU time over the pause %.3f s (%.2f%% of a core)", ms,
-                                           pausedFor, cpuPaused, pausedFor > 0 ? 100 * cpuPaused / pausedFor : 0))
+                                           + "process's CPU time over the pause %.3f s (%.2f%% of a core) in "
+                                           + "%.1f s in the background, %.3f s to the resume", ms, pausedFor,
+                                           cpuInBackground, inBackground > 0 ? 100 * cpuInBackground / inBackground : 0,
+                                           inBackground, cpuPaused))
                     } else {
                         self.onLog?("resume: Android resumed in \(ms) ms (back while it paused)")
                     }
