@@ -1029,7 +1029,8 @@ over the board's vsock (its port of the adb forward, 5555; the image sets
   `INSTALL_PARSE_FAILED_...` code, the package (the one of `pm list
   packages -f` that is new or has a new code path), its `versionName`
   (`dumpsys package`) and its dexopt status (`pm art dump`'s primary
-  ABI's `[status=...]`).
+  ABI's `[status=...]`; on Android 13, which has no `pm art`, the same
+  line of its `dumpsys package` Dexopt state).
 - Big APKs: installd ends dex2oat after 570 s whatever
   `ro.hw_timeout_multiplier` says, and on the iPhone's emulated CPU a
   large app's `speed-profile` compile (an APK with a baseline profile)

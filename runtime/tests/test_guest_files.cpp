@@ -21,9 +21,10 @@
 // kept going by its heartbeat, one that leaves something), free space, the
 // writes outside the storage refused; an install (the copy in
 // /data/local/tmp removed by the command's own rm, the package found by its
-// new path, its version; with the verify filter its option, and on API 34,
-// whose pm install has none, the package compiled with verify after it), a
-// refused one with pm's code;
+// new path, its version; with the verify filter its option, and on API 34
+// and 33, whose pm install has none, the package compiled with verify after
+// it, on 33 its status from the package's dump), a refused one with pm's
+// code;
 // a cancel from the progress, a stop of the run and a silent guest each
 // ending an operation within its bound; no run: refused at once. The
 // lanes, with the fake serving each connection on its own: listings, a
@@ -636,9 +637,18 @@ private:
             run_tail(tail);
             return rc(ok ? 0 : 1, pm_install);
         }
+        if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package" &&
+            std::find(w.begin(), w.end(), "Dexopt state:") != w.end()) {
+            // dumpsys package PKG | grep -A 3 'Dexopt state:'
+            return rc(0, "Dexopt state:\n  [" + w[2] + "]\n    path: /data/app/x/base.apk\n      arm64: [status=" +
+                             filter + "] [reason=install]\n");
+        }
         if (w.size() >= 3 && w[0] == "dumpsys" && w[1] == "package") {
             return rc(0, "    versionName=2.5.1\n");
         }
+        // pm art: Android 14's ART service
+        if (w.size() >= 4 && w[0] == "pm" && w[1] == "art" && std::atoi(sdk.c_str()) < 34)
+            return rc(255, "Unknown command: art\n");
         if (w.size() >= 4 && w[0] == "pm" && w[1] == "art" && w[2] == "dump") {
             return rc(0, "[" + w[3] + "]\n  path: /data/app/x/base.apk\n    arm64: [status=" + filter +
                              "] [reason=install] [primary-abi]\n");
@@ -1232,6 +1242,12 @@ TEST(operations_over_the_guest_vsock)
     adbd.compiled.clear();
     play(rig, adbd, [&] { ok = fs::install(host, "", 0, phased, &r); });
     CHECK(ok && r.dexopt == "run-from-apk" && adbd.compiled.empty());
+    // Android 13 (API 33): the same, its status from the package's dump
+    // (no pm art)
+    adbd.sdk = "33";
+    play(rig, adbd, [&] { ok = fs::install("", "/sdcard/Download/app.apk", fs::kInstallVerify, phased, &r); });
+    if (!ok) std::fprintf(stderr, "install on API 33: %s\n", r.message.c_str());
+    CHECK(ok && r.dexopt == "verify" && adbd.compiled.size() == 1u);
     adbd.sdk = "37";
     adbd.run_from_apk = false;
     adbd.pm_install = "Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected: Update version code 1 is older than current 2]\n";

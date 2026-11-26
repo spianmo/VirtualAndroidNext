@@ -995,8 +995,9 @@ typedef struct van_vm_install_result {
 	char version[128];	/* its versionName */
 	char code[128];		/* the installer's failure code (INSTALL_FAILED_...), or empty */
 	char message[1024];	/* pm install's text ("Success", "Failure [...]") or the runtime's reason */
-	/* the installed package's dexopt status (pm art dump: "verify",
-	 * "speed-profile", ...; "run-from-apk": dex2oat did not finish), or empty */
+	/* the installed package's dexopt status (pm art dump, on API 33 its
+	 * dumpsys package: "verify", "speed-profile", ...; "run-from-apk":
+	 * dex2oat did not finish), or empty */
 	char dexopt[64];
 } van_vm_install_result;
 

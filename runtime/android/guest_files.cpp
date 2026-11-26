@@ -1593,9 +1593,14 @@ bool install(const std::string& host, const std::string& guest_in, uint32_t flag
     }
     if (!r.package.empty()) {
         // its dexopt status (run-from-apk: dex2oat did not finish, as
-        // installd's time limit ends it)
+        // installd's time limit ends it): pm art is Android 14's ART
+        // service; Android 13's package dump has the same line in its
+        // Dexopt state
         std::string dump;
         if (run(op, "pm art dump " + quote(r.package), &dump, &why)) r.dexopt = parse_dexopt(dump);
+        if (r.dexopt.empty() &&
+            run(op, "dumpsys package " + quote(r.package) + " | grep -A 3 'Dexopt state:'", &dump, &why))
+            r.dexopt = parse_dexopt(dump);
     }
     return done(true);
 }
