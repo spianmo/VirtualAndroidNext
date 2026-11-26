@@ -1256,8 +1256,21 @@ request; an enroll touched with finger 1, half a second down and a second
 lifted, until it ends), and the guest's keyboard (`VAN_BRIDGES_KEYBOARD`:
 default, host or guest at the start, as `van_vm_start()` gives it; each
 new content of `VAN_BRIDGES_KEYBOARD_FILE` a live change, as
-`van_vm_set_keyboard()` makes it); its callbacks keep vm.h's rules (no
-I/O: its feeder thread writes their lines). The bridges boot test
+`van_vm_set_keyboard()` makes it), and the host's Bluetooth LE central
+(unless `VAN_BRIDGES_BLUETOOTH=off`, the app's switch off: then none, the
+controller without a radio) with two peripherals while the guest scans,
+advertised every 200 ms: "VAN Pulse" (connectable: the Heart Rate service
+and a 128-bit test service, TX power, manufacturer data, so its name and
+that data spill into the scan response) and a beacon (not connectable,
+manufacturer data only); VAN Pulse connects 300 ms after the guest asks,
+with its database (Heart Rate Measurement notifying, Body Sensor Location
+1, the Heart Rate Control Point taking 1 and refusing anything else with
+the service's 0x80, the test characteristic of 100 bytes at first, then
+what the guest wrote, with a User Description), every GATT request
+answered from its feeder thread and a measurement notified every second
+while notifications are on; a connection to the beacon fails; its
+callbacks keep vm.h's rules (no I/O: its feeder thread writes their
+lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
@@ -1279,6 +1292,26 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   controller's port once and never closed it; at the run's end (the offs
   stage) the controller's counts show the stack's enable and an inquiry
   that ended;
+- bluetooth-le (with `--bluetooth on`, the default; `--bluetooth off`
+  boots with the synthetic host's Bluetooth off and leaves this stage out
+  of the default stages): the BLE probe (`tests/bridges/bleprobe`: an
+  instrumentation of Android's own Bluetooth API, built by
+  `build-probe.py` with the Android SDK, the generated APK checked in as
+  `bleprobe.apk.b64`), installed on the fresh instance with its Bluetooth
+  permissions granted and removed after the stage, scans 15 s and finds
+  both peripherals (one connectable); then on VAN Pulse it connects, sets
+  the MTU (247: the host's), discovers the services, reads Body Sensor
+  Location and the 100-byte test value (a long read), writes the Control
+  Point (taken, and refused with the peripheral's own 0x80), writes 300
+  bytes (a prepared write) and reads them back, gets 3 notifications of
+  the Heart Rate Measurement, turns them off and disconnects, each step
+  `ok`; the synthetic host's lines show each of these answered (the 300
+  bytes as one write and one read) and the runtime's log the host's scan
+  and the connection on and off; the Bluetooth HAL and app are the same
+  processes and the crash log has no Bluetooth crash; at the run's end
+  (the offs stage) the controller's LE counts show the scan, the
+  connection, the ATT requests and notifications, and the host's scan and
+  connection are not left on;
 - camera: `vendor.qemu.sf.fake_camera` is `none`; the ranchu provider
   (its VINTF instance) has 1 device and Google's 0; Camera2, with its
   camera and location permissions granted and its first-run prompt
@@ -1463,7 +1496,13 @@ unresolved name or another address, a network not or only partially
 validated, a captive portal mode other than 0; a `VALIDATED` of a
 request is not the network's; the keyboard's: a field that did not ask,
 the wrong state either way, no LatinIME window, another value or writer
-of the setting); `runtime-vm-host` (unit) checks `copy_host()` (version
+of the setting; the BLE probe's: too few devices, none connectable, a
+failed step, a step not reached, no result; the host's side: a write not
+whole, a refused database, no runtime lines; the LE counts: too few
+notifications, none; a Bluetooth connection left on at the run's end);
+`runtime-bleprobe` (tooling) the probe's generated APK: the APK its
+digests name, of the sources they name, a zip with its manifest
+(package, Bluetooth permissions, instrumentation) and its dex, signed; `runtime-vm-host` (unit) checks `copy_host()` (version
 1's struct without `vibrate`, version 2's without `fingerprint_request`,
 version 3's without `keyboard`, a keyboard past the guest's refused,
 version 4's without `bluetooth`, a `bluetooth` of 2 or of 1 without its

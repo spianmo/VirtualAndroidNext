@@ -21,11 +21,28 @@
 #            completion), each step of the adapter's start within the
 #            stack's limit (4 s with the app's defaults; the least margin
 #            printed); a scan (Settings' pairing page) starts and runs to
-#            its end, the inquiry's 12.8 s, with nothing found; then, 5
+#            its end, the inquiry's 12.8 s (classic finds nothing); then, 5
 #            minutes after boot completion, still on, the same HAL and app
 #            processes, no Bluetooth tombstone, FORTIFY abort, init
 #            restart, "keeps stopping" or ANR dialog, and the controller's
 #            port opened once and never closed
+#   bluetooth-le
+#            (with --bluetooth on, the default: the synthetic host's LE
+#            central with VAN Pulse and a beacon, tests/bridges/
+#            test_host.cpp) the BLE probe (tests/bridges/bleprobe, an
+#            instrumentation installed on the fresh instance with its
+#            Bluetooth permissions granted, removed after it) scans with
+#            Android's own API and finds both peripherals (one
+#            connectable), then on VAN Pulse connects, sets the MTU,
+#            discovers the services, reads Body Sensor Location and the
+#            100-byte test value (a long read), writes the Control Point
+#            (accepted, and refused with the peripheral's 0x80), writes 300
+#            bytes (a prepared write) and reads them back, gets 3
+#            notifications of the Heart Rate Measurement, turns them off
+#            and disconnects; the synthetic host's lines show each of
+#            these answered and the runtime's the host's scan and
+#            connection on and off; the Bluetooth HAL and app are the same
+#            processes, with no crash
 #   camera   vendor.qemu.sf.fake_camera is none; dumpsys media.camera: the
 #            ranchu provider (its VINTF instance) has 1 device, Google's
 #            emulated camera 0; Camera2 (the CAMERA and location
@@ -202,14 +219,21 @@
 #            ended the request (one "none" at the host after the stop) and
 #            nothing the run turned on is left on (runtime.log; also its
 #            sound card's counts); after the bluetooth stage, the
-#            controller's counts at the run's end show an inquiry it ended;
-#            it ends the run, so it is last
+#            controller's counts at the run's end show an inquiry it ended,
+#            after the bluetooth-le stage its LE counts the stage's scan,
+#            connection, ATT requests and notifications, and nothing of the
+#            host's Bluetooth is left on; it ends the run, so it is last
 #
 #   android-bridges-test.sh (--work <kernel work dir> | --kernel <freestanding image>)
 #                           --launcher <van-run-bridges> --image <installed image dir>
 #                           --vanimg <vanimg> --gfx <libvan_gfx.so> [--vcpus N] [--low-window]
 #                           [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #                           [--stages "<names>"] [--keyboard default|host|guest]
+#                           [--bluetooth on|off]
+#
+# --bluetooth off: the synthetic host offers no LE central
+# (VAN_BRIDGES_BLUETOOTH=off), as the app's Bluetooth switch off: the
+# controller has no radio, and the default stages leave out bluetooth-le.
 #
 # --work builds the freestanding kernel there as android-boot-test.sh
 # --freestanding does (its kernel-src from the series). Aarch64 Linux with
@@ -224,10 +248,11 @@ export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 check="$here/bridges/bridges-check.py"
-usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest]"
+usage="usage: android-bridges-test.sh (--work <dir> | --kernel <image>) --launcher <van-run-bridges> --image <dir> --vanimg <file> --gfx <file> [--vcpus N] [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--stages \"<names>\"] [--keyboard default|host|guest] [--bluetooth on|off]"
 work= kernel= launcher= image= vanimg= gfx= selinux=enforcing timeout_s=2400 scratch=${VAN_TEST_SCRATCH:-}
-vcpus=4 low_window=0 stages="bluetooth camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem uwb health offs"
-keyboard=default
+vcpus=4 low_window=0 stages="bluetooth bluetooth-le camera sensors gps battery audio-out audio-in wifi webview-net vibrate keyboard fingerprint modem uwb health offs"
+stages_given=0
+keyboard=default bluetooth=on
 while [ $# -gt 0 ]; do
 	case $1 in
 	--work) work=$2; shift 2 ;;
@@ -241,7 +266,8 @@ while [ $# -gt 0 ]; do
 	--selinux) selinux=$2; shift 2 ;;
 	--timeout) timeout_s=$2; shift 2 ;;
 	--scratch) scratch=$2; shift 2 ;;
-	--stages) stages=$2; shift 2 ;;
+	--stages) stages=$2; stages_given=1; shift 2 ;;
+	--bluetooth) bluetooth=$2; shift 2 ;;
 	--keyboard) keyboard=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
@@ -253,8 +279,17 @@ case $vcpus in ''|*[!0-9]*|0) echo "$usage" >&2; exit 2 ;; esac
 case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $selinux in enforcing|permissive) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $keyboard in default|host|guest) ;; *) echo "$usage" >&2; exit 2 ;; esac
+case $bluetooth in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
+if [ "$bluetooth" = off ]; then
+	if [ "$stages_given" -eq 0 ]; then
+		stages=${stages/bluetooth-le /}
+	elif case " $stages " in *" bluetooth-le "*) true ;; *) false ;; esac; then
+		echo "android-bridges-test: bluetooth-le needs --bluetooth on" >&2
+		exit 2
+	fi
+fi
 for s in $stages; do
-	case $s in camera|sensors|gps|battery|bluetooth|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|uwb|health|offs) ;;
+	case $s in camera|sensors|gps|battery|bluetooth|bluetooth-le|audio-out|audio-in|wifi|webview-net|vibrate|keyboard|fingerprint|modem|uwb|health|offs) ;;
 	*) echo "android-bridges-test: no stage $s" >&2; exit 2 ;;
 	esac
 done
@@ -324,6 +359,7 @@ rm -f "$stop_file" "$battery_hold" "$finger_file" "$keyboard_file"
 # stages
 has battery || : >"$battery_hold"
 start=$(date +%s)
+VAN_BRIDGES_BLUETOOTH=$bluetooth \
 VAN_BRIDGES_STOP_FILE=$stop_file VAN_BRIDGES_STOP_WAIT=$timeout_s VAN_BRIDGES_BATTERY_HOLD=$battery_hold \
 	VAN_BRIDGES_FINGER_FILE=$finger_file VAN_BRIDGES_KEYBOARD=$keyboard \
 	VAN_BRIDGES_KEYBOARD_FILE=$keyboard_file __EGL_VENDOR_LIBRARY_FILENAMES=$mesa \
@@ -435,7 +471,7 @@ if has vibrate; then
 	overlay_snapshot &
 	snapshotting=$!
 fi
-say "sys.boot_completed=1 $(( $(date +%s) - start )) s after launch ($vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux, keyboard $keyboard)"
+say "sys.boot_completed=1 $(( $(date +%s) - start )) s after launch ($vcpus vCPUs$([ "$low_window" -eq 0 ] || echo ', low window'), $selinux, keyboard $keyboard, bluetooth $bluetooth)"
 grep '^van-rt: android: host peripherals: ' "$logs/runtime.log" | head -n 1 | sed 's/^van-rt: /android-bridges-test: /' ||
 	fail "the runtime took no host peripherals"
 want=Enforcing
@@ -709,6 +745,54 @@ stage_bluetooth() {
 		"$out/bt-windows.txt" "$out/bt-props-end.txt" "$logs/runtime.log" --pids "$pids" "$(bt_pids)" ||
 		fail "Bluetooth 5 minutes after boot completion"
 	say "bluetooth: PASS"
+}
+
+# The BLE probe (tests/bridges/bleprobe): am instrument with these
+# arguments, its output into the file, up to $3 s
+ble_probe() {
+	timeout $(($3 + 60)) python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+		--timeout "$3" shell "am instrument -w -r $1 org.virtualandroidnext.bleprobe/.Probe" </dev/null >"$2" \
+		2>"$scratch/adb.err" || fail "the BLE probe: $(tr '\n' ' ' <"$scratch/adb.err")"
+}
+
+stage_bluetooth_le() {
+	local t pids
+	t=$((booted + 120))
+	until adb 'dumpsys bluetooth_manager' >"$out/ble-on.txt" &&
+		python3 -I -B "$check" bluetooth-on "$out/ble-on.txt" >"$out/ble-on.check" 2>&1; do
+		alive
+		before "$t" || { cat "$out/ble-on.check"; fail "Bluetooth is not on within 120 s of boot completion"; }
+		sleep 5
+	done
+	pids=$(bt_pids)
+	base64 -d "$here/bridges/bleprobe/bleprobe.apk.b64" >"$out/bleprobe.apk"
+	timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 120 \
+		push "$out/bleprobe.apk" /data/local/tmp/bleprobe.apk </dev/null >/dev/null 2>"$scratch/adb.err" ||
+		fail "the BLE probe's push: $(tr '\n' ' ' <"$scratch/adb.err")"
+	adb 'pm install -g -r /data/local/tmp/bleprobe.apk' >"$out/ble-install.txt"
+	grep -q '^Success' "$out/ble-install.txt" || fail "the BLE probe's install: $(tr '\n' ' ' <"$out/ble-install.txt")"
+	# the scan: VAN Pulse (connectable) and the beacon, counts only
+	ble_probe "-e mode scan -e scan_ms 15000" "$out/ble-scan.txt" 120
+	python3 -I -B "$check" ble-probe "$out/ble-scan.txt" --mode scan --devices 2 --connectable 1 ||
+		fail "the guest's LE scan"
+	# VAN Pulse end to end
+	ble_probe "-e name 'VAN Pulse'" "$out/ble-gatt.txt" 300
+	python3 -I -B "$check" ble-probe "$out/ble-gatt.txt" --mode gatt || fail "the guest's GATT client on VAN Pulse"
+	# the host's side (the feeder writes its lines within a second)
+	t=$(( $(date +%s) + 10 ))
+	until python3 -I -B "$check" ble-host "$logs/kernel.log" "$logs/runtime.log" >"$out/ble-host.check" 2>&1; do
+		alive
+		before "$t" || { cat "$out/ble-host.check"; fail "the host's LE central"; }
+		sleep 1
+	done
+	cat "$out/ble-host.check"
+	adb 'logcat -b crash -d' >"$out/ble-crash.txt"
+	[ "$(bt_pids)" = "$pids" ] || fail "the Bluetooth HAL or app is not the same process ($pids, now $(bt_pids))"
+	if grep -E 'Process: com\.android\.bluetooth|Cmdline: \S*bluetooth' "$out/ble-crash.txt" >"$out/ble-crash.found"; then
+		fail "a Bluetooth crash: $(head -n 1 "$out/ble-crash.found")"
+	fi
+	adb 'pm uninstall org.virtualandroidnext.bleprobe; rm -f /data/local/tmp/bleprobe.apk' >/dev/null
+	say "bluetooth-le: PASS"
 }
 
 stage_vibrate() {
@@ -1587,6 +1671,9 @@ stage_offs() {
 	say "offs: the open fingerprint request: heard $(requests_since "$k0"), ended at the run's end"
 	if has bluetooth; then
 		python3 -I -B "$check" bluetooth-counts "$logs/runtime.log" || fail "the Bluetooth controller's counts"
+	fi
+	if has bluetooth-le; then
+		python3 -I -B "$check" bluetooth-le-counts "$logs/runtime.log" || fail "the Bluetooth controller's LE counts"
 	fi
 	grep -a -h "van-run-bridges: \(stop requested\|camera 0 stop\|location off\|sensor [0-9]* off\|vibrate 0 ms\|audio \(in\|out\) off\)" \
 		"$logs/kernel.log" | awk '!seen[$0]++' | sed 's/^/android-bridges-test: host: /' | head -n 12

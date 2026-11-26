@@ -22,7 +22,12 @@ ran to its end (and one cancelled at once, none), Bluetooth 5 minutes on,
 a oneshot service's exit no restart (and a HAL started again, a
 tombstone, a FORTIFY abort, an init restart, a "keeps stopping" dialog,
 the port closed, Bluetooth off), the controller's counts (and no inquiry
-ended, none at all); the offs of a run that
+ended, none at all); the BLE probe's scan counts and GATT steps (and too
+few devices, none connectable, a failed step, a step not reached, no
+result), the synthetic host's side of them (and a missing answer, a
+refused database), the LE counts (and too few notifications, none); the
+host's Bluetooth scan and connection off at the run's end (and a
+connection left on); the offs of a run that
 ended, by the guest and at the run's end (and an off wanted at the run's
 end that the guest made, a camera left on, a run that did not end, a
 vibration stopped at the run's end, or not); the
@@ -288,6 +293,50 @@ BT_LOG = """11-24 02:24:21.508  1181  1181 I BluetoothAdapterState: OFF : State 
 
 BT_COUNTS = ("van-rt: android: bluetooth: 132 commands (1 unknown, the last 0xfd53), 3 resets, {inq} inquiries "
              "({ended} ended), 0 pages, 134 events (0 dropped), 0 data packets dropped\n")
+
+BLE_SCAN = ("INSTRUMENTATION_STATUS: step=scan ok devices={devices} connectable={conn} named=1 services=1 "
+            "manufacturer=2 service_data=0\r\nINSTRUMENTATION_STATUS_CODE: 0\r\n"
+            "INSTRUMENTATION_RESULT: result=ok\r\nINSTRUMENTATION_CODE: -1\r\n")
+BLE_STEPS = ("scan", "connect", "mtu", "services", "read", "long-read", "write", "write-error", "long-write",
+             "notify", "notify-off", "disconnect")
+
+
+def ble_gatt(fail: str = "", stop: str = "", result: str = "ok") -> str:
+    out = []
+    for step in BLE_STEPS:
+        if step == stop:
+            break
+        out.append(f"INSTRUMENTATION_STATUS: step={step} {'fail x' if step == fail else 'ok'}\r\n"
+                   "INSTRUMENTATION_STATUS_CODE: 0\r\n")
+    if result:
+        out.append(f"INSTRUMENTATION_RESULT: result={result}\r\nINSTRUMENTATION_CODE: -1\r\n")
+    return "".join(out)
+
+
+BLE_KERNEL = """van-run-bridges: bluetooth: scan on (active)
+van-run-bridges: bluetooth: connect VAN Pulse on
+van-run-bridges: bluetooth: VAN Pulse connected, its database pushed (8 attributes)
+van-run-bridges: bluetooth: answered read 3 (0 bytes): error 0x00, 1 bytes
+van-run-bridges: bluetooth: answered read 5 (0 bytes): error 0x00, 100 bytes
+van-run-bridges: bluetooth: answered write 4 (1 bytes): error 0x00, 0 bytes
+van-run-bridges: bluetooth: answered write 4 (1 bytes): error 0x80, 0 bytes
+van-run-bridges: bluetooth: answered write 5 (300 bytes): error 0x00, 0 bytes
+van-run-bridges: bluetooth: answered read 5 (0 bytes): error 0x00, 300 bytes
+van-run-bridges: bluetooth: answered notify-on 1 (0 bytes): error 0x00, 0 bytes
+van-run-bridges: bluetooth: notification 1
+van-run-bridges: bluetooth: notification 2
+van-run-bridges: bluetooth: notification 3
+van-run-bridges: bluetooth: answered notify-off 1 (0 bytes): error 0x00, 0 bytes
+van-run-bridges: bluetooth: connect VAN Pulse off
+"""
+BLE_RT = """van-rt: android: host bluetooth scan on (active)
+van-rt: android: host bluetooth connect 345298121573 on
+van-rt: android: host bluetooth connect 345298121573 off
+van-rt: android: host bluetooth scan off
+"""
+BT_LE_COUNTS = ("van-rt: android: bluetooth: LE: 3 scans, 140 reports (12 AD structures dropped), 1 connects "
+                "(1 connected, 0 failed), 1 disconnections, 60 ACL packets in, 70 out, 40 ATT ({host} to the host, "
+                "1 errors), {notes} notifications, 0 pairings refused\n")
 
 RUNTIME_LOG = """van-rt: android: host peripherals: sensors 0x87, location 1, 1 cameras, audio 0x3, network 0
 van-rt: board: API 37, profile x
@@ -672,6 +721,37 @@ def main() -> int:
                ["bluetooth-counts", write(d, "bt-counts0.log", BT_COUNTS.format(inq=1, ended=0))], "no inquiry ended")
         expect("bluetooth counts: none", 1, ["bluetooth-counts", rt_open], "no counts")
 
+        # Bluetooth LE through the host's central
+        expect("ble scan", 0, ["ble-probe", write(d, "ble-scan.txt", BLE_SCAN.format(devices=2, conn=1)), "--mode",
+                               "scan", "--devices", "2", "--connectable", "1"], "2 devices, 1 connectable")
+        expect("ble scan: too few", 1, ["ble-probe", write(d, "ble-scan1.txt", BLE_SCAN.format(devices=1, conn=1)),
+                                        "--mode", "scan", "--devices", "2"], "found 1 devices")
+        expect("ble scan: none connectable", 1, ["ble-probe", write(d, "ble-scan0.txt",
+                                                 BLE_SCAN.format(devices=2, conn=0)), "--mode", "scan",
+                                                 "--connectable", "1"], "0 connectable")
+        expect("ble gatt", 0, ["ble-probe", write(d, "ble-gatt.txt", ble_gatt()), "--mode", "gatt"], "disconnect ok")
+        expect("ble gatt: a failed step", 1, ["ble-probe", write(d, "ble-gatt-f.txt",
+                                              ble_gatt(fail="long-write", result="fail long-write: read back")),
+                                              "--mode", "gatt"], "step long-write: fail x")
+        expect("ble gatt: a step not reached", 1, ["ble-probe", write(d, "ble-gatt-s.txt",
+                                                   ble_gatt(stop="notify", result="fail notify: 0 notifications")),
+                                                   "--mode", "gatt"], "notify: not reached")
+        expect("ble gatt: no result", 1, ["ble-probe", write(d, "ble-gatt-n.txt", ble_gatt(stop="mtu", result="")),
+                                          "--mode", "gatt"], "did not finish")
+        ble_rt = write(d, "ble-rt.log", BLE_RT)
+        expect("ble host", 0, ["ble-host", write(d, "ble-kernel.log", BLE_KERNEL), ble_rt], "3 notifications (1)")
+        expect("ble host: no long write", 1, ["ble-host", write(d, "ble-kernel-w.log", BLE_KERNEL.replace(
+            "answered write 5 (300 bytes)", "answered write 5 (182 bytes)")), ble_rt], "300 bytes written whole")
+        expect("ble host: a refused database", 1, ["ble-host", write(d, "ble-kernel-d.log", BLE_KERNEL.replace(
+            "(8 attributes)", "(8 attributes): refused")), ble_rt], "connected with its database")
+        expect("ble host: no runtime lines", 1, ["ble-host", write(d, "ble-kernel2.log", BLE_KERNEL), rt_open],
+               "the runtime's connect on")
+        expect("ble counts", 0, ["bluetooth-le-counts", write(d, "ble-counts.log",
+                                                              BT_LE_COUNTS.format(host=20, notes=5))], "5 notifications")
+        expect("ble counts: too few notifications", 1, ["bluetooth-le-counts", write(d, "ble-counts2.log",
+                                                        BT_LE_COUNTS.format(host=20, notes=2))], "3 notifications")
+        expect("ble counts: none", 1, ["bluetooth-le-counts", rt_open], "no LE counts")
+
         offs = write(d, "rt.log", RUNTIME_LOG.format(middle=(
             "van-rt: android: host location off\n"
             "van-rt: android: host camera 0 stopped: 3000 frames pushed (0 dropped), 2900 read\n")))
@@ -693,6 +773,20 @@ def main() -> int:
         expect("offs with the vibration at the run's end", 0, ["offs", vib, "--at-end", "vibration"], "still on: []")
         expect("offs without the vibration's off", 1, ["offs", offs, "--at-end", "vibration"],
                "vibration was not turned off")
+        bt = write(d, "rt-bt.log", RUNTIME_LOG.format(middle=(
+            "van-rt: android: host location off\n"
+            "van-rt: android: host camera 0 stopped: 3000 frames pushed (0 dropped), 2900 read\n"
+            "van-rt: android: host bluetooth scan on (active)\n"
+            "van-rt: android: host bluetooth connect 7 on\n"
+            "van-rt: android: host bluetooth scan off at the run's end\n"
+            "van-rt: android: host bluetooth connect 7 off at the run's end\n")))
+        expect("offs with Bluetooth off at the run's end", 0, ["offs", bt, "--at-end", "bluetooth scan"],
+               "still on: []")
+        bt_left = write(d, "rt-bt-left.log", RUNTIME_LOG.format(middle=(
+            "van-rt: android: host location off\n"
+            "van-rt: android: host camera 0 stopped: 3000 frames pushed (0 dropped), 2900 read\n"
+            "van-rt: android: host bluetooth connect 7 on\n")))
+        expect("offs: a Bluetooth connection left on", 1, ["offs", bt_left], "bluetooth connect 7")
 
         # the guest's keyboard
         shown = write(d, "ime-shown.txt", input_method(True, True, True))

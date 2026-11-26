@@ -77,7 +77,7 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
     bridges-check.py bluetooth-scan <logcat>
         a discovery started (discoveryStateChangeCallback state 1) and
         ended (state 0) at least 10 s later: its inquiry ran to its end
-        (12.8 s), with no device found
+        (12.8 s; the classic inquiry finds nothing)
     bridges-check.py bluetooth-end <dumpsys bluetooth_manager> <logcat> <crash log>
                                    <dumpsys window> <getprop> <runtime.log>
                                    --pids <before> <after>
@@ -91,6 +91,25 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         the controller's counts at the run's end: at least 50 commands
         answered, at most 2 unknown (the vendor capabilities of each
         enable), an inquiry ended with Inquiry Complete
+    bridges-check.py ble-probe <am instrument output> --mode scan|gatt [--devices N] [--connectable N]
+        the BLE probe's run (tests/bridges/bleprobe, its "INSTRUMENTATION_
+        STATUS: step=<step> ..." and "INSTRUMENTATION_RESULT: result=..."
+        lines): result ok; scan: its counts at least --devices devices and
+        --connectable connectable ones; gatt: every step ok (scan, connect,
+        mtu, services, read, long-read, write, write-error, long-write,
+        notify, notify-off, disconnect)
+    bridges-check.py ble-host <kernel.log> <runtime.log>
+        the synthetic host's side of the gatt run (its "van-run-bridges:
+        bluetooth: ..." lines): its scan on (active), VAN Pulse asked for and
+        connected with its database, Body Sensor Location and the test
+        value read, the Control Point written (accepted and refused with
+        0x80), the 300 bytes written whole and read back, notifications on,
+        at least 3 sent and off, the guest's disconnect; and the runtime's
+        lines of the host's scan and connection on and off
+    bridges-check.py bluetooth-le-counts <runtime.log>
+        the controller's LE counts at the run's end: a scan, at least 10
+        reports, a connection, at least 10 ATT requests (8 to the host, an
+        error), 3 notifications and 10 ACL packets in
     bridges-check.py audio-out <probe output> <speaker lines> [--flinger <dumpsys>] [--logcat <log>]
         the guest probe's AAudio playback (its line "probe: play rate R
         channels C frames F xruns X result T") played at least 3 s of
@@ -935,6 +954,120 @@ def check_bluetooth_counts(path: str) -> int:
     return rc
 
 
+# ---- Bluetooth LE (the host's central) ----
+
+BLE_GATT_STEPS = ("scan", "connect", "mtu", "services", "read", "long-read", "write", "write-error", "long-write",
+                  "notify", "notify-off", "disconnect")
+
+
+def instrumentation(text: str) -> tuple[dict[str, str], str | None]:
+    """am instrument -r: the steps (step=<name> <what>) and the result"""
+    steps: dict[str, str] = {}
+    result = None
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        m = re.match(r"^INSTRUMENTATION_STATUS: step=(\S+) ?(.*)$", line)
+        if m:
+            steps[m.group(1)] = m.group(2)
+            continue
+        m = re.match(r"^INSTRUMENTATION_RESULT: result=(.*)$", line)
+        if m:
+            result = m.group(1)
+    return steps, result
+
+
+def check_ble_probe(path: str, mode: str, devices: int, connectable: int) -> int:
+    text = read_text(path)
+    steps, result = instrumentation(text)
+    for name, what in steps.items():
+        say(f"probe: {name} {what}")
+    if result is None:
+        tail = " | ".join(text.strip().splitlines()[-3:])
+        say(f"FAIL: the probe did not finish (no result): {tail}")
+        return 1
+    rc = 0
+    if result != "ok":
+        say(f"FAIL: the probe: {result}")
+        rc = 1
+    if mode == "scan":
+        counts = dict(re.findall(r"(\w+)=(\d+)", steps.get("scan", "")))
+        found = int(counts.get("devices", "0"))
+        conn = int(counts.get("connectable", "0"))
+        say(f"scan: {found} devices, {conn} connectable")
+        if not steps.get("scan", "").startswith("ok") or found < devices or conn < connectable:
+            say(f"FAIL: the scan found {found} devices ({conn} connectable), not {devices} ({connectable})")
+            rc = 1
+        return rc
+    for name in BLE_GATT_STEPS:
+        if not steps.get(name, "").startswith("ok"):
+            say(f"FAIL: the probe's step {name}: {steps.get(name, 'not reached')}")
+            rc = 1
+    return rc
+
+
+BLE_HOST = (
+    (r"^van-run-bridges: bluetooth: scan on \(active\)$", "the host's scan on (active)"),
+    (r"^van-run-bridges: bluetooth: connect VAN Pulse on$", "VAN Pulse asked for"),
+    (r"^van-run-bridges: bluetooth: VAN Pulse connected, its database pushed \(8 attributes\)$",
+     "VAN Pulse connected with its database"),
+    (r"^van-run-bridges: bluetooth: answered read 3 \(0 bytes\): error 0x00, 1 bytes$", "Body Sensor Location read"),
+    (r"^van-run-bridges: bluetooth: answered read 5 \(0 bytes\): error 0x00, 100 bytes$", "the test value read"),
+    (r"^van-run-bridges: bluetooth: answered write 4 \(1 bytes\): error 0x00", "the Control Point written"),
+    (r"^van-run-bridges: bluetooth: answered write 4 \(1 bytes\): error 0x80", "the Control Point's refusal"),
+    (r"^van-run-bridges: bluetooth: answered write 5 \(300 bytes\): error 0x00", "300 bytes written whole"),
+    (r"^van-run-bridges: bluetooth: answered read 5 \(0 bytes\): error 0x00, 300 bytes$", "300 bytes read back"),
+    (r"^van-run-bridges: bluetooth: answered notify-on 1 ", "notifications on"),
+    (r"^van-run-bridges: bluetooth: notification 3$", "3 notifications"),
+    (r"^van-run-bridges: bluetooth: answered notify-off 1 ", "notifications off"),
+    (r"^van-run-bridges: bluetooth: connect VAN Pulse off$", "the guest's disconnect"),
+)
+BLE_RUNTIME = (
+    (r"^van-rt: android: host bluetooth scan on \(active\)$", "the runtime's scan on"),
+    (r"^van-rt: android: host bluetooth connect \d+ on$", "the runtime's connect on"),
+    (r"^van-rt: android: host bluetooth connect \d+ off$", "the runtime's connect off"),
+)
+
+
+def check_ble_host(kernel_log: str, runtime_log: str) -> int:
+    rc = 0
+    for text, wants in ((read_text(kernel_log), BLE_HOST), (read_text(runtime_log), BLE_RUNTIME)):
+        for pattern, what in wants:
+            n = len(re.findall(pattern, text, re.M))
+            if n:
+                say(f"host: {what} ({n})")
+            else:
+                say(f"FAIL: host: no line of {what}")
+                rc = 1
+    return rc
+
+
+BT_LE_COUNTS = re.compile(r"^van-rt: android: bluetooth: LE: (\d+) scans, (\d+) reports \((\d+) AD structures "
+                          r"dropped\), (\d+) connects \((\d+) connected, (\d+) failed\), (\d+) disconnections, "
+                          r"(\d+) ACL packets in, (\d+) out, (\d+) ATT \((\d+) to the host, (\d+) errors\), "
+                          r"(\d+) notifications, (\d+) pairings refused", re.M)
+
+
+def check_bluetooth_le_counts(path: str) -> int:
+    m = BT_LE_COUNTS.search(read_text(path))
+    if not m:
+        say(f"FAIL: {path} has no LE counts of the Bluetooth controller (its stop)")
+        return 1
+    say(m.group(0)[len("van-rt: android: "):])
+    v = [int(x) for x in m.groups()]
+    scans, reports, connected, acl_in, att, to_host, errors, notifications = (v[0], v[1], v[4], v[7], v[9], v[10],
+                                                                               v[11], v[12])
+    want = (("a scan", scans >= 1), ("10 reports", reports >= 10), ("a connection", connected >= 1),
+            ("10 ACL packets in", acl_in >= 10), ("10 ATT requests", att >= 10),
+            ("8 of them to the host", to_host >= 8), ("an ATT error", errors >= 1),
+            ("3 notifications", notifications >= 3))
+    rc = 0
+    for what, ok in want:
+        if not ok:
+            say(f"FAIL: the LE counts lack {what}")
+            rc = 1
+    return rc
+
+
 # ---- audio ----
 
 SPEAKER_RMS_MIN = 30.0
@@ -1084,6 +1217,8 @@ ON_OFF = [
     (re.compile(r"^van-rt: android: host camera (\d+) stopped"), "camera", False),
     (re.compile(r"^van-rt: android: host location (on|off)"), "location", None),
     (re.compile(r"^van-rt: android: host sensor (\d+) (on|off)"), "sensor", None),
+    (re.compile(r"^van-rt: android: host bluetooth scan (on|off)"), "bluetooth scan", None),
+    (re.compile(r"^van-rt: android: host bluetooth connect (\d+) (on|off)"), "bluetooth connect", None),
 ]
 
 
@@ -1236,10 +1371,12 @@ def check_offs(path: str, want_at_end: list[str]) -> int:
             m = pattern.match(line)
             if not m:
                 continue
-            if kind == "location":
-                key, value = "location", m.group(1) == "on"
+            if kind in ("location", "bluetooth scan"):
+                key, value = kind, m.group(1) == "on"
             elif kind == "sensor":
                 key, value = f"sensor {m.group(1)}", m.group(2) == "on"
+            elif kind == "bluetooth connect":
+                key, value = f"bluetooth connect {m.group(1)}", m.group(2) == "on"
             else:
                 key, value = f"camera {m.group(1)}", bool(on)
             state[key] = value
@@ -1766,6 +1903,16 @@ def main() -> int:
     p.add_argument("logcat")
     p = sub.add_parser("bluetooth-counts")
     p.add_argument("runtime_log")
+    p = sub.add_parser("ble-probe")
+    p.add_argument("output")
+    p.add_argument("--mode", choices=("scan", "gatt"), required=True)
+    p.add_argument("--devices", type=int, default=1)
+    p.add_argument("--connectable", type=int, default=0)
+    p = sub.add_parser("ble-host")
+    p.add_argument("kernel_log")
+    p.add_argument("runtime_log")
+    p = sub.add_parser("bluetooth-le-counts")
+    p.add_argument("runtime_log")
     p = sub.add_parser("bluetooth-end")
     p.add_argument("dumpsys")
     p.add_argument("logcat")
@@ -1827,6 +1974,12 @@ def main() -> int:
             return check_bluetooth_scan(a.logcat)
         if a.op == "bluetooth-counts":
             return check_bluetooth_counts(a.runtime_log)
+        if a.op == "ble-probe":
+            return check_ble_probe(a.output, a.mode, a.devices, a.connectable)
+        if a.op == "ble-host":
+            return check_ble_host(a.kernel_log, a.runtime_log)
+        if a.op == "bluetooth-le-counts":
+            return check_bluetooth_le_counts(a.runtime_log)
         if a.op == "bluetooth-end":
             return check_bluetooth_end(a.dumpsys, a.logcat, a.crash, a.windows, a.props, a.runtime_log, a.pids)
         if a.op == "wifi":

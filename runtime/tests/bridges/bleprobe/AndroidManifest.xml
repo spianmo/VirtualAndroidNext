@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The bridges boot test's Bluetooth LE probe (runtime/README.md, Host
+     bridges: bluetooth-le): an instrumentation that scans, connects to a
+     peripheral and exercises its GATT through Android's own Bluetooth API.
+     Test-only: the bridges test installs it on its fresh instance. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.virtualandroidnext.bleprobe">
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <application android:label="VAN BLE probe" android:hasCode="true" />
+    <instrumentation android:name=".Probe"
+        android:targetPackage="org.virtualandroidnext.bleprobe"
+        android:label="VAN BLE probe" />
+</manifest>
