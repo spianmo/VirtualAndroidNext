@@ -220,7 +220,9 @@ features and placeholders. The tooling test `images-profiles`
 (`tests/tooling/check_profiles.py`) reads every profile again on its own
 against the per-API contract, which includes no guest Vulkan driver in
 any profile (`defaults.vulkan` empty, `hardware.vulkan` only as the empty
-`${vulkan?}`), and checks that its rules refuse a profile that breaks them
+`${vulkan?}`; API 34's vendor `build.prop` names `ranchu` itself, a driver
+that answers without the host's Vulkan: the Android boot test's probe),
+and checks that its rules refuse a profile that breaks them
 (a trailing comment; `vulkan = ranchu` in one profile's defaults).
 
 ### Per API level

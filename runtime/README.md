@@ -3288,8 +3288,16 @@ and Mesa's EGL; it boots with SELinux enforcing and checks the acceptance
 of Running Android, then `screencap -p` in the guest against the
 renderer's readback of the same screen, pixel for pixel
 (`tests/png-compare.py`; the screenshot period is 1 s, and a capture
-that differs while the screen changed is taken again). Its webview stage
-(once no bug report runs) requires `ro.hardware.vulkan` empty, opens
+that differs while the screen changed is taken again). odrefresh must
+have found the image's artifacts up to date (Android 13's compiles only
+the 32-bit boot class path, which its 64-bit-only image lacks), and
+logcat must have no failed check of the vendor interface
+(`VintfObject.verifyWithoutAvb() returns` non-zero: system_server's
+"internal problem with your device" dialog). Its webview stage
+(once no bug report runs) requires `ro.boot.hardware.vulkan` empty (the
+instance names no guest Vulkan driver) and `ro.hardware.vulkan` empty,
+or the probe below given where the image's vendor names a driver itself
+(API 34's `build.prop`: `ranchu`, which answers it), opens
 Settings' third-party licences (`am start -a android.settings.LICENSE`,
 HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
 20 s and no `am_anr` of HTML Viewer or WebView in the 15 s after, and with
@@ -3351,4 +3359,10 @@ by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
 pages of `--host-page` (default 16384); the same mode runs on Linux with
 the ELF and Mesa, where the host then enforces 16 KiB pages too.
 `runtime-android-suspend-darwin` (macOS) is that boot with `--suspend
-600`.
+600`. `-DVAN_ANDROID_TIER_IMAGES=<store directories>` (a list of
+installed images of the older supported levels, 33 to 36;
+images/README.md, Support) registers the same test of each:
+`runtime-android-boot-api<level>` (the freestanding kernel of
+`VAN_KERNEL_WORK`, aarch64 Linux) and `runtime-android-boot-darwin-api<level>`
+(macOS), on 4 vCPUs with SELinux enforcing; API 34 needs
+`-DVAN_TEST_VKPROBE` (its vendor's Vulkan driver).
