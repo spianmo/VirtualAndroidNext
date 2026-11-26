@@ -439,7 +439,8 @@ final class DeviceSnapshotsTests: XCTestCase {
     /// A storage resize waits for the next start (the Storage sheet grew the
     /// disk): take and restore are refused in plain words before Android is
     /// stopped, the device, its pending grow and its snapshots unchanged;
-    /// once the resize is cancelled both work again
+    /// once the resize is cancelled both work again. A grow record the
+    /// library cannot read counts as pending.
     func testRefusedWhileAStorageResizeIsPending() async throws {
         let s = try await prepared()
         let snapshots = s.model.snapshots
@@ -524,6 +525,31 @@ final class DeviceSnapshotsTests: XCTestCase {
             XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
         }
         XCTAssertEqual(try Images.userdataInfo(instance: s.instance).size, 64 << 20)
+
+        // a record the library cannot read is a pending grow too: refused
+        // before the stop
+        XCTAssertFalse(DeviceSnapshots.growPending(s.instance))
+        let record = s.instance.appendingPathComponent("userdata-grow.json")
+        try Data("{\"format\": 9}".utf8).write(to: record)
+        XCTAssertThrowsError(try Images.userdataInfo(instance: s.instance))
+        XCTAssertTrue(DeviceSnapshots.growPending(s.instance))
+        XCTAssertTrue(guest.start())
+        do {
+            let done = await snapshots.take(s.image, name: "Unreadable record", session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(snapshots.problem?.message, pending)
+        snapshots.problem = nil
+        do {
+            let done = await snapshots.restore(s.image, id: before.id, session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(snapshots.problem?.message, pending)
+        snapshots.problem = nil
+        XCTAssertEqual(guest.stops, 0, "refused before the stop")
+        guest.end()
+        try FileManager.default.removeItem(at: record)
+        XCTAssertFalse(DeviceSnapshots.growPending(s.instance))
     }
 
     /// The listing's free space, and the warning when little is left while

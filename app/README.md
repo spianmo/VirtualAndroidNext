@@ -147,7 +147,8 @@ another revision and a damaged snapshot are refused before the stop, with
 Android still running; a pending storage resize refusing take and restore
 in the app's words before the stop, with Android running and stopped, the
 device, its grow and its snapshots unchanged, both working again once the
-resize is cancelled; the listing's free space and the low-space
+resize is cancelled, and a grow record the library cannot read refusing
+them before the stop too; the listing's free space and the low-space
 warning), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends;
