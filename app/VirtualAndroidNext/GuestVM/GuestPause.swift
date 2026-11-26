@@ -11,8 +11,10 @@
 // reboot) is asked again each second, up to `retries` times, while the app
 // stays in the background. The pause and the resume run in their order on
 // a queue of their own (a pause waits for every vCPU, up to 5 s), never on
-// the main thread. The session log gets each with its time and the
-// process's CPU time.
+// the main thread: a return while a pause waits resumes after it, and a
+// stay in the background that begins meanwhile gets its own pause (and
+// background task) once that one answered. The session log gets each with
+// its time and the process's CPU time.
 import Foundation
 #if os(iOS)
 import UIKit
@@ -160,8 +162,11 @@ final class GuestPauseController {
     // ---- the pause ----
 
     private func schedule() {
-        guard background, guestRuns, pauser != nil, !paused, !pausing, pending == nil else { return }
+        guard background, guestRuns, pauser != nil, !paused, pending == nil else { return }
         beginBackgroundTask()
+        // an earlier stay's pause still waits for the vCPUs: this stay's
+        // follows its answer (answered())
+        guard !pausing else { return }
         let current = stay
         pending = Task { [weak self, delay] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1e9))
@@ -195,16 +200,28 @@ final class GuestPauseController {
                           took: Double) {
         pausing = false
         let ms = Int((took * 1000).rounded())
+        guard current == stay else {
+            // an earlier stay's: the app came back meanwhile, and its
+            // resume is queued after this pause; a stay in the background
+            // since then gets its own pause
+            switch result {
+            case .paused: onLog?("pause: Android paused in \(ms) ms, after the app came back; the resume follows")
+            case .loading(let why), .notRunning(let why), .timeout(let why), .failed(let why):
+                onLog?("pause: no pause (\(why), after \(ms) ms); the app came back meanwhile")
+            }
+            schedule()
+            if pending == nil { endBackgroundTask() }
+            return
+        }
         switch result {
         case .paused:
             pausedAt = Date()
             cpuAtPause = processCPUSeconds()
             onLog?(String(format: "pause: Android paused after %.1f s in the background, in %d ms; the process's CPU "
                           + "time %.2f s", inBackground, ms, cpuAtPause))
-            // back meanwhile: the resume is queued after this pause
-            if current == stay { setPaused(true) } else { pausedAt = nil }
+            setPaused(true)
             endBackgroundTask()
-        case .loading(let why) where attempt < Self.retries && background && current == stay:
+        case .loading(let why) where attempt < Self.retries && background:
             onLog?("pause: not yet (\(why)); again in 1 s")
             pending = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 1_000_000_000)

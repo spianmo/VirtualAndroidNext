@@ -411,12 +411,15 @@ guest), development-signed with both kernel entitlements (Signing).
   at once (its boot and real-time clocks gain the time paused, as after a
   phone's suspend to RAM); the display shows the last frame at once and
   the guest's fresh frames after the resume. A pause asked while the
-  kernel is loaded (a start, a reboot) is asked again each second, up to
-  10 times while the app stays in the background; a pause whose vCPUs do
-  not all park within 5 s leaves Android running (iOS then suspends the
-  process with the guest in it, as without the pause). The pause and the
-  resume run in their order on a queue of their own, never on the main
-  thread. ADB over the network stops listening in the background and
+  kernel is loaded (a start, a reboot, also one Android asked for) is
+  asked again each second, up to 10 times while the app stays in the
+  background; a pause whose vCPUs do not all park within 5 s leaves
+  Android running (iOS then suspends the process with the guest in it,
+  as without the pause). The pause and the resume run in their order on
+  a queue of their own, never on the main thread: a return while a pause
+  still waits for the vCPUs resumes Android after it, and a new stay in
+  the background meanwhile has its own background task from its start
+  and its own pause once that one answered. ADB over the network stops listening in the background and
   while paused, and listens again on the return. Stop, Restart and Close
   work while paused (Stop and Restart end the paused run; the app ends
   the guest when it quits). The session log has each pause and resume

@@ -171,6 +171,34 @@ final class GuestPauseTests: XCTestCase {
         XCTAssertTrue(lines.all.contains { $0.contains("back while it paused") })
     }
 
+    /// Back and in the background again while the first stay's pause
+    /// still waits for the vCPUs: the second stay has a background task
+    /// from its start, the resume follows the first pause, and the second
+    /// stay pauses after the delay (then the return resumes it)
+    @MainActor
+    func testASecondStayDuringASlowPausePausesToo() async throws {
+        let p = FakePauser(wait: 0.4)
+        let (c, tasks, lines) = controller(p)
+        c.phaseChanged(.background)
+        try await settle(0.3)
+        c.phaseChanged(.active)
+        c.phaseChanged(.background)
+        XCTAssertEqual(tasks.begun, 2, "the second stay's background task begins with it")
+        XCTAssertEqual(tasks.open.count, 1)
+        try await eventually("the second stay paused") { c.paused }
+        let pause = "pause \(GuestPauseController.timeoutMs)"
+        XCTAssertEqual(p.calls, [pause, "resume", pause])
+        XCTAssertTrue(tasks.open.isEmpty, "the background task ends with the second pause")
+        XCTAssertEqual(tasks.begun, 2)
+        XCTAssertTrue(lines.all.contains { $0.contains("after the app came back; the resume follows") })
+        XCTAssertEqual(lines.all.filter { $0.hasPrefix("pause: Android paused after ") }.count, 1,
+                       "only the second stay's pause is the app's")
+        c.phaseChanged(.active)
+        XCTAssertFalse(c.paused)
+        try await eventually("resumed") { p.calls.count == 4 }
+        XCTAssertEqual(p.calls.last, "resume")
+    }
+
     /// A pause while the kernel loads (a start, a reboot) is asked again;
     /// a pause that times out leaves the guest running
     @MainActor
