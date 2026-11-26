@@ -28,6 +28,7 @@
 #include "json.hpp"
 #include "snapshot_swap.hpp"
 #include "testutil.hpp"
+#include "van/images.h"
 #include "van/images/hash.hpp"
 #include "van/images/install.hpp"
 #include "van/images/prepare.hpp"
@@ -235,7 +236,7 @@ TEST(snapshot, create_list_rename_delete)
     CHECK_EQ(a.id.size(), std::string("20261126-093012-345-1a2b").size());
     CHECK_EQ(a.dir, fs::absolute(in.vm) / "snapshots" / a.id);
     CHECK_EQ(a.creator, std::string("test 1.0"));
-    CHECK_EQ(a.images_api, 5);
+    CHECK_EQ(a.images_api, VAN_IMG_API_VERSION);
     BootInputs boot = BootInputs::load(in.vm / kBootJsonName);
     CHECK_EQ(a.store_id, boot.store_id);
     CHECK_EQ(a.revision, boot.revision);
