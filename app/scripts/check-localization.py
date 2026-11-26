@@ -22,13 +22,20 @@ swift     no Swift file of the app outside the guest screen's (localized
           session's (the session log and the runtime's texts, shared with
           the macOS viewer) and the host bridges' (their session-log lines,
           shared with the viewer) has a natural-language string literal
-          where SwiftUI or Foundation would not localize it: a literal counts when it is the unlabeled argument
-          (or one of a few title labels) of a localizing call (Text,
-          Button, Label, String(localized:), LocalizedStringResource, the
-          app's components, ...); a literal joined with `+`, in a ternary
-          or passed as `verbatim:` does not. A line marked `// i18n-verbatim`
-          keeps its literals (data, technical names). Best effort: it
-          parses no types.
+          where SwiftUI or Foundation would not localize it: a literal
+          counts when it is the unlabeled
+          argument (or one of a few title labels) of a localizing call
+          (Text, Button, Label, String(localized:), LocalizedStringResource,
+          the app's components and the memberwise initialisers of its
+          structs with a localized property, ...), or the value of a
+          function or a property declared to return a localized type (a
+          `case` arm or a `return`); a literal joined with `+`, in a
+          ternary or passed as `verbatim:` does not. Never shown, so left
+          alone: a log call's, the words a text is matched against
+          (hasPrefix, contains, the app's `has` and `starts`, a comparison,
+          a case pattern) and an error's `english:` words. A line marked
+          `// i18n-verbatim` keeps its literals (data, technical names, the session log's
+          lines). Best effort: it parses no types.
 keys      with --stringsdata (a build's object directory): every key of the
           Localizable table the compiler extracted from the app's Swift
           files (the .stringsdata of sources below app/VirtualAndroidNext,
@@ -75,6 +82,11 @@ LITERALS_EXCLUDED = (
     "UI/GuestDisplayUIView.swift", "UI/GuestTextInput.swift", "Guest/", "GuestVM/", "Bridges/",
     "App/EmbeddedRuntimeCheck.swift",
 )
+LOCALIZED_BODY = re.compile(
+    r"(?:\bfunc\s+\w+\s*(?:<[^>]*>)?\s*\([^{]*\)\s*->\s*|\bvar\s+\w+\s*:\s*)"
+    r"(?:LocalizedStringKey|LocalizedStringResource|String\.LocalizationValue)\s*\{")
+# a literal as an arm's or a return's whole expression
+ARM = re.compile(r"(?:^|[{;])\s*(?:(?:case\b[^\n]*|default\s*):)?\s*(?:return)?\s*$")
 # SwiftUI's and Foundation's calls whose unlabeled literal (or one of a few
 # title labels) is a localized key; the app's own come from its
 # declarations (parameters of type LocalizedStringKey, LocalizedStringResource
@@ -87,12 +99,17 @@ LOCALIZING = {
 }
 LABELS = {None, "localized", "title", "label", "titleKey", "message"}
 # literals that are never shown: a translator's comment, resource names,
-# keys, identifiers, symbols, logs and traps
+# keys, identifiers, symbols, an error's English words for the session log
+# (`english:`), logs and traps, and the words another text is matched
+# against (hasPrefix, contains, ...; the app's matching helpers `has` and
+# `starts`), as are a comparison's and a case pattern's
 SKIP_LABELS = {"comment", "forResource", "withExtension", "forKey", "forHTTPHeaderField", "identifier",
-               "systemImage", "valueIdentifier", "named"}
+               "systemImage", "valueIdentifier", "named", "english"}
 SKIP_CALLEES = {"fatalError", "precondition", "preconditionFailure", "assert", "assertionFailure", "print",
                 "debugPrint", "NSLog", "log", "accessibilityIdentifier", "url", "appendingPathComponent",
-                "NSPredicate", "DispatchQueue", "Image", "Color"}
+                "NSPredicate", "DispatchQueue", "Image", "Color", "hasPrefix", "hasSuffix", "contains", "starts",
+                "has", "range", "firstRange"}
+COMPARED = re.compile(r"(?:[=!]=\s*$)|(?:^|\n)\s*case\b[^:\n]*$")
 LOCALIZED_TYPE = r"(?:LocalizedStringKey|LocalizedStringResource|String\.LocalizationValue)\??"
 DECL = re.compile(r"\b(?:struct|class|enum|extension)\s+(\w+)|\bfunc\s+(\w+)\s*(?:<[^>]*>)?\s*\(|"
                   r"\binit\s*(?:<[^>]*>)?\s*\(")
@@ -338,14 +355,17 @@ def natural(content: str) -> bool:
 def declared(texts: list[str]) -> set[tuple[str, str | None]]:
     """(callee, label) of the app's functions and initialisers that take a
     localized key: a func by its name, an init by its type's name (the
-    nearest type declaration before it)"""
+    nearest type declaration before it), and a struct's memberwise
+    initialiser by its stored properties of a localized type"""
     found = set()
     for text in texts:
         _, masked = scan(text)
         owner = None
+        kind = None
         for m in DECL.finditer(masked):
             if m.group(1):
                 owner = m.group(1)
+                kind = masked[m.start():m.start() + 6]
                 continue
             name = m.group(2) or owner
             # the parameter list, up to the matching parenthesis
@@ -371,7 +391,30 @@ def declared(texts: list[str]) -> set[tuple[str, str | None]]:
                 if pm and name:
                     label = pm.group(1) or pm.group(2)
                     found.add((name, None if label == "_" else label))
+        # stored properties of a struct: its memberwise initialiser's labels
+        owner = None
+        for m in re.finditer(r"\bstruct\s+(\w+)|^\s*(?:(?:private|fileprivate|internal|public)\s+)?"
+                             r"(?:var|let)\s+(\w+)\s*:\s*" + LOCALIZED_TYPE + r"\s*(?:=[^\n{]*)?$",
+                             masked, re.M):
+            if m.group(1):
+                owner = m.group(1)
+            elif owner:
+                found.add((owner, m.group(2)))
     return found
+
+
+def localized_bodies(masked: str) -> list[tuple[int, int]]:
+    """The bodies of the functions and computed properties declared to
+    return a localized type: (start, end) of each, braces matched"""
+    out = []
+    for m in LOCALIZED_BODY.finditer(masked):
+        i, depth = m.end(), 1
+        while i < len(masked) and depth:
+            depth += masked[i] == "{"
+            depth -= masked[i] == "}"
+            i += 1
+        out.append((m.end(), i))
+    return out
 
 
 def check_swift(root: Path, files: list[Path]) -> list[str]:
@@ -385,18 +428,26 @@ def check_swift(root: Path, files: list[Path]) -> list[str]:
         text = texts[f]
         lines = text.split("\n")
         found, masked = scan(text)
+        bodies = localized_bodies(masked)
         for start, end, content, line in found:
-            if not natural(content):
-                continue
             if MARK in lines[line - 1]:
                 continue
             callee, label, prefix = context(masked, start)
             if label in SKIP_LABELS or callee in SKIP_CALLEES:
                 continue
+            line_start = masked.rfind("\n", 0, start) + 1
+            if COMPARED.search(masked[line_start:start]) or re.match(r"\s*[=!]=", masked[end:end + 8]):
+                continue
+            if not natural(content):
+                continue
             after = masked[end:end + 40].lstrip()
             joined = after.startswith("+") or prefix.rstrip().endswith("+")
             ternary = "?" in prefix.replace("??", "") or after.startswith(":") and "?" in prefix
             localizing = (callee in LOCALIZING and label in LABELS) or (callee, label) in own
+            if callee is None and not localizing:
+                # a localized function's or property's value: an arm's or a return's literal
+                in_body = any(a <= start < b for a, b in bodies)
+                localizing = in_body and bool(ARM.search(masked[line_start:start]))
             ok = localizing and not joined and not ternary
             if callee == "String" and label != "localized":
                 ok = False

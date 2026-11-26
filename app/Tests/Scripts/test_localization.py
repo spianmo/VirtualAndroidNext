@@ -14,7 +14,10 @@ removed source still has it; a usage string of Info.plist that
 InfoPlist.xcstrings lacks, an InfoPlist.xcstrings entry Info.plist does not
 have, and an English value of InfoPlist.xcstrings other than Info.plist's.
 A literal on a line marked i18n-verbatim, one to an app function that
-takes a LocalizedStringKey, a literal of the bridges' or the guest screen's
+takes a LocalizedStringKey, one to a struct's memberwise initialiser of a
+LocalizedStringKey property, a localized function's or property's case
+arms, the words a text is matched against (hasPrefix, contains, ==, a case
+pattern), an error's english: words, a literal of the bridges' or the guest screen's
 files (left to them: the session log's lines), a missing key of a test
 target's source, a technical key's English value in zh-Hans and an
 Info.plist value naming a build setting pass. Bad arguments exit 2.
@@ -217,6 +220,28 @@ def main():
     ok, out = problems("left", None, files={"Bridges/Probe.swift": log_line, "UI/GuestScreen.swift": log_line})
     check("a literal of the bridges' or the guest screen's files passes", ok, out)
     check("the same literal elsewhere fails", *problems("not-left", "is not localized", extra_swift=log_line))
+    passing = (
+        '// a memberwise initialiser of a localized property\n'
+        'struct PanelAction {\n    var label: LocalizedStringKey\n    var action: () -> Void\n}\n'
+        'let action = PanelAction(label: "Touch and hold", action: {})\n'
+        "// a localized function's and property's arms\n"
+        'enum Phase {\n    case on, off\n'
+        '    func title() -> LocalizedStringKey {\n        switch self {\n'
+        '        case .on: "Running now"\n        case .off: "Stopped for good"\n        }\n    }\n'
+        '    var name: LocalizedStringResource {\n        switch self {\n'
+        '        case .on: return "Turned on"\n        default: "Turned off"\n        }\n    }\n}\n'
+        '// the words a text is matched against, an error\'s English\n'
+        'func kind(_ r: String) -> Int {\n'
+        '    if r.hasPrefix("the kernel panicked") || r.contains("too little for a guest") { return 1 }\n'
+        '    if r == "no such image" { return 2 }\n'
+        '    switch r {\n    case "the guest runs", "a guest exists": return 3\n    default: return 0\n    }\n}\n'
+        'struct E: Error { var english: String }\n'
+        'let e = E(english: "the renderer has no frame to read back")\n')
+    ok, out = problems("arms", None, extra_swift=passing)
+    check("memberwise and localized arms, matched words and an error's English pass", ok, out)
+    check("a String property's literal fails", *problems(
+        "string-arm", "'Rebooting in this process' is not localized",
+        extra_swift='enum S { static var title: String { "Rebooting in this process" } }\n'))
 
     rc, out = run("--source", os.path.join(work, "none"))
     check("a checkout without the app exits 2", rc == 2, out)
