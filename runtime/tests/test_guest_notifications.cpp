@@ -28,7 +28,8 @@
 // the uninstall (also by the next try when that was lost); an install that
 // leaves another APK and a file that cannot be hashed never allowed; off
 // the uninstall alone, read back, which clears Android's record so a later
-// on allows it again; an uninstall that fails or keeps the package leaving
+// on allows it again (also on Android 13 and 14, whose uninstall keeps the
+// user-set record); an uninstall that fails or keeps the package leaving
 // the access as it was (no user-set turn-off); nothing to remove; an image
 // older than API 28 skipped; a failed read, install (also with its answer
 // lost) or allow leaves it to the next try; a key in a log line as its
@@ -144,6 +145,7 @@ struct Guest {
     int fail_disallow = 0;             // the next n disallow_listener commands do not run
     bool install_other = false;        // an install answers Success, the files another APK
     bool uninstall_keeps = false;      // an uninstall answers Success, the package kept
+    bool keeps_user_set = false;       // Android 13 and 14: an uninstall keeps the user-set record
     std::set<std::string> allowed;     // approved listeners of user 0
     std::set<std::string> user_set;    // their user-set record
     bool older_sdk = false;            // an image older than API 28
@@ -190,7 +192,7 @@ struct Guest {
         apk.clear();
         splits = 0;
         allowed.erase(kFull);
-        user_set.erase(kFull);
+        if (!keeps_user_set) user_set.erase(kFull);
     }
     bool shell(const std::string& c, std::string* out, std::string* why)
     {
@@ -842,6 +844,40 @@ TEST(helper_once_per_data)
     r = g.boot(false);
     CHECK(r.outcome == Outcome::Absent && g.commands.size() == 1u);
     // on again: installed and allowed anew
+    r = g.boot(true);
+    CHECK(r.outcome == Outcome::Installed && g.allowed.count(kFull));
+}
+
+// Android 13 and 14 (API 33, 34): the uninstall drops the helper's
+// approval but keeps its user-set record (dumpsys notification's "Has user
+// set" after an off on API 34): the next on allows it anew, as from
+// Android 15 on; a user's turn-off while it is installed is still kept,
+// also over a replacement that uninstalls
+TEST(helper_off_and_on_again_on_android_13_and_14)
+{
+    using Outcome = HelperOutcome::Outcome;
+    Guest g;
+    g.keeps_user_set = true;
+    auto r = g.boot(true);
+    CHECK(r.outcome == Outcome::Installed && g.allowed.count(kFull));
+    r = g.boot(false);
+    CHECK(r.outcome == Outcome::Removed && !g.version && !g.allowed.count(kFull) && g.user_set.count(kFull));
+    // on again: installed and allowed anew, not taken for a turn-off
+    r = g.boot(true);
+    CHECK(r.outcome == Outcome::Installed && g.allowed.count(kFull) && allows(g.commands));
+    // the user turns it off in Android's Settings: kept so
+    g.user_turns_off();
+    r = g.boot(true);
+    CHECK(r.outcome == Outcome::Revoked && !allows(g.commands));
+    // replaced (another APK of ours' version: uninstalled first when its
+    // signer differs): the turn-off kept
+    g.other_signer = true;
+    g.apk.clear();
+    r = g.boot(true);
+    CHECK(r.outcome == Outcome::Revoked && !allows(g.commands) && !g.allowed.count(kFull));
+    // the app's off, then on: allowed anew (the user's new choice in the app)
+    r = g.boot(false);
+    CHECK(r.outcome == Outcome::Removed && g.user_set.count(kFull));
     r = g.boot(true);
     CHECK(r.outcome == Outcome::Installed && g.allowed.count(kFull));
 }

@@ -607,6 +607,11 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on, bool*
     bool turned_off_here = false;
     bool& turned_off = keep_off ? *keep_off : turned_off_here;
     if (st.version && !st.allowed && st.user_set) turned_off = true;
+    // none in the guest's data before this install: its access set and off
+    // after it is the record Android 13 and 14 keep of an uninstalled
+    // helper (the user set; from Android 15 on the uninstall drops it), no
+    // user's turn-off, which needs the helper installed
+    const bool none_before = !st.version;
     bool installed = false;
     std::string replaced;
     if (!st.ours()) {
@@ -656,6 +661,7 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on, bool*
             return r;
         }
     }
+    const bool left_by_uninstall = none_before && installed && !turned_off && !st.allowed && st.user_set;
     if (st.user_set) turned_off = false;
     r.version = st.version;
     if (st.allowed) {
@@ -663,7 +669,7 @@ HelperOutcome ensure_notification_helper(const GuestShell& shell, bool on, bool*
         r.detail = replaced;
         return r;
     }
-    if (st.user_set) {
+    if (st.user_set && !left_by_uninstall) {
         // set and off: the user's turn-off in Android's Settings
         r.outcome = Outcome::Revoked;
         r.detail = replaced;

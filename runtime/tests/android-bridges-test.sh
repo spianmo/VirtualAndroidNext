@@ -342,7 +342,8 @@
 # camera providers' instances are read from an <fqname> or, on 33 and 34,
 # an interface's <instance> (33's ranchu provider from the vendor's own
 # manifest.xml); before 35 the vibrate and offs stages run cmd
-# vibrator_manager as root (vibrator_cmd).
+# vibrator_manager as root (vibrator_cmd), and after the notifications
+# stage's off the helper's listener keeps its user-set record.
 #
 # --bluetooth off: the synthetic host offers no LE central
 # (VAN_BRIDGES_BLUETOOTH=off), as the app's Bluetooth switch off: the
@@ -2393,7 +2394,11 @@ stage_notifications() {
 	await_notification "$n0" 30 state --field state=0
 	adb "pm list packages $helper" | grep -q "^package:$helper\$" && fail "notifications: off left the helper installed"
 	listener_lines off
-	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set no ||
+	# (Android 13 and 14 keep the uninstalled listener's user-set record,
+	# which the next on takes for none)
+	set_after_off=no
+	[ "$sdk" -ge 35 ] || set_after_off=yes
+	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed no --user-set "$set_after_off" ||
 		fail "notifications: off left a record of the listener"
 	# on again: installed and allowed anew
 	n0=$(notification_calls)
