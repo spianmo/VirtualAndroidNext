@@ -620,14 +620,23 @@ def relaunches(logs: str) -> int:
     return logcat_lines(logs, lambda line: RELAUNCH.search(line) is not None)
 
 
-def select_all_and_copy(probe: Probe, want: str) -> None:
+def select_all(probe: Probe, guest: Guest) -> None:
+    """Ctrl+A in the field: from the keyboard, on API 33, whose key layout
+    has no Ctrl, from its shell (KEYCODE_CTRL_LEFT and KEYCODE_A)"""
+    if guest.sh("getprop ro.build.version.sdk").strip() == "33":
+        guest.sh("input keycombination 113 29")
+    else:
+        probe.call(f"keydown {KEY_LEFTCTRL}")
+        probe.call(f"key {KEY_A}")
+        probe.call(f"keyup {KEY_LEFTCTRL}")
+    time.sleep(2)
+
+
+def select_all_and_copy(probe: Probe, guest: Guest, want: str) -> None:
     """Ctrl+A and KEY_COPY in the field: want reaches the host's clipboard"""
     with probe.lock:
         clips_before = len(probe.clips)
-    probe.call(f"keydown {KEY_LEFTCTRL}")
-    probe.call(f"key {KEY_A}")
-    probe.call(f"keyup {KEY_LEFTCTRL}")
-    time.sleep(2)
+    select_all(probe, guest)
     probe.call(f"key {KEY_COPY}")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
@@ -659,10 +668,7 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
         raise Failure(f"the guest's input buffer overran while {len(KEY_TEXT)} characters were typed")
     log(f"key presses: {len(KEY_TEXT)} characters in {took:.1f} s, all in the field, no overrun")
     # over the selection: the field then holds only what follows
-    probe.call(f"keydown {KEY_LEFTCTRL}")
-    probe.call(f"key {KEY_A}")
-    probe.call(f"keyup {KEY_LEFTCTRL}")
-    time.sleep(2)
+    select_all(probe, guest)
     # with the caret keys: "an", to the start, "V", to the end, "1" (on API
     # 33 and 34 the runtime sends Alt+Left and Alt+Right for them)
     probe.text("an")
@@ -681,12 +687,12 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     want = "Van1你好Zq-7"
     field_holds(guest, "the host clipboard pasted", want, 120)
     log(f"host to guest: the host clipboard pasted: {want!r}")
-    select_all_and_copy(probe, want)
+    select_all_and_copy(probe, guest, want)
     log(f"guest to host: the copied text reached the host: {want!r}")
     # the host sets another text; the same copy again reaches the host
     probe.clip("Host-M")
     time.sleep(2)
-    select_all_and_copy(probe, want)
+    select_all_and_copy(probe, guest, want)
     log("guest to host: the same copy again after a host text")
     # text over the selection (its clipboard then holds 世), then a paste of
     # the earlier copy: that copy, not 世
@@ -753,6 +759,30 @@ def check_wifi(guest: Guest, logs: str, scratch: str) -> None:
         "127.0.0.1 through 10.0.2.2")
 
 
+def ranchu_camera_instance(guest: Guest) -> str | None:
+    """The ranchu camera provider's VINTF instance: its manifest fragment's
+    <fqname> (ICameraProvider/<instance>) or, on older vendors, an
+    <instance> of its <interface>; on API 33, whose vendor declares that
+    HIDL provider in its own manifest.xml, that one's <fqname>"""
+    manifest = guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml 2>/dev/null")
+    m = re.search(r"<fqname>[^<]*ICameraProvider/(\S+?)</fqname>", manifest) or \
+        re.search(r"<name>ICameraProvider</name>\s*<instance>(\S+?)</instance>", manifest)
+    if not m:
+        own = guest.sh("cat /vendor/etc/vintf/manifest.xml")
+        m = re.search(r"<name>android\.hardware\.camera\.provider</name>\s*<transport>hwbinder</transport>\s*"
+                      r"<fqname>[^<]*ICameraProvider/(\S+?)</fqname>", own)
+    return m.group(1) if m else None
+
+
+def provider_devices(dumpsys: str, instance: str) -> int | None:
+    """The devices dumpsys media.camera lists for the provider of that
+    instance: an AIDL one as <descriptor>/<instance>-<id>, a HIDL one (API
+    33's ranchu provider) as <instance>-<id>; None without it"""
+    m = re.search(rf"== Camera Provider HAL (?:\S*?ICameraProvider/)?{re.escape(instance)}-\d+ \(.*?\) "
+                  r"static info: (\d+) devices", dumpsys)
+    return int(m.group(1)) if m else None
+
+
 def check_host(probe: Probe, guest: Guest) -> None:
     """The probe's synthetic van_vm_host (--host) in the guest: its camera
     listed by the ranchu provider (the stock fake camera off), its
@@ -761,18 +791,13 @@ def check_host(probe: Probe, guest: Guest) -> None:
     battery in dumpsys battery"""
     if guest.sh("getprop vendor.qemu.sf.fake_camera").strip() != "none":
         raise Failure("vendor.qemu.sf.fake_camera is not none with a host camera")
-    # the provider's instance: an <fqname> (ICameraProvider/<instance>) or,
-    # on older vendors, an <instance> of its <interface>
-    manifest = guest.sh("cat /vendor/etc/vintf/manifest/*camera.provider.ranchu*.xml")
-    ranchu = re.search(r"<fqname>[^<]*ICameraProvider/(\S+?)</fqname>", manifest) or \
-        re.search(r"<name>ICameraProvider</name>\s*<instance>(\S+?)</instance>", manifest)
+    ranchu = ranchu_camera_instance(guest)
     if not ranchu:
-        raise Failure(f"no VINTF instance of the ranchu camera provider: {manifest[:300]!r}")
-    cameras = guest.sh("dumpsys media.camera")
-    m = re.search(rf"ICameraProvider/{re.escape(ranchu.group(1))}-\d+ \(.*?\) static info: (\d+) devices", cameras)
-    if not m or m.group(1) != "1":
-        raise Failure(f"the ranchu provider ({ranchu.group(1)}) does not list the host camera")
-    log(f"host: the ranchu provider {ranchu.group(1)} lists 1 camera, fake_camera none")
+        raise Failure("no VINTF instance of the ranchu camera provider")
+    n = provider_devices(guest.sh("dumpsys media.camera"), ranchu)
+    if n != 1:
+        raise Failure(f"the ranchu provider ({ranchu}) does not list the host camera ({n} devices)")
+    log(f"host: the ranchu provider {ranchu} lists 1 camera, fake_camera none")
 
     def accel() -> bool:
         out = guest.sh("dumpsys sensorservice")
@@ -1494,10 +1519,12 @@ def files_check(args, data: str) -> int:
             raise Failure(f"a path with ..: {why}")
         log(f"refused: /data ('no access'), writes outside the storage, '..'")
 
-        # a cancelled push, then the next operation
+        # a cancelled push, then the next operation: 256 MiB, which take
+        # longer than the first report of progress (250 ms) at the 260-300
+        # MiB/s of a push on an M2 Max (64 MiB could end before it)
         big = os.path.join(host, "big.bin")
         with open(big, "wb") as f:
-            for _ in range(64):
+            for _ in range(256):
                 f.write(os.urandom(1 << 20))
         why = probe_error(probe, f"push {hexs(big)} {hexs(folder + '/big.bin')} {8 << 20}", timeout=300)
         if why != "cancelled":
