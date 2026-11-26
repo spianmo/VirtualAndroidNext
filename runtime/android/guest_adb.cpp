@@ -305,10 +305,10 @@ bool integer_value(const std::string& s)
 
 }  // namespace
 
-std::vector<GuestSettingSpec> guest_settings_for(bool host_network, bool host_vibrates)
+std::vector<GuestSettingSpec> guest_settings_for(const HostNetworks& networks, bool host_vibrates)
 {
     std::vector<GuestSettingSpec> out;
-    if (host_network) out.push_back(kCaptivePortalMode);
+    if (networks.any()) out.push_back(kCaptivePortalMode);
     if (host_vibrates) out.push_back(kVibrateInputDevices);
     return out;
 }

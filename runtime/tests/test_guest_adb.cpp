@@ -17,7 +17,9 @@
 // it within its idle slice; one that never opens fails at its open timeout.
 // A command longer than the guest's adbd's maximum payload is refused. The
 // guest settings: the table a run keeps (the captive portal mode where the
-// host gives a network, first; vibrate_input_devices where it vibrates),
+// host gives a network, the Wi-Fi's uplink or the virtual SIM's mobile
+// data (a SIM and eth0's network; one of the two alone is none), first;
+// vibrate_input_devices where it vibrates),
 // their commands and which values differ; each (ensure_guest_setting)
 // against a model of the guest's settings across boots of one instance:
 // vibrate_input_devices set to 1 on fresh data, kept at 1 and at a user's
@@ -756,13 +758,37 @@ TEST(settings_table)
         for (const auto& s : t) out.push_back(std::string(s.ns) + " " + s.key + " " + s.value);
         return out;
     };
-    // the captive portal mode with the host's network, first; the
-    // vibration's with the host's vibrate
-    CHECK(keys(guest_settings_for(true, true)) ==
-          std::vector<std::string>({"global captive_portal_mode 0", "system vibrate_input_devices 1"}));
-    CHECK(keys(guest_settings_for(true, false)) == std::vector<std::string>({"global captive_portal_mode 0"}));
-    CHECK(keys(guest_settings_for(false, true)) == std::vector<std::string>({"system vibrate_input_devices 1"}));
-    CHECK(guest_settings_for(false, false).empty());
+    // the captive portal mode where the host gives the guest a network
+    // (the Wi-Fi's uplink, the virtual SIM's mobile data or both), first;
+    // the vibration's with the host's vibrate
+    auto networks = [](bool wifi_uplink, bool sim, bool eth0_network) {
+        HostNetworks n;
+        n.wifi_uplink = wifi_uplink;
+        n.sim = sim;
+        n.eth0_network = eth0_network;
+        return n;
+    };
+    const HostNetworks none = networks(false, false, false);
+    const HostNetworks wifi = networks(true, false, false);
+    const HostNetworks mobile = networks(false, true, true);
+    const HostNetworks both = networks(true, true, true);
+    const std::vector<std::string> portal{"global captive_portal_mode 0"};
+    const std::vector<std::string> vibration{"system vibrate_input_devices 1"};
+    const std::vector<std::string> portal_vibration{"global captive_portal_mode 0", "system vibrate_input_devices 1"};
+    CHECK(keys(guest_settings_for(wifi, true)) == portal_vibration);
+    CHECK(keys(guest_settings_for(wifi, false)) == portal);
+    CHECK(keys(guest_settings_for(mobile, true)) == portal_vibration);
+    CHECK(keys(guest_settings_for(mobile, false)) == portal);
+    CHECK(keys(guest_settings_for(both, false)) == portal);
+    // no network: none, eth0's network without the SIM (no mobile data),
+    // the SIM without eth0's network
+    CHECK(keys(guest_settings_for(none, true)) == vibration);
+    CHECK(keys(guest_settings_for(networks(false, false, true), true)) == vibration);
+    CHECK(keys(guest_settings_for(networks(false, true, false), true)) == vibration);
+    CHECK(guest_settings_for(none, false).empty());
+    CHECK(guest_settings_for(networks(false, true, false), false).empty());
+    CHECK(!none.any() && wifi.any() && mobile.any() && both.any());
+    CHECK(mobile.mobile_data() && both.mobile_data() && !wifi.mobile_data());
     CHECK(kCaptivePortalMode.write == W::Unset && kVibrateInputDevices.write == W::Unset);
     // the commands
     CHECK(setting_get_command(kCaptivePortalMode) == "settings get global captive_portal_mode");
@@ -895,7 +921,9 @@ TEST(settings_over_the_guest_vsock)
     Rig rig;
     REQUIRE(rig.g.probe());
     std::atomic<bool> cancel{false};
-    for (const GuestSettingSpec& spec : guest_settings_for(true, true)) {
+    HostNetworks wifi;
+    wifi.wifi_uplink = true;
+    for (const GuestSettingSpec& spec : guest_settings_for(wifi, true)) {
         std::string value = "null";
         std::vector<std::string> opened;
         // each command on its own connection, as guest_shell() makes them,

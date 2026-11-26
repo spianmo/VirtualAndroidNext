@@ -955,9 +955,9 @@ to the run in progress.
   engine starts, `location` no fix, `motion` `van_vm_host.sensors` 0, so
   the guest's sensors keep the stock values at rest and Motion & Fitness
   is not asked, `network` the guest's Wi-Fi finds no access point (and
-  the runtime makes neither of the Wi-Fi's guest changes, the captive
-  portal mode and the rejoin: runtime/README.md, Guest settings; the
-  virtual SIM's mobile data stays while `cellular` is on),
+  the runtime does not join the Wi-Fi's saved network again; the
+  virtual SIM's mobile data stays while `cellular` is on, and with it
+  the captive portal mode: runtime/README.md, Guest settings),
   `cellular` the guest's modem has no SIM card (`van_vm_host.cellular` 0:
   "No service", the runtime's modem without a SIM),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
@@ -1072,11 +1072,12 @@ to the run in progress.
   has the iPhone's connection as cellular data too (also with its Wi-Fi
   off, and with the Wi-Fi network switch off); its calls as Calls
   (below) has them; no SMS: an SMS is taken and dropped (Android shows
-  it sent). The captive portal mode is the Wi-Fi network's guest change
-  only: where the guest's data never had it (no start with the Wi-Fi
-  network on), Android validates the mobile data with Google's probes,
-  and where those cannot reach Google it stays unvalidated (still
-  carrying the traffic). Off, no SIM card: "No service", as without the
+  it sent). With the SIM, also with the Wi-Fi network switch off, the
+  runtime turns Android's network validation off as for the Wi-Fi
+  network (the guest's `captive_portal_mode` 0 where its data never had
+  a mode, approved by the user; runtime/README.md, Guest settings), so
+  the mobile data validates also where Google is unreachable. Off, no
+  SIM card: "No service", as without the
   modem's SIM (an emergency number's call still goes to the iPhone).
 - Calls (`van_vm_host` version 7; runtime/README.md, Host bridges:
   calls): the instance's choice of its outgoing calls
@@ -1653,7 +1654,9 @@ is cards (`UI/Device/`, one file each):
   cannot be reached: runtime/README.md, Guest settings, and that off
   leaves the Virtual SIM's mobile data), Virtual SIM
   (with the note that it is a virtual SIM whose mobile data goes
-  through this iPhone's connection, that its calls are simulated or made
+  through this iPhone's connection and validates also where Google
+  cannot be reached, the guest's captive portal detection off as with
+  the Wi-Fi network, that its calls are simulated or made
   with this iPhone (Calls, below the switches), and that it sends no
   SMS: Virtual SIM, above), Vibration
   (with the note that the guest's keyboard's key presses play as taps:

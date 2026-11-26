@@ -56,12 +56,14 @@
 // Guest changes (runtime/README.md, Guest settings; each approved by the
 // user): once the guest's boot completed, one job through the guest's adbd
 // (guest_adb.h) on a thread of its own: Settings.Global
-// captive_portal_mode 0 where the Wi-Fi's access point has an uplink, then
-// Settings.System vibrate_input_devices 1 where the host vibrates, each
-// where the guest's data never had it (guest_settings_for(),
-// ensure_guest_setting()); with the uplink and the mode 0, the Wi-Fi's
-// saved network joined again where its validation disabled it and the
-// join changes nothing else of it (rejoin_wifi_if_disabled()); then, where
+// captive_portal_mode 0 where the host gives the guest a network (the
+// Wi-Fi's access point has an uplink, or the virtual SIM has its mobile
+// data), then Settings.System vibrate_input_devices 1 where the host
+// vibrates, each where the guest's data never had it
+// (guest_settings_for(), ensure_guest_setting()); with the Wi-Fi's uplink
+// and the mode 0, the Wi-Fi's saved network joined again where its
+// validation disabled it and the join changes nothing else of it
+// (rejoin_wifi_if_disabled()); then, where
 // the host vibrates, the keyboard haptics overlay installed and enabled
 // where the guest has none (ensure_haptics_overlay()). The emulation
 // overlays a boot names (Display cutout) are the cutout's thread's; each
@@ -501,17 +503,23 @@ constexpr auto kSettingRetry = std::chrono::seconds(5);
 // is disabled once its validation, about 20 s, fails)
 constexpr auto kWifiRecheck = std::chrono::seconds(45);
 
-// At init: the settings this run keeps (the captive portal mode where the
-// Wi-Fi's access point has an uplink, the host's network; the vibration's
-// where the host vibrates), whether it sees to the saved network (the
-// uplink) and to the haptics overlay (the host vibrates)
+// At init, after the options: the settings this run keeps (the captive
+// portal mode where the host gives the guest a network: the Wi-Fi's
+// access point has an uplink, or the virtual SIM its mobile data, eth0
+// with a network; the vibration's where the host vibrates), whether it
+// sees to the Wi-Fi's saved network (the Wi-Fi's uplink) and to the
+// haptics overlay (the host vibrates)
 void plan_guest_settings(Runtime& rt)
 {
     const auto* wifi = rt.wifi();
-    const bool network = wifi && wifi->config().access_point;
+    const auto& cfg = rt.config();
+    van::runtime::android::HostNetworks networks;
+    networks.wifi_uplink = wifi && wifi->config().access_point;
+    networks.sim = g->sim;
+    networks.eth0_network = cfg.net && !cfg.net_backend.empty();
     const bool vibrates = proc().vib_fn != nullptr;
-    g->settings = van::runtime::android::guest_settings_for(network, vibrates);
-    g->wifi_rejoin = network;
+    g->settings = van::runtime::android::guest_settings_for(networks, vibrates);
+    g->wifi_rejoin = networks.wifi_uplink;
     g->haptics_overlay = vibrates;
 }
 

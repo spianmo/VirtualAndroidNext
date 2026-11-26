@@ -294,7 +294,8 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   Through the guest's adbd the Android extension makes the guest changes
   the user approved (runtime/README.md, Guest settings, their one list):
   each where the guest's data does not have it yet, and kept, with the
-  host's network Settings.Global `captive_portal_mode` 0 (and the Wi-Fi's
+  host's network (the Wi-Fi's uplink or the virtual SIM's mobile data)
+  Settings.Global `captive_portal_mode` 0 (and, with the Wi-Fi's, its
   saved network joined again where validation had disabled it and the
   join changes nothing else of it), with the host's vibration
   Settings.System `vibrate_input_devices` 1 and the keyboard haptics

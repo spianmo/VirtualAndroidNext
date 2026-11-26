@@ -707,7 +707,10 @@ typedef struct van_vm_host {
 	 * LTE; mobile data on the guest's eth0 through a slirp network of its
 	 * own, the host's network as the Wi-Fi's; calls as version 7 says and
 	 * SMS go nowhere; a build without libslirp refuses it); 0 (also an
-	 * earlier version's caller) no SIM card ("No service"). */
+	 * earlier version's caller) no SIM card ("No service"). With 1, as
+	 * with network 1, the runtime sets the guest's Settings.Global
+	 * captive_portal_mode to 0 where the guest's data never had it
+	 * (runtime/README.md, Guest settings). */
 	uint32_t cellular;
 	uint32_t reserved6;
 

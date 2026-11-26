@@ -133,8 +133,8 @@ struct GuestSettingSpec {
 
 // Settings.Global captive_portal_mode 0 (CAPTIVE_PORTAL_MODE_IGNORE:
 // Android's network validation off, so a network on which Google is
-// unreachable validates): where the host gives the guest a network; a
-// mode set since (a user's) is kept
+// unreachable validates): where the host gives the guest a network
+// (HostNetworks); a mode set since (a user's) is kept
 inline constexpr GuestSettingSpec kCaptivePortalMode{"global", "captive_portal_mode", "0",
                                                      GuestSettingSpec::Write::Unset};
 // Settings.System vibrate_input_devices 1 (the guest's vibrations to its
@@ -143,10 +143,26 @@ inline constexpr GuestSettingSpec kCaptivePortalMode{"global", "captive_portal_m
 inline constexpr GuestSettingSpec kVibrateInputDevices{"system", "vibrate_input_devices", "1",
                                                        GuestSettingSpec::Write::Unset};
 
+// The networks the host gives the guest in a run (runtime/README.md, The
+// Wi-Fi; Host bridges, cellular): the Wi-Fi's, where its access point has
+// an uplink (wifi.backend), and the virtual SIM's mobile data, where the
+// modem has the SIM (ext.android.sim on) and eth0, its data link, a
+// network (net.backend)
+struct HostNetworks {
+    bool wifi_uplink = false;
+    bool sim = false;
+    bool eth0_network = false;
+
+    bool mobile_data() const { return sim && eth0_network; }
+    // either of them: the captive portal mode's condition
+    bool any() const { return wifi_uplink || mobile_data(); }
+};
+
 // The settings a run keeps, in the order they are written: the captive
-// portal mode first (a Wi-Fi network joined before its write validates
-// with the old mode), then the vibration's
-std::vector<GuestSettingSpec> guest_settings_for(bool host_network, bool host_vibrates);
+// portal mode first, where the host gives the guest a network (a network
+// joined before its write validates with the old mode), then the
+// vibration's
+std::vector<GuestSettingSpec> guest_settings_for(const HostNetworks& networks, bool host_vibrates);
 
 std::string setting_get_command(const GuestSettingSpec& spec);
 std::string setting_put_command(const GuestSettingSpec& spec);
