@@ -2340,8 +2340,15 @@ bool modem_incoming_call(std::string_view number)
         if (c < '0' || c > '9') return false;
     Process& p = proc();
     {
+        // refused now where the modem would drop it (its state at this
+        // call; a change before the modem takes it still drops it, logged)
         std::lock_guard lock(p.calls_state_mu);
         if (!p.modem || !p.modem->registered()) return false;
+        if (!p.modem->can_take_incoming_call()) {
+            if (p.calls_rt) p.calls_rt->log("android: modem: the host's incoming call refused (a call rings or is "
+                                            "being set up, or 7 calls)");
+            return false;
+        }
     }
     return post_to_modem([n = std::string(number)](Runtime& rt, van::runtime::ModemEndpoint& modem) {
         const bool ok = modem.incoming_call(n);

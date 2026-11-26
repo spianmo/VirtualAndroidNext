@@ -949,7 +949,8 @@ to the run in progress.
   other side rings, then answers; the guest settings' Simulate incoming
   call rings Android (`van_vm_modem_incoming_call()`, from the number
   typed there, '+' and up to 20 digits with spaces and dashes left out,
-  or none for an unknown caller) until it is answered, rejected or 30 s
+  or none for an unknown caller; refused while another call rings or is
+  being set up, or with 7 calls) until it is answered, rejected or 30 s
   pass; the other side is silent (they are for testing apps). With Call
   with the iPhone every outgoing call, and an emergency number's always
   (110 119 120 122 112 911 999 000 08 118, and every number Android
@@ -1699,8 +1700,9 @@ tabs), as on a phone whose whole screen is Android's:
   number (`guest.settings.calls.number`, the phone pad; empty: an unknown
   caller) and Simulate incoming call (`guest.settings.calls.incoming`,
   while Android runs; its result under it, `guest.settings.calls.result`:
-  Android's phone rings, or what it needs: the virtual SIM registered, a
-  number of up to 20 digits); Host bridges, Calls); then Restart, Stop
+  Android's phone rings (the modem took it), or what it needs: the
+  virtual SIM registered, no other call ringing or being set up, a number
+  of up to 20 digits); Host bridges, Calls); then Restart, Stop
   (confirmed) and Close. Developer (below) follows Statistics.
 - Developer (`UI/GuestAdbNetworkViews.swift`, `GuestVM/GuestAdbNetwork.swift`;
   the runtime's adb on the network, `runtime/README.md`): ADB over the

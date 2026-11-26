@@ -230,6 +230,12 @@ bool ModemEndpoint::incoming_call(std::string_view number)
     return rc;
 }
 
+bool ModemEndpoint::can_take_incoming_call() const
+{
+    std::lock_guard lock(mu_);
+    return modem_.can_take_incoming_call();
+}
+
 bool ModemEndpoint::remote_hangup()
 {
     bool rc = false;

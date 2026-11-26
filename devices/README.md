@@ -458,7 +458,8 @@ memory the device does not own); the device calls it with its lock held.
       3 s, then is active until the guest or the host's remote hang-up
       ends it; the host's incoming call (`incoming_call()`: none, or `+`
       and up to 20 digits; refused without the network, while a call
-      rings or is set up, with 7 calls) is incoming (waiting beside
+      rings or is set up, with 7 calls, which `can_take_incoming_call()`
+      says beforehand) is incoming (waiting beside
       another call) until answered, rejected or 30 s pass. A call to an
       emergency number (110 119 120 122 112 911 999 000 08 118, or the
       HAL's emergency dial `ATD<number>@<categories>,#;`, which Android
@@ -648,10 +649,12 @@ contexts, calls and SMS, the trace's redactions; no SIM as the default and
 the switch's off). `devices-modem_calls` drives the calls' dialogue: a
 simulated outgoing call dialling, alerting and active on the clock, ended
 by the other side and while dialling; an incoming call ringing (its
-RINGs), answered, ended, rejected, unanswered and refused; hold and
+RINGs), answered, ended, rejected, unanswered and refused (the query
+beforehand agreeing); hold and
 resume, a waiting call, a conference and its split; a call handed to the
 host following the host's states, one its user cancels ending; emergency
-numbers (the fixed list and the HAL's emergency dial) always to the host,
+numbers (the fixed list and the HAL's emergency dial, which the log and
+the counts tell apart) always to the host,
 also without a SIM, and failing without a host; the radio's off ending
 every call; 7 calls at most; every line one the HAL's reader knows and
 no number in the trace. `devices-sim_card` checks the virtual SIM's encodings

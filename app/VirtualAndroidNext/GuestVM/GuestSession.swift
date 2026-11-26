@@ -490,7 +490,8 @@ final class GuestSession: ObservableObject {
     /// A simulated incoming call from `number` ("": an unknown caller; else
     /// '+' and up to 20 digits, spaces and dashes left out): false when the
     /// run's modem cannot take it (Android does not run, the virtual SIM is
-    /// off or not registered, a bad number)
+    /// off or not registered, another call rings or is being set up, 7
+    /// calls, a bad number)
     @discardableResult
     func simulateIncomingCall(_ number: String) -> Bool {
         let n = GuestSession.dialable(number)
@@ -499,7 +500,8 @@ final class GuestSession: ObservableObject {
             return false
         }
         let ok = sink.incomingCall(n)
-        log("calls: a simulated incoming call " + (ok ? "offered" : "refused (no virtual SIM registered)"))
+        log("calls: a simulated incoming call " + (ok ? "offered"
+            : "refused (no virtual SIM registered, a call rings or is being set up, or 7 calls)"))
         return ok
     }
 

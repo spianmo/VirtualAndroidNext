@@ -5,10 +5,13 @@
 // a simulated outgoing call (dialling, alerting, active), hung up from
 // either side; a simulated incoming call (RING repeated, answered,
 // rejected, unanswered); hold and unhold, a waiting call, a conference
-// and its split; calls handed to the host (the host's dialling, connected,
+// and its split; an incoming call's query beforehand (false while a call
+// rings, dials or alerts, with 7 calls, without the network); calls handed
+// to the host (the host's dialling, connected,
 // ended and cancelled states, the guest's own end); emergency numbers
 // always to the host, also with outgoing calls simulated and without a
-// SIM, and never simulated without a host; the radio's off; the HAL's
+// SIM, and never simulated without a host (the HAL's emergency dial
+// counted and logged as such); the radio's off; the HAL's
 // fire-and-forget commands without a result; every line one the HAL's
 // parser reads; numbers left out of the trace.
 #include <string>
@@ -231,6 +234,49 @@ TEST(an_incoming_call_rejected_unanswered_or_refused)
     Modem none(false);
     CHECK(!none.m.incoming_call("+15555550199", out));
     CHECK_BYTES(out, "");
+}
+
+// can_take_incoming_call() says beforehand what incoming_call() of a good
+// number does: false while a call rings, dials or alerts, with 7 calls,
+// with the radio off or without the SIM; true beside an active or a held
+// call (a waiting call)
+TEST(the_incoming_calls_query_matches_the_call)
+{
+    Modem x(true, true, false);
+    std::string out;
+    auto agree = [&](bool want) {
+        CHECK_EQ(x.m.can_take_incoming_call(), want);
+        out.clear();
+        const bool rang = x.m.incoming_call("+15555550198", out);
+        CHECK_EQ(rang, want);
+        if (rang) feed(x.m, "AT+CHLD=0");  // rejected again
+    };
+    agree(true);
+    feed(x.m, "ATD5555550101;");  // dialling
+    agree(false);
+    x.clock.t += Calls::kDialing;
+    advance(x.m);  // alerting
+    agree(false);
+    x.clock.t += Calls::kAlerting;
+    advance(x.m);  // active: a waiting call fits
+    agree(true);
+    CHECK(x.m.incoming_call("+15555550197", out));  // ringing
+    agree(false);
+    feed(x.m, "AT+CHLD=0");
+    feed(x.m, "ATH");
+    // 7 calls (the host's, each connected: none dials)
+    for (int i = 0; i < Calls::kMaxCalls; i++) {
+        CHECK_BYTES(feed(x.m, "ATD112;"), "\rOK\r");
+        for (const auto& e : x.m.take_call_events()) x.m.handoff_state(e.id, Calls::HostState::Active, out);
+    }
+    CHECK_EQ(x.m.calls().calls().size(), size_t{Calls::kMaxCalls});
+    agree(false);
+    feed(x.m, "ATH");
+    agree(true);
+    feed(x.m, "AT+CFUN=0");
+    agree(false);
+    Modem none(false);
+    CHECK(!none.m.can_take_incoming_call());
 }
 
 TEST(hold_unhold_a_waiting_call_a_conference_and_its_split)

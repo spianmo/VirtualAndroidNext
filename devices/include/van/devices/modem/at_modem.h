@@ -177,6 +177,8 @@ public:
     // false (nothing changed) as Calls says, and without the virtual SIM's
     // registration (its radio on) for an incoming call
     bool incoming_call(std::string_view number, std::string& out);
+    // incoming_call() of a good number would ring now
+    bool can_take_incoming_call() const { return options_.sim && cfun_ && calls_.room_for_incoming(); }
     bool remote_hangup(std::string& out);
     // -1: no such call handed to the host; 0 or 1 (changed)
     int handoff_state(uint32_t id, Calls::HostState state, std::string& out);

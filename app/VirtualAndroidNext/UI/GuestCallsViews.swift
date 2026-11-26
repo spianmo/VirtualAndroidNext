@@ -157,7 +157,7 @@ struct GuestCallsSection: View {
                     ? String(localized: "Android's phone rings.")
                     : String(localized: """
                         Android cannot take the call now: it needs to run with Virtual SIM on and its network \
-                        shown, the number up to 20 digits.
+                        shown, with no other call ringing or being set up, the number up to 20 digits.
                         """)
             } label: {
                 Label("Simulate incoming call", systemImage: "phone.arrow.down.left")

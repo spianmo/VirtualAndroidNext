@@ -993,12 +993,12 @@
         }
       }
     },
-    "Android cannot take the call now: it needs to run with Virtual SIM on and its network shown, the number up to 20 digits." : {
+    "Android cannot take the call now: it needs to run with Virtual SIM on and its network shown, with no other call ringing or being set up, the number up to 20 digits." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 现在无法接听来电：它需要在打开虚拟 SIM 卡并显示网络的情况下运行，号码最多 20 位数字。"
+            "value" : "Android 现在无法接听来电：它需要在打开虚拟 SIM 卡并显示网络的情况下运行，且没有其他正在响铃或正在接通的通话，号码最多 20 位数字。"
           }
         }
       }

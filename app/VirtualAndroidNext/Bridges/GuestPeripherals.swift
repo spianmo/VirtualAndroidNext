@@ -110,7 +110,8 @@ protocol GuestPeripheralSink: AnyObject, Sendable {
     func outgoingCalls(_ choice: GuestOutgoingCalls)
     /// A simulated incoming call (van_vm_modem_incoming_call()): false when
     /// the run's modem cannot take it (no run, the virtual SIM not
-    /// registered, a bad number)
+    /// registered, another call ringing or being set up, 7 calls, a bad
+    /// number)
     func incomingCall(_ number: String) -> Bool
     /// The iPhone's call of a hand-off (van_vm_modem_handoff_state())
     func handoffState(id: UInt32, _ state: GuestHandoffState)

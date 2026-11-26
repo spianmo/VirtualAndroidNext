@@ -527,10 +527,12 @@ int van_vm_set_keyboard(van_vm *vm, uint32_t keyboard);
  * what it did). */
 /* A simulated incoming call from number (NULL or "": an unknown caller; else
  * '+' and up to 20 digits, or up to 20 digits): it rings until the guest
- * answers or rejects it, or 30 s pass. 0 when the modem got it, -1 without
- * a run, without the virtual SIM registered (van_vm_host.cellular 1, the
- * guest's radio on) or for a bad number; the modem drops it (logged) while
- * another call rings or is being set up, or with 7 calls. */
+ * answers or rejects it, or 30 s pass. 0 when it is passed to the modem
+ * to ring, -1 without a run, without the virtual SIM registered
+ * (van_vm_host.cellular 1, the guest's radio on), while another call rings
+ * or is being set up, with 7 calls (the modem's state at this call), or
+ * for a bad number; a change of the guest's in the moment before the
+ * modem takes it still drops it (logged). */
 int van_vm_modem_incoming_call(van_vm *vm, const char *number);
 /* The host's call of hand-off id (enum van_vm_handoff_state): the guest's
  * call follows it; 0, or -1 without a run or for a bad state (an id the

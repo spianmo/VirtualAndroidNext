@@ -378,9 +378,8 @@ bool Calls::incoming(std::string_view number, uint64_t now_ns)
     if (digits.size() > kMaxIncomingDigits) return false;
     for (char ch : digits)
         if (!std::isdigit(static_cast<unsigned char>(ch))) return false;
-    if (ringing() || any(State::Dialing) || any(State::Alerting)) return false;
+    if (!room_for_incoming()) return false;
     const int index = free_index();
-    if (index == 0) return false;
     Call c;
     c.index = index;
     c.incoming = true;
@@ -393,6 +392,12 @@ bool Calls::incoming(std::string_view number, uint64_t now_ns)
     std::sort(calls_.begin(), calls_.end(), [](const Call& x, const Call& y) { return x.index < y.index; });
     ring_next_ns_ = now_ns + kRingRepeat;
     return true;
+}
+
+bool Calls::room_for_incoming() const
+{
+    return !any(State::Incoming) && !any(State::Waiting) && !any(State::Dialing) && !any(State::Alerting) &&
+           free_index() != 0;
 }
 
 bool Calls::remote_hangup()

@@ -1076,11 +1076,13 @@ battery).
     Android drives them (the radio HAL's AT+CHLD, ATA, ATH, AT+CMUT,
     AT+VTS). The other side is silent (no audio reaches the call; it is
     for testing apps). `van_vm_modem_incoming_call()` is -1 without a run,
-    without the virtual SIM registered (cellular 1, the guest's radio on)
-    or for a bad number; the modem drops it (logged) while another call
-    rings or is being set up, or with 7 calls. A call is handed to the
-    host instead (`call_handoff(opaque, VAN_VM_CALL_DIAL, id, number,
-    emergency)` on the device models' event loop; the number as Android
+    without the virtual SIM registered (cellular 1, the guest's radio on),
+    while another call rings or is being set up, with 7 calls (the
+    modem's state at the call, `android: modem: the host's incoming call
+    refused ...`) or for a bad number; a change of the guest's in the
+    moment before the modem takes it still drops it (logged). A call is
+    handed to the host instead (`call_handoff(opaque, VAN_VM_CALL_DIAL,
+    id, number, emergency)` on the device models' event loop; the number as Android
     dialled it, valid during the call) when it is to an emergency number
     (always, whatever `outgoing_calls` says, with the virtual SIM or
     without: one of 110 119 120 122 112 911 999 000 08 118, or any
@@ -2545,7 +2547,9 @@ endpoints while the guest talks. The modem's calls on the port, with a
 scheduler the test turns: a simulated call's RINGs from its timer, the
 other side's hang-up, an incoming call and a hand-off's states from a
 host thread (nothing pushed before the port is attached; with the port
-closed the model changes and nothing is sent), the hand-off's events to
+closed the model changes and nothing is sent), whether an incoming call
+fits (not with the radio off, nor while a call dials or alerts), the
+hand-off's events to
 the host's hook, the user's cancel ending the guest's call, the calls'
 lines in the log with no number in them or in the trace, and after
 `stop()` the timer cancelled and every push refused.

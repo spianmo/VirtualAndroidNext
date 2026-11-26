@@ -124,6 +124,10 @@ public:
     void set_outgoing_to_host(bool on);
     // The virtual SIM registered (its radio on): an incoming call may come
     bool registered() const { return registered_.load(); }
+    // An incoming call of a good number would ring now (the modem's
+    // state under the endpoint's lock: registered, no call that rings,
+    // dials or alerts, room for one more); any thread
+    bool can_take_incoming_call() const;
     // The calls' counts and the hand-offs whose guest side is open
     Calls::Counts call_counts() const;
     std::vector<uint32_t> open_handoffs() const;

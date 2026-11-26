@@ -9,8 +9,8 @@
 // left out, its counts at the stop); garbage gets its error and the
 // stream stays framed; the modem's calls on the port (a simulated call's
 // RINGs from its timer, an incoming call and a hand-off's states from the
-// host's thread, the hand-off's events to the host's hook, the pushes after
-// the stop refused); while
+// host's thread, the query whether an incoming call fits, the hand-off's
+// events to the host's hook, the pushes after the stop refused); while
 // the guest reads nothing the replies wait and, past the endpoint's bound,
 // the guest's writes wait too, then all flow once it reads; the guest's
 // close drops a partial command, the waiting replies and the bytes it
@@ -235,17 +235,22 @@ TEST(the_modems_calls_on_the_port)
     CHECK_BYTES(r.talk(kModemPort, "AT+CMEE=1\r"), "\rOK\r");
     // the radio off: no incoming call
     CHECK(!r.modem->registered());
+    CHECK(!r.modem->can_take_incoming_call());
     CHECK(!r.modem->incoming_call("+15555550199"));
     r.talk(kModemPort, "AT+CFUN=1\r");
     CHECK(r.modem->registered());
-    // a simulated call: its timer's RINGs reach the guest
+    CHECK(r.modem->can_take_incoming_call());
+    // a simulated call: its timer's RINGs reach the guest; while it dials
+    // and alerts no incoming call fits (the query says so beforehand)
     CHECK_BYTES(r.talk(kModemPort, "ATD5555550123;\r"), "\rOK\r");
+    CHECK(!r.modem->can_take_incoming_call());
     sched.advance(dev::modem::Calls::kDialing);
     CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
     CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,0,3,0,0,5555550123,129\rOK\r");
     sched.advance(dev::modem::Calls::kAlerting);
     CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");
     CHECK_BYTES(r.talk(kModemPort, "AT+CLCC\r"), "\r+CLCC: 1,0,0,0,0,5555550123,129\rOK\r");
+    CHECK(r.modem->can_take_incoming_call());  // active: a waiting call fits
     // the other side hangs up (the host's thread)
     CHECK(r.modem->remote_hangup());
     CHECK_BYTES(r.g.read_port(kModemPort), "\rRING\r");

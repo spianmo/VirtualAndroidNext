@@ -156,6 +156,9 @@ public:
     // network, with a call that rings, dials or alerts already, with no
     // room, or for a bad number; true: RING
     bool incoming(std::string_view number, uint64_t now_ns);
+    // incoming() of a good number with the network would ring now: no
+    // call that rings, dials or alerts, room for one more
+    bool room_for_incoming() const;
     // Every simulated call's other side hangs up: true (RING) when one ended
     bool remote_hangup();
     // The host's call of hand-off id: 1 (RING) when the guest's call
