@@ -269,6 +269,33 @@ struct GuestNotificationModel: Sendable {
         identifier.hasPrefix(prefix) ? String(identifier.dropFirst(prefix.count)) : nil
     }
 
+    /// A key for the session log: its package (the key's second "|" field,
+    /// "?" without one) and "#" with 8 hex digits of the key's FNV-1a
+    /// (32-bit, of its UTF-8; the runtime's and the helper's logs give the
+    /// same), never the key, whose tag is the posting app's own string
+    static func logLabel(_ key: String) -> String {
+        var h: UInt32 = 0x811c_9dc5
+        for b in key.utf8 {
+            h ^= UInt32(b)
+            h = h &* 0x0100_0193
+        }
+        let fields = key.split(separator: "|", omittingEmptySubsequences: false)
+        let package = fields.count >= 3 && !fields[1].isEmpty ? String(fields[1].prefix(160)) : "?"
+        let hex = String(h, radix: 16)
+        return package + " #" + String(repeating: "0", count: 8 - hex.count) + hex
+    }
+
+    /// How the app's notification delegate presents a notification while
+    /// the app is in the foreground: Android's copies as the model made
+    /// them (a passive one in the list only, else a banner with its
+    /// sound), any other of the app's notifications as iOS would in the
+    /// background (banner, list, sound and badge)
+    enum Foreground: Equatable { case list, banner, standard }
+    static func foreground(identifier: String, passive: Bool) -> Foreground {
+        guard key(of: identifier) != nil else { return .standard }
+        return passive ? .list : .banner
+    }
+
     /// The keys of the copies iOS has
     var delivered: [String] { seen.filter(\.value.delivered).keys.sorted() }
 
@@ -395,7 +422,7 @@ final class GuestNotifications: @unchecked Sendable {
         case .synced(let count):
             onLog?("notifications: Android's list at the connection: \(count)")
         case .opened(let key, let result):
-            onLog?("notifications: opened \(key): \(result)")
+            onLog?("notifications: opened \(GuestNotificationModel.logLabel(key)): \(result)")
         case .state(let link, let detail):
             onLog?("notifications: \(link.logName)\(detail.isEmpty ? "" : " (\(detail))")")
             onLink?(link, detail)
@@ -580,12 +607,14 @@ enum GuestNotificationPermission {
     }
 }
 
-/// Taps of Android's notifications (the app's UNUserNotificationCenter
+/// Taps of Android's notifications (the app's one UNUserNotificationCenter
 /// delegate, set before the app finished launching): the Android key to
 /// open, handed to `onOpen` (RootView: Android's screen, then
 /// GuestSession.openNotification), or kept until it is set (a tap that
 /// launched the app). In the foreground the app's notifications show as
-/// banners (passive ones in the list only).
+/// `GuestNotificationModel.foreground` says (Android's as banners, passive
+/// ones in the list only; any other as iOS shows it in the background); a
+/// tap of a notification that is not Android's is not handled here.
 final class GuestNotificationTaps: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = GuestNotificationTaps()
     static let keyInfo = "van.key"
@@ -606,11 +635,12 @@ final class GuestNotificationTaps: NSObject, UNUserNotificationCenterDelegate, @
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        guard GuestNotificationModel.key(of: notification.request.identifier) != nil else {
-            done([])
-            return
+        switch GuestNotificationModel.foreground(identifier: notification.request.identifier,
+                                                 passive: notification.request.content.interruptionLevel == .passive) {
+        case .list: done([.list])
+        case .banner: done([.banner, .list, .sound])
+        case .standard: done([.banner, .list, .sound, .badge])
         }
-        done(notification.request.content.interruptionLevel == .passive ? [.list] : [.banner, .list, .sound])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

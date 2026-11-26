@@ -10,7 +10,9 @@
 // Android's screen shows or iOS refuses, and none of what was there before
 // the channel connected; Android's silent ones and those past 5 a minute of
 // an app quiet, past 20 a minute of an app none; a tap's identifier back to
-// its key), Android's image of a notification (a PNG or JPEG within 65535
+// its key; a key in the session log as its package and hash, never its
+// tag; the foreground presentation, Android's as the model made them and
+// any other of the app's as iOS shows them), Android's image of a notification (a PNG or JPEG within 65535
 // bytes and of a kind of vm.h's, else none; written as the attachment's
 // file; carried by each delivery, its id part of the content),
 // van_vm_notification's fields as events (its image copied; none past the
@@ -243,6 +245,17 @@ final class GuestNotificationsTests: XCTestCase {
         XCTAssertEqual(m.tapped("van.notification.0|com.example.chat|1|null|10100"), "0|com.example.chat|1|null|10100")
         XCTAssertNil(m.tapped("another.app.notification"))
         XCTAssertEqual(Model.key(of: Model.identifier("-1|android|19|null|1000")), "-1|android|19|null|1000")
+        // the foreground: Android's as the model made them, any other as iOS shows it
+        XCTAssertEqual(Model.foreground(identifier: Model.identifier("k"), passive: false), .banner)
+        XCTAssertEqual(Model.foreground(identifier: Model.identifier("k"), passive: true), .list)
+        XCTAssertEqual(Model.foreground(identifier: "van.call.incoming", passive: false), .standard)
+        XCTAssertEqual(Model.foreground(identifier: "van.call.incoming", passive: true), .standard)
+        // a key in the log: its package and FNV-1a ("a": e40c292c), never its tag
+        XCTAssertEqual(Model.logLabel("a"), "? #e40c292c")
+        XCTAssertEqual(Model.logLabel(""), "? #811c9dc5")
+        // the same as the runtime's and the helper's (their tests pin it too)
+        XCTAssertEqual(Model.logLabel("0|com.example.mail|7|ann@example.org|10123"), "com.example.mail #c1ce2180")
+        XCTAssertEqual(Model.logLabel("a|b"), "? #294c7dd6")  // no second "|": no package
     }
 
     /// van_vm_notification's fields as events (VanVMTypes: vm.h's types)
@@ -325,6 +338,11 @@ final class GuestNotificationsTests: XCTestCase {
         var seen: [GuestNotificationsLink] = []
     }
 
+    @MainActor
+    private final class Lines {
+        var seen: [String] = []
+    }
+
     private final class FakeCenter: GuestNotificationCenter {
         var added: [GuestNotificationRequest] = []
         var removed: [String] = []
@@ -365,6 +383,12 @@ final class GuestNotificationsTests: XCTestCase {
         XCTAssertEqual(center.removed, ["van.notification.k", "van.notification.k3"])
         XCTAssertEqual(links.seen, [.connected, .none])
         XCTAssertEqual(n.tapped("van.notification.k3"), "k3")
+        // a tap's outcome in the session log: the key's package and hash, never its tag
+        let lines = Lines()
+        n.onLog = { lines.seen.append($0) }
+        n.handle(.opened(key: "0|com.example.mail|7|ann@example.org|10123", result: "sent"))
+        XCTAssertEqual(lines.seen, ["notifications: opened com.example.mail #c1ce2180: sent"])
+        XCTAssertFalse(lines.seen.joined().contains("ann@"))
     }
 
     // ---- the switch, the plan, the van_vm_host ----

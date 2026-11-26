@@ -1081,8 +1081,12 @@ to the run in progress.
   communication notifications (the sender's avatar on the left) are not
   used: they need the Communication Notifications capability in the
   team's provisioning profile. In the foreground on another tab
-  a copy shows as a banner (`GuestNotificationTaps`, the app's
-  notification delegate, installed in the app's `init`). A tap on a copy
+  a copy shows as a banner (`GuestNotificationTaps`, the app's one
+  notification delegate, installed in the app's `init`:
+  `GuestNotificationModel.foreground` decides, Android's copies as above,
+  any other local notification of the app as iOS shows it in the
+  background, banner, list, sound and badge; a later bridge's
+  notifications and taps go through this delegate, never a second one). A tap on a copy
   opens the Device tab and Android's screen and passes the key to the
   runtime (`van_vm_notification_open()`, retried for 30 s while the
   helper's channel is not up, as Android resumes): Android wakes and fires
@@ -1096,7 +1100,9 @@ to the run in progress.
   first 10 notifications (package, flags and its image's kind, format and
   size, no content), the count in
   iOS's centre after each copy (its delivered list), taps and their
-  outcomes. Notifications arrive only while Android runs: iOS suspends
+  outcomes (a key as its package and the 8 hex digits of its FNV-1a,
+  `GuestNotificationModel.logLabel`, as the runtime logs it: never the
+  key, whose tag is the posting app's own string). Notifications arrive only while Android runs: iOS suspends
   the app in the background, and with it Android.
 - Background and the end of a run: in the background the camera,
   motion, location and audio pause and come back with what the guest has
