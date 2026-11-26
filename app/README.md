@@ -1513,8 +1513,11 @@ runtime's.
   at run time. YES needs the Communication Notifications capability on
   the App ID and a provisioning profile that carries it: with the team's
   account in Xcode's Settings > Accounts, `-allowProvisioningUpdates`
-  adds both; without an account the signing fails ("the profile does not
-  include the entitlement"), and NO builds as before. Info.plist always
+  adds both; without an account the signing fails (`No Accounts`, and the
+  existing profile "doesn't include the
+  com.apple.developer.usernotifications.communication entitlement" and
+  "doesn't support the Communication Notifications capability"), and NO
+  builds and signs as before. Info.plist always
   declares `INSendMessageIntent` in `NSUserActivityTypes` (the
   capability's requirement; the app donates only with YES). App Review:
   Apple documents communication notifications for apps whose users
