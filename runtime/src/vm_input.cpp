@@ -3,6 +3,7 @@
 // Input of the in-process guest (vm_input.h).
 #include "vm_input.h"
 
+#include <algorithm>
 #include <cmath>
 #include <thread>
 
@@ -130,6 +131,8 @@ std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level)
 
 int shell_keycode(uint16_t code, int api_level)
 {
+    if (api_level != 33 && api_level != 34) return 0;
+    if (code == kKeyDelete) return 112;  // KEYCODE_FORWARD_DEL
     if (api_level != 33) return 0;
     switch (code) {
     case kKeyCut: return 277;
@@ -137,6 +140,56 @@ int shell_keycode(uint16_t code, int api_level)
     case kKeyPaste: return 279;
     default: return 0;
     }
+}
+
+namespace {
+
+// input-event-codes.h: KEY_A..KEY_Z in alphabetical order
+constexpr uint16_t kLetterCodes[26] = {30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+                                       49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44};
+
+}  // namespace
+
+int letter_keycode(uint16_t code)
+{
+    for (int i = 0; i < 26; i++)
+        if (kLetterCodes[i] == code) return 29 + i;  // KEYCODE_A 29 .. KEYCODE_Z 54
+    return 0;
+}
+
+KeyRoute KeyRouter::route(uint16_t code, bool down, int api_level)
+{
+    constexpr int kCtrlLeft = 113, kShiftLeft = 59;  // KeyEvent.KEYCODE_*
+    KeyRoute r;
+    if (api_level == 33) {
+        if (code == kKeyLeftCtrl || code == kKeyRightCtrl) ctrl_[code == kKeyRightCtrl] = down;
+        if (code == kKeyLeftShift || code == kKeyRightShift) shift_[code == kKeyRightShift] = down;
+        const auto held = std::find(diverted_.begin(), diverted_.end(), code);
+        const int letter = letter_keycode(code);
+        if (down && letter && (ctrl_[0] || ctrl_[1])) {
+            if (held == diverted_.end()) diverted_.push_back(code);
+            r.shell = {kCtrlLeft};
+            if (shift_[0] || shift_[1]) r.shell.push_back(kShiftLeft);
+            r.shell.push_back(letter);
+            return r;
+        }
+        // a diverted letter's up, or its repeat after the Ctrl's up: the
+        // keyboard never had its down
+        if (held != diverted_.end()) {
+            if (!down) diverted_.erase(held);
+            return r;
+        }
+    }
+    r.events = layout_events(code, down, api_level);
+    if (down)
+        if (const int keycode = shell_keycode(code, api_level)) r.shell = {keycode};
+    return r;
+}
+
+void KeyRouter::reset()
+{
+    ctrl_[0] = ctrl_[1] = shift_[0] = shift_[1] = false;
+    diverted_.clear();
 }
 
 std::unique_lock<std::mutex> ClipGate::turn()

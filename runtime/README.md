@@ -833,14 +833,21 @@ go on the kernel's command line quoted, as van-run's.
   (`vm_input.h`: the nearest unit whose pixel in Android's mapping is the
   point), Linux key codes of the stock qwerty2.kl to the virtio keyboard;
   on API 33 and 34, whose images lay that keyboard out with their own
-  `qwerty.kl` (no COPY, PASTE, CUT, MOVE_HOME, MOVE_END), those five as
-  the shortcuts of the same actions in a TextView: Ctrl+C, Ctrl+V,
-  Ctrl+X, Alt+Left and Alt+Right (`vm_input.h`, `layout_events`; the
-  paste key below too); API 33's `qwerty.kl` has no Ctrl either: there
-  COPY, PASTE and CUT go at their press through the guest's shell, `cmd
-  input keyevent` with Android's KEYCODE_COPY, KEYCODE_PASTE and
-  KEYCODE_CUT (`shell_keycode`, `files::key` in the files' quick lane: it
-  returns once the focused window's key was dispatched). Committed text (`van_vm_text()`, an input method's): ASCII characters of
+  `qwerty.kl` (no COPY, PASTE, CUT, MOVE_HOME, MOVE_END, FORWARD_DEL and
+  585), COPY to MOVE_END as the shortcuts of the same actions in a
+  TextView: Ctrl+C, Ctrl+V, Ctrl+X, Alt+Left and Alt+Right (`vm_input.h`,
+  `layout_events`; the paste key below too), and KEY_DELETE at its press
+  through the guest's shell, `cmd input keyevent` with Android's
+  KEYCODE_FORWARD_DEL (`shell_keycode`, `files::keys` in the files' quick
+  lane: it returns once the focused window's key was dispatched); 585,
+  which the app never sends, gives nothing there. API 33's `qwerty.kl` has no Ctrl
+  either: there COPY, PASTE and CUT go through the shell as KEYCODE_COPY,
+  KEYCODE_PASTE and KEYCODE_CUT, and the runtime keeps the Ctrl and Shift
+  keys' state (`KeyRouter`, fresh at each start): a letter pressed while
+  a Ctrl key is down goes through the shell with it, `cmd input
+  keycombination` with KEYCODE_CTRL_LEFT, KEYCODE_SHIFT_LEFT when a Shift
+  key is down, and the letter (the app's Select All, Ctrl+A; a hardware
+  keyboard's Ctrl+Z), its up to nowhere. Committed text (`van_vm_text()`, an input method's): ASCII characters of
   the US layout as key presses (Shift around the shifted ones; one stroke
   at a time, the next once the guest's driver passed the last one's events
   on to evdev and 16 ms later: a burst overruns evdev's buffer of 64
@@ -901,8 +908,8 @@ character of the US layout typed at once into the Settings search field
 (all of them in the field, no input buffer overrun in logcat), text typed
 over the selection with MOVE_HOME and MOVE_END moving the caret, CJK text
 through the paste, the host's clipboard
-pasted, the field's text copied back to the host's clipboard (Ctrl+A,
-`KEY_COPY`), the same copy again after a host text, a paste of that copy
+pasted, the field's text copied back to the host's clipboard (Ctrl+A
+from the keyboard, as the app's Select All sends it, `KEY_COPY`), the same copy again after a host text, a paste of that copy
 after the guest's clipboard held another text, not replaced by a host
 text set right after it (in a fresh, focused search
 activity; up to three times, again only after a failure while logcat shows

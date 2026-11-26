@@ -295,26 +295,32 @@ int with_runtime(Fn&& fn)
     return fn(*rt);
 }
 
+// The keys of the run (vm_input.h, KeyRouter: API 33's Ctrl on the host),
+// fresh at each start
+std::mutex key_router_mu;
+vmi::KeyRouter key_router;
+
 // A key as the guest's level lays the keyboard out (vm_input.h,
-// layout_events: the stock key, or the shortcut of the same action; a key
-// the layout cannot give at all, shell_keycode, through the guest's shell
-// at its press, outside the runtime's lock: it returns once dispatched)
+// KeyRouter: the stock key, or the shortcut of the same action; a key the
+// layout cannot give at all, through the guest's shell at its press,
+// outside the runtime's lock: it returns once dispatched)
 int key_event(uint32_t code, bool down)
 {
-    int api_level = 0;
+    vmi::KeyRoute route;
     const int rc = with_runtime([&](Runtime& rt) {
         auto* kb = rt.board().keyboard();
         if (code > UINT16_MAX || !kb) return -1;
-        api_level = rt.config().api_level;
-        for (const vmi::KeyEvent& e : vmi::layout_events(static_cast<uint16_t>(code), down, api_level))
+        {
+            std::lock_guard lock(key_router_mu);
+            route = key_router.route(static_cast<uint16_t>(code), down, rt.config().api_level);
+        }
+        for (const vmi::KeyEvent& e : route.events)
             if (!kb->key(e.code, e.down)) return -1;
         return 0;
     });
-    if (rc != 0) return rc;
-    const int keycode = vmi::shell_keycode(static_cast<uint16_t>(code), api_level);
-    if (!keycode || !down) return 0;
+    if (rc != 0 || route.shell.empty()) return rc;
     std::string why;
-    return android::files::key(keycode, &why) ? 0 : -1;
+    return android::files::keys(route.shell, &why) ? 0 : -1;
 }
 
 int key_press(const vmi::KeyStroke& k)
@@ -436,6 +442,11 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         return -1;
     }
     if (vm->boot.joinable()) vm->boot.join();
+    {
+        // no key of an earlier run is down in this one's
+        std::lock_guard keys(key_router_mu);
+        key_router.reset();
+    }
     van::runtime::InstanceOptions io;
     io.vm = vm->instance;
     io.logs = vm->logs;

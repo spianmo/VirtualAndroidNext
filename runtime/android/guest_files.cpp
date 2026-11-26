@@ -1278,12 +1278,17 @@ bool make_dir(const std::string& path_in, std::string* why)
     return run(op, "mkdir -- " + quote(path), nullptr, why);
 }
 
-bool key(int keycode, std::string* why)
+bool keys(const std::vector<int>& keycodes, std::string* why)
 {
-    if (keycode <= 0) return fail("not an Android key code", why);
+    if (keycodes.empty()) return fail("no Android key code", why);
+    std::string command = keycodes.size() == 1 ? "cmd input keyevent" : "cmd input keycombination";
+    for (int keycode : keycodes) {
+        if (keycode <= 0) return fail("not an Android key code", why);
+        command += " " + std::to_string(keycode);
+    }
     Op op(Lane::Quick, nullptr, why);
     if (!op.held()) return false;
-    return run(op, "cmd input keyevent " + std::to_string(keycode), nullptr, why);
+    return run(op, command, nullptr, why);
 }
 
 bool rename(const std::string& from_in, const std::string& to_in, std::string* why)

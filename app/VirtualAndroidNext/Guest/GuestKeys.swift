@@ -46,7 +46,9 @@ enum GuestKeys {
     static let moveEnd: UInt16 = 453  // qwerty2.kl: MOVE_END
     static let a: UInt16 = 30
 
-    /// The keys of qwerty2.kl (API 33-37), as VirtioKeyboard::stock_keys()
+    /// The keys of qwerty2.kl (API 35-37; API 33 and 34 lay the keyboard out
+    /// with a qwerty.kl that lacks some, which the runtime sends otherwise:
+    /// runtime/README.md, Input), as VirtioKeyboard::stock_keys()
     static let stock: Set<UInt16> = [
         399, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 158, 230, 60, 107, 62, 229, 139, 59,
         127, 217, 228, 227, 231, 61, 232, 108, 103, 102, 105, 106, 115, 114, 116, 212, 16, 17, 18,

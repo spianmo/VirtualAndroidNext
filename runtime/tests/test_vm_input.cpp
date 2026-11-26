@@ -6,7 +6,9 @@
 // extent / (max + 1)); committed text to key strokes of the stock layout,
 // every one a key qwerty2.kl has, and everything else to paste; the keys
 // API 33 and 34's qwerty.kl lacks as their shortcuts (33's copy, paste and
-// cut as the shell's key codes); the
+// cut, and 33 and 34's forward delete, as the shell's key codes), and on
+// 33, which has no Ctrl, Ctrl with a letter through the shell (KeyRouter:
+// Select All's Ctrl+A); the
 // clip's turns (ClipGate): one change at a time, none sooner than the hold
 // after a paste key, from any thread.
 #include <chrono>
@@ -121,13 +123,74 @@ TEST(layout_events_of_the_older_layouts)
     for (uint16_t code : stock_keys())
         for (bool down : {true, false})
             for (const KeyEvent& e : layout_events(code, down, 34))
-                if (!(code == 585 || code == 111)) CHECK(older.count(e.code));
+                if (code != 585) CHECK(older.count(e.code));
     // and of API 33's, which has no Ctrl (29, 97) either
     for (uint16_t gone : {29, 97}) CHECK(older.erase(gone) == 1);
     for (uint16_t code : stock_keys())
         for (bool down : {true, false})
             for (const KeyEvent& e : layout_events(code, down, 33))
-                if (!(code == 585 || code == 111 || code == 29 || code == 97)) CHECK(older.count(e.code));
+                if (!(code == 585 || code == 29 || code == 97)) CHECK(older.count(e.code));
+}
+
+TEST(forward_delete_and_api_33_ctrl_through_the_shell)
+{
+    using V = std::vector<KeyEvent>;
+    using S = std::vector<int>;
+    // KEY_DELETE: FORWARD_DEL is in no qwerty.kl of 33 and 34
+    for (int api : {33, 34}) {
+        CHECK(shell_keycode(kKeyDelete, api) == 112);
+        CHECK(layout_events(kKeyDelete, true, api).empty());
+        KeyRouter r;
+        CHECK((r.route(kKeyDelete, true, api) == KeyRoute{{}, S{112}}));
+        CHECK((r.route(kKeyDelete, false, api) == KeyRoute{}));
+    }
+    for (int api : {35, 36, 37}) CHECK(shell_keycode(kKeyDelete, api) == 0);
+    CHECK(letter_keycode(30) == 29);  // KEY_A, KEYCODE_A
+    CHECK(letter_keycode(44) == 54);  // KEY_Z, KEYCODE_Z
+    CHECK(letter_keycode(46) == 31);  // KEY_C, KEYCODE_C
+    CHECK(letter_keycode(2) == 0);
+    CHECK(letter_keycode(kKeyLeftCtrl) == 0);
+    // the app's Select All on 33 (Ctrl down, KEY_A down and up, Ctrl up):
+    // Ctrl to the keyboard, A only as the shell's Ctrl+A
+    {
+        KeyRouter r;
+        CHECK((r.route(kKeyLeftCtrl, true, 33) == KeyRoute{V{{29, true}}, {}}));
+        CHECK((r.route(30, true, 33) == KeyRoute{{}, S{113, 29}}));
+        CHECK((r.route(30, false, 33) == KeyRoute{}));
+        CHECK((r.route(kKeyLeftCtrl, false, 33) == KeyRoute{V{{29, false}}, {}}));
+        // after the Ctrl's up a letter types again
+        CHECK((r.route(30, true, 33) == KeyRoute{V{{30, true}}, {}}));
+        CHECK((r.route(30, false, 33) == KeyRoute{V{{30, false}}, {}}));
+        // the right Ctrl and a Shift: Ctrl+Shift+Z; a repeat of Z after the
+        // Ctrl's up, and Z's up, go nowhere (the keyboard never had Z down)
+        CHECK((r.route(kKeyRightCtrl, true, 33) == KeyRoute{V{{97, true}}, {}}));
+        CHECK((r.route(kKeyLeftShift, true, 33) == KeyRoute{V{{42, true}}, {}}));
+        CHECK((r.route(44, true, 33) == KeyRoute{{}, S{113, 59, 54}}));
+        CHECK((r.route(kKeyRightCtrl, false, 33) == KeyRoute{V{{97, false}}, {}}));
+        CHECK((r.route(44, true, 33) == KeyRoute{}));
+        CHECK((r.route(44, false, 33) == KeyRoute{}));
+        CHECK((r.route(44, true, 33) == KeyRoute{V{{44, true}}, {}}));
+        // a letter down before the Ctrl: its up to the keyboard
+        CHECK((r.route(kKeyLeftCtrl, true, 33) == KeyRoute{V{{29, true}}, {}}));
+        CHECK((r.route(44, false, 33) == KeyRoute{V{{44, false}}, {}}));
+        // a key that is no letter with the Ctrl: as the layout gives it;
+        // 33's copy through the shell
+        CHECK((r.route(2, true, 33) == KeyRoute{V{{2, true}}, {}}));
+        CHECK((r.route(kKeyCopy, true, 33) == KeyRoute{{}, S{278}}));
+        CHECK((r.route(kKeyCopy, false, 33) == KeyRoute{}));
+        // a fresh run: no Ctrl down
+        r.reset();
+        CHECK((r.route(30, true, 33) == KeyRoute{V{{30, true}}, {}}));
+    }
+    // 34 to 37 have Ctrl in their layouts: Ctrl+A as keys
+    for (int api : {34, 35, 37}) {
+        KeyRouter r;
+        CHECK((r.route(kKeyLeftCtrl, true, api) == KeyRoute{V{{29, true}}, {}}));
+        CHECK((r.route(30, true, api) == KeyRoute{V{{30, true}}, {}}));
+        CHECK((r.route(30, false, api) == KeyRoute{V{{30, false}}, {}}));
+        CHECK((r.route(kKeyCopy, true, api) ==
+               KeyRoute{api == 34 ? V{{29, true}, {46, true}} : V{{kKeyCopy, true}}, {}}));
+    }
 }
 
 TEST(ascii_keys_us_layout)

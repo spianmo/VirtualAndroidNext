@@ -255,9 +255,10 @@ int van_vm_touch(van_vm *vm, const van_vm_touch_point *points, uint32_t count);
 /* Lifts every finger */
 int van_vm_release_touches(van_vm *vm);
 /* A Linux key code (KEY_*: the stock qwerty2.kl's) down (1) or up (0); on
- * API 33 the press of KEY_COPY, KEY_PASTE and KEY_CUT goes through the
- * guest's shell and returns once Android dispatched it (runtime/README.md,
- * Input) */
+ * API 33 and 34 the press of KEY_DELETE, on API 33 also of KEY_COPY,
+ * KEY_PASTE and KEY_CUT and of a letter while KEY_LEFTCTRL or KEY_RIGHTCTRL
+ * is down (as Ctrl and the letter), goes through the guest's shell and
+ * returns once Android dispatched it (runtime/README.md, Input) */
 int van_vm_key(van_vm *vm, uint32_t code, int down);
 /* Committed text (an input method's): characters of the US layout as key
  * presses, one stroke at a time (the next once the guest's driver passed

@@ -27,6 +27,10 @@ inline constexpr uint16_t kKeyCopy = 133;
 inline constexpr uint16_t kKeyCut = 137;
 inline constexpr uint16_t kKeyMoveHome = 452;
 inline constexpr uint16_t kKeyMoveEnd = 453;
+inline constexpr uint16_t kKeyLeftCtrl = 29;
+inline constexpr uint16_t kKeyRightCtrl = 97;
+inline constexpr uint16_t kKeyRightShift = 54;
+inline constexpr uint16_t kKeyDelete = 111;
 
 struct KeyStroke {
     uint16_t code = 0;
@@ -55,8 +59,44 @@ std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level);
 // cannot give (cmd input keyevent: Android's InputShellCommand, the
 // focused window's key as a TextView takes it), 0 for any other: on API
 // 33, whose qwerty.kl has no Ctrl, CUT, COPY and PASTE (KEYCODE_CUT 277,
-// KEYCODE_COPY 278, KEYCODE_PASTE 279)
+// KEYCODE_COPY 278, KEYCODE_PASTE 279); on API 33 and 34, whose qwerty.kl
+// has no FORWARD_DEL, KEY_DELETE (KEYCODE_FORWARD_DEL 112)
 int shell_keycode(uint16_t code, int api_level);
+
+// The Android key code of a letter's Linux key code (KEY_A 30 ->
+// KEYCODE_A 29 ... KEY_Z 44 -> KEYCODE_Z 54), 0 for any other key
+int letter_keycode(uint16_t code);
+
+// Where a key event of the host goes on a guest of api_level: events to
+// the virtio keyboard, and shell, the Android key codes the guest's shell
+// injects at once for it (one: cmd input keyevent; more: cmd input
+// keycombination, each down in order with the meta state of those before
+// it, then each up; empty: none)
+struct KeyRoute {
+    std::vector<KeyEvent> events;
+    std::vector<int> shell;
+    bool operator==(const KeyRoute&) const = default;
+};
+
+// The keys of the host to a guest: layout_events() to the keyboard, and
+// shell_keycode()'s keys through the shell at their press. On API 33,
+// whose qwerty.kl has no Ctrl (Ctrl+A would type an a), the router keeps
+// the Ctrl and Shift keys' state (their events still go to the keyboard,
+// where Ctrl does nothing), and a letter pressed while a Ctrl key is down
+// goes through the shell as KEYCODE_CTRL_LEFT (113), KEYCODE_SHIFT_LEFT
+// (59) when a Shift key is down, and the letter: a TextView's shortcuts
+// (Ctrl+A selects all, Ctrl+Z undoes); that letter's up then goes nowhere.
+// Not thread-safe; a fresh router (reset()) for each run.
+class KeyRouter {
+public:
+    KeyRoute route(uint16_t code, bool down, int api_level);
+    void reset();
+
+private:
+    bool ctrl_[2] = {};
+    bool shift_[2] = {};
+    std::vector<uint16_t> diverted_;  // letters whose down went to the shell
+};
 
 // The key of an ASCII character on the US layout the stock qwerty2.kl and
 // its character map give, when it has one ('\n' Enter, '\t' Tab)

@@ -39,8 +39,8 @@ on a stand-in probe and guest with a simulated clock:
     loaded host (2 of 62 at 1.6 s), fail behind the push (none ended
     before it), with more than one in ten over a second, or with one of
     3 s or more;
-  - the older levels: select_all() through the guest's shell on API 33
-    (no Ctrl in its key layout) and from the probe's keyboard on 34; the
+  - the older levels: select_all() from the probe's keyboard, as the
+    app's Select All sends it (on API 33 the runtime routes it); the
     ranchu camera provider's instance from its manifest fragment (API
     37's <fqname>, 34's <instance>) or, on 33, the vendor's manifest.xml,
     and its devices in dumpsys media.camera of an AIDL and of 33's HIDL
@@ -495,17 +495,12 @@ def older_levels() -> None:
     vt.time = FakeTime()
     vt.time.sleep = lambda s: None
     try:
+        # Ctrl+A from the probe's keyboard, as the app's Select All sends it,
+        # on every level (on API 33 the runtime routes it through the shell)
         probe = CallProbe()
-        guest = ShellGuest({"ro.build.version.sdk": "33\n"})
-        vt.select_all(probe, guest)
-        check(probe.lines == [] and "input keycombination 113 29" in guest.commands,
-              f"select_all on API 33: the shell's Ctrl+A ({guest.commands}, {probe.lines})")
-        probe = CallProbe()
-        guest = ShellGuest({"ro.build.version.sdk": "34\n"})
-        vt.select_all(probe, guest)
-        check(probe.lines == ["keydown 29", "key 30", "keyup 29"] and
-              not any("keycombination" in c for c in guest.commands),
-              f"select_all on API 34: Ctrl+A from the keyboard ({probe.lines})")
+        vt.select_all(probe)
+        check(probe.lines == ["keydown 29", "key 30", "keyup 29"],
+              f"select_all: Ctrl+A from the keyboard ({probe.lines})")
     finally:
         vt.time = saved
     frag = "manifest/*camera.provider.ranchu*"

@@ -21,9 +21,9 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     KEY_HOME from the keyboard returns to the launcher;
   - text typed into the Settings search field (key presses: every
     character the US layout has, at once, with no input buffer overrun in
-    the guest's log; MOVE_HOME and MOVE_END move the caret), CJK text (the clipboard and the paste key), the host
+    the guest's log; MOVE_HOME and MOVE_END move the caret, KEY_DELETE deletes forward), CJK text (the clipboard and the paste key), the host
     clipboard pasted, and the field's text copied back to the host's
-    clipboard (Ctrl+A, KEY_COPY); after a host text the same copy reaches
+    clipboard (Ctrl+A from the keyboard, KEY_COPY); after a host text the same copy reaches
     the host again, and a paste of that earlier copy pastes it (not the
     host text the guest's clipboard held, nor one set right after it);
   - the probe's synthetic host peripherals (van-vm-probe --host,
@@ -149,7 +149,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import adb  # noqa: E402  (runtime/scripts/adb.py)
 
 TOUCH_MAX = 0x7FFF
-KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_COPY, KEY_PASTE = 29, 30, 102, 133, 135
+KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_DELETE, KEY_COPY, KEY_PASTE = 29, 30, 102, 111, 133, 135
 MOVE_HOME, MOVE_END = 452, 453  # qwerty2.kl's caret keys (the host's Home and End)
 PHONE = (102.0, 1019.0)  # API 37's hotseat Phone icon, 720x1280, where the hierarchy has none
 EMPTY = (360.0, 300.0)   # an empty spot of its home screen
@@ -620,15 +620,13 @@ def relaunches(logs: str) -> int:
     return logcat_lines(logs, lambda line: RELAUNCH.search(line) is not None)
 
 
-def select_all(probe: Probe, guest: Guest) -> None:
-    """Ctrl+A in the field: from the keyboard, on API 33, whose key layout
-    has no Ctrl, from its shell (KEYCODE_CTRL_LEFT and KEYCODE_A)"""
-    if guest.sh("getprop ro.build.version.sdk").strip() == "33":
-        guest.sh("input keycombination 113 29")
-    else:
-        probe.call(f"keydown {KEY_LEFTCTRL}")
-        probe.call(f"key {KEY_A}")
-        probe.call(f"keyup {KEY_LEFTCTRL}")
+def select_all(probe: Probe) -> None:
+    """Ctrl+A in the field from the keyboard, as the app's Select All sends
+    it (on API 33, whose key layout has no Ctrl, the runtime sends Ctrl+A
+    through the guest's shell)"""
+    probe.call(f"keydown {KEY_LEFTCTRL}")
+    probe.call(f"key {KEY_A}")
+    probe.call(f"keyup {KEY_LEFTCTRL}")
     time.sleep(2)
 
 
@@ -636,7 +634,7 @@ def select_all_and_copy(probe: Probe, guest: Guest, want: str) -> None:
     """Ctrl+A and KEY_COPY in the field: want reaches the host's clipboard"""
     with probe.lock:
         clips_before = len(probe.clips)
-    select_all(probe, guest)
+    select_all(probe)
     probe.call(f"key {KEY_COPY}")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
@@ -668,7 +666,7 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
         raise Failure(f"the guest's input buffer overran while {len(KEY_TEXT)} characters were typed")
     log(f"key presses: {len(KEY_TEXT)} characters in {took:.1f} s, all in the field, no overrun")
     # over the selection: the field then holds only what follows
-    select_all(probe, guest)
+    select_all(probe)
     # with the caret keys: "an", to the start, "V", to the end, "1" (on API
     # 33 and 34 the runtime sends Alt+Left and Alt+Right for them)
     probe.text("an")
@@ -677,7 +675,15 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     probe.call(f"key {MOVE_END}")
     probe.text("1")
     field_holds(guest, "typed text with MOVE_HOME and MOVE_END", "Van1", 120)
-    log("key presses and the caret keys: the search field holds 'Van1'")
+    # the forward delete at the start (on API 33 and 34, whose layout has
+    # no FORWARD_DEL, through the guest's shell), the "V" again
+    probe.call(f"key {MOVE_HOME}")
+    probe.call(f"key {KEY_DELETE}")
+    field_holds(guest, "the forward delete at the start", "an1", 120)
+    probe.text("V")
+    probe.call(f"key {MOVE_END}")
+    field_holds(guest, "typed text after the forward delete", "Van1", 120)
+    log("key presses, the caret keys and the forward delete: the search field holds 'Van1'")
     probe.text("你好")
     field_holds(guest, "composed text", "Van1你好", 120)
     log("composed text through the clipboard and KEY_PASTE: 'Van1你好'")
