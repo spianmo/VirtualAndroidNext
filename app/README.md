@@ -160,7 +160,10 @@ Face ID's own sheet not, a prompt the system interrupted asked again once
 the app or the screen was away and is back (the outcome before or after
 the background) and not without that, an enrolment's one prompt and
 touches until it ends with Settings' second enroll session without a
-prompt, nothing when off, also on the screen's return; LocalAuthentication's
+prompt, an authenticate right after an answered request or a re-request
+without a prompt until the guest was quiet for longer (not after a
+failed, cancelled or withdrawn one), the iPhone's recorded Settings
+fingerprint list after an enrolment (main cb172cb: 7 prompts) with 3, nothing when off, also on the screen's return; LocalAuthentication's
 errors as outcomes and as the device's biometrics; the switch in
 `settings.json` from before it, the plan (a lockout answers, not set up,
 refused or none not), the card's state line, the `van_vm_host` of a plan
@@ -962,8 +965,16 @@ to the run in progress.
   lifted) until it ends; an enroll that starts within 5 s of a passed
   one's end goes on without a prompt (Settings' enrolment is two enroll
   sessions, 0.2 s apart), and a failed or cancelled prompt enrols nothing.
-  The session log has the guest's requests, the prompts and their
-  outcomes, and the touches (`fingerprint: ...`).
+  One prompt per intent: an authenticate that starts within 2 s
+  (`GuestFingerprintRequests.rerequestGap`) of the end of a request
+  finger 1 answered (a passed prompt's touch, an enrolment's touches) or
+  of such a re-request goes on without a prompt, until the guest was
+  quiet for longer (a client that listens again at once after each
+  identified touch, 10-70 ms later on the iPhone, gets one prompt, not
+  one per touch; Settings' fingerprint list, which does so, is no
+  request at all: runtime/README.md, Host bridges). The session log has
+  the guest's requests, the prompts and their outcomes, a re-request's
+  `fingerprint: no prompt: ...`, and the touches (`fingerprint: ...`).
 - Time zone: every prepare passes the device's (`TimeZone.current`) as
   `timezone` (Launch options), which the guest takes as
   `persist.sys.timezone`.

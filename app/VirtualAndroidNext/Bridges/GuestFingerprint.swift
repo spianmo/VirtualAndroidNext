@@ -7,7 +7,8 @@
 // .fingerprint). And Face ID
 // automatically (GuestFingerprintAuto): the guest's requests
 // (van_vm_host.fingerprint_request) answered by a prompt of their own, as
-// GuestFingerprintRequests decides.
+// GuestFingerprintRequests decides (one per request, none for a
+// re-request right after an answered one).
 import LocalAuthentication
 import SwiftUI
 
@@ -161,6 +162,9 @@ final class GuestFingerprintAuto: @unchecked Sendable {
         let request = GuestFingerprintRequest(rawValue: kind) ?? .none
         onLog?("fingerprint: the guest's request \(Self.name(request))")
         run(machine.guestRequested(request, now: ProcessInfo.processInfo.systemUptime))
+        if machine.rerequest {
+            onLog?("fingerprint: no prompt: asked again within \(GuestFingerprintRequests.rerequestGap) s of an answered request's end")
+        }
     }
 
     /// A start's runs begin; `enabled`: its plan answers the requests
