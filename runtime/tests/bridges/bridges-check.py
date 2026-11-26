@@ -89,7 +89,10 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         two hand-offs of the number (the first cancelled, the second
         connected and ended by the guest) and one of the emergency number
         as an emergency number, and its incoming calls (one from a number,
-        one without); no number in the
+        one without); the emergency call through Android's emergency path:
+        the radio log's EMERGENCY_DIAL request answered without an error
+        (and no DIAL error of the emergency number's) and the runtime log's
+        modem line of a dial in the HAL's emergency form; no number in the
         runtime log, its line of the calls' plan; the radio HAL the same
         pid as --props-before and running, no tombstone of it or of
         com.android.phone, no death, ANR or crash of com.android.phone, no
@@ -912,6 +915,24 @@ def check_calls(a) -> int:
     if normal and emergency:
         found.append(f"host: hand-offs {', '.join(d[0] for d in normal)} of {a.number}, "
                      f"{', '.join(d[0] for d in emergency)} of {a.emergency} (emergency)")
+    # the emergency number through Android's emergency path: the radio
+    # HAL's emergency dial (EMERGENCY_DIAL, the modem's ATD<number>@...)
+    # answered without an error
+    radio = read_text(a.radio)
+    asked = re.findall(r"\[(\d+)\]> EMERGENCY_DIAL\b", radio)
+    answered = re.findall(r"\[(\d+)\]< EMERGENCY_DIAL(?! error)\b", radio)
+    refused = re.findall(r"\[(\d+)\]< EMERGENCY_DIAL error", radio)
+    if not asked:
+        problems.append("the radio log has no EMERGENCY_DIAL: the emergency number did not take the emergency path")
+    elif refused:
+        problems.append(f"EMERGENCY_DIAL answered with an error ({sorted(set(refused))})")
+    elif not set(asked) & set(answered):
+        problems.append("the radio log's EMERGENCY_DIAL has no answer")
+    else:
+        found.append(f"radio log: EMERGENCY_DIAL [{sorted(set(asked) & set(answered))[0]}] answered")
+    if not re.search(r"^van-rt: android: modem: call \d+ \(outgoing, to the host, emergency\): dialling "
+                     r"\(the HAL's emergency dial\)$", read_text(a.runtime), re.M):
+        problems.append("the runtime log has no modem dial in the HAL's emergency form")
     if "call: incoming +" not in host:
         problems.append("the host sent no incoming call")
     if "call: incoming: sent" not in host:

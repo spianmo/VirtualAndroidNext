@@ -388,6 +388,24 @@ TEST(emergency_numbers_always_go_to_the_host)
         feed(x.m, "ATH");
     }
     CHECK_EQ(x.m.calls().counts().emergency, uint64_t{3 * std::size(Calls::kEmergencyNumbers) + 2});
+    // of them in the HAL's emergency form: two of each listed number, 12345
+    CHECK_EQ(x.m.calls().counts().emergency_form, uint64_t{2 * std::size(Calls::kEmergencyNumbers) + 1});
+}
+
+// The call log tells the HAL's emergency dial from a dial of a listed
+// number (no number in either)
+TEST(the_log_tells_the_hals_emergency_dial)
+{
+    Modem x(true, true, false);
+    std::vector<std::string> lines;
+    x.m.set_call_log([&](const std::string& l) { lines.push_back(l); });
+    CHECK_BYTES(feed(x.m, "ATD112;"), "\rOK\r");
+    CHECK_BYTES(feed(x.m, "ATD112@,#;"), "\rOK\r");
+    REQUIRE(lines.size() == 2);
+    CHECK_STR(lines[0], std::string("call 1 (outgoing, to the host, emergency): dialling"));
+    CHECK_STR(lines[1], std::string("call 2 (outgoing, to the host, emergency): dialling (the HAL's emergency dial)"));
+    CHECK_EQ(x.m.calls().counts().emergency, uint64_t{2});
+    CHECK_EQ(x.m.calls().counts().emergency_form, uint64_t{1});
 }
 
 TEST(emergency_numbers_without_a_sim_and_without_a_host)

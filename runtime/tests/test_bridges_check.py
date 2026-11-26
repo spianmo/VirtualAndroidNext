@@ -1097,9 +1097,11 @@ def main() -> int:
         def calls_list(n: int, state: str, direction: str) -> str:
             return (f"11-26 11:43:38.114  1192  1479 D RILJ    : [{n:04d}]< GET_CURRENT_CALLS {{[id=1,{state},"
                     f"toa=129,norm,{direction},0,voc,noevp,,cli=1,,1,audioQuality=0] }} [PHONE0]\n")
+        calls_emergency = ("11-26 11:45:10.100  1192  1192 D RILJ    : [0230]> EMERGENCY_DIAL [PHONE0]\n"
+                           "11-26 11:45:10.140  1192  1479 D RILJ    : [0230]< EMERGENCY_DIAL  [PHONE0]\n")
         calls_radio = (calls_list(201, "DIALING", "mo") + calls_list(202, "ALERTING", "mo") +
                        calls_list(203, "ACTIVE", "mo") + calls_list(204, "INCOMING", "mt") +
-                       calls_list(205, "ACTIVE", "mt"))
+                       calls_list(205, "ACTIVE", "mt") + calls_emergency)
         calls_radio_c = write(d, "calls-radio.txt", calls_radio)
         calls_host = ("van-run-bridges: call: incoming +12025550142: sent\n"
                       "van-run-bridges: call: incoming: sent\n"
@@ -1114,6 +1116,8 @@ def main() -> int:
         calls_host_c = write(d, "calls-host.txt", calls_host)
         calls_rt = ("van-rt: android: modem: calls simulated; emergency numbers to the host\n"
                     "van-rt: android: call hand-off 1: the guest dialled, to the host\n"
+                    "van-rt: android: modem: call 1 (outgoing, to the host, emergency): dialling (the HAL's "
+                    "emergency dial)\n"
                     "van-rt: android: call hand-off 3: the guest dialled an emergency number, to the host\n")
         calls_rt_c = write(d, "calls-runtime.txt", calls_rt)
         calls = ["calls", "--telecom", telecom_c, "--after", "1", "--radio", calls_radio_c, "--host", calls_host_c,
@@ -1143,6 +1147,15 @@ def main() -> int:
         expect("calls: the incoming call never active", 1, calls_but("--radio", write(d, "calls-radio-i.txt", (
             calls_radio.replace("[0205]< GET_CURRENT_CALLS {[id=1,ACTIVE", "[0205]< GET_CURRENT_CALLS {[id=1,INCOMING")))),
                "no incoming INCOMING/mt -> ACTIVE/mt")
+        expect("calls: 112 as a plain DIAL", 1, calls_but("--radio", write(d, "calls-radio-plain.txt", (
+            calls_radio.replace("EMERGENCY_DIAL", "DIAL")))), "no EMERGENCY_DIAL")
+        expect("calls: the emergency dial refused", 1, calls_but("--radio", write(d, "calls-radio-ed.txt", (
+            calls_radio.replace("[0230]< EMERGENCY_DIAL  [PHONE0]", "[0230]< EMERGENCY_DIAL error 2 [PHONE0]")))),
+               "EMERGENCY_DIAL answered with an error")
+        expect("calls: the emergency dial unanswered", 1, calls_but("--radio", write(d, "calls-radio-eu.txt", (
+            calls_radio.replace("[0230]< EMERGENCY_DIAL  [PHONE0]\n", "")))), "EMERGENCY_DIAL has no answer")
+        expect("calls: no emergency form at the modem", 1, calls_but("--runtime", write(d, "calls-rt-ef.txt", (
+            calls_rt.replace(" (the HAL's emergency dial)", "")))), "no modem dial in the HAL's emergency form")
         expect("calls: one hand-off", 1, calls_but("--host", write(d, "calls-host-1.txt", calls_host.replace(
             "hand-off 2 dial 2025550123", "hand-off 2 dial 2025550124"))), "the host got 1 hand-offs of 2025550123, not 2")
         expect("calls: the emergency number as an ordinary one", 1, calls_but("--host", write(d, "calls-host-e.txt", (

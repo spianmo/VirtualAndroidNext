@@ -462,7 +462,8 @@ memory the device does not own); the device calls it with its lock held.
       another call) until answered, rejected or 30 s pass. A call to an
       emergency number (110 119 120 122 112 911 999 000 08 118, or the
       HAL's emergency dial `ATD<number>@<categories>,#;`, which Android
-      sends for every number it takes for one) goes to the host whatever
+      sends for every number it takes for one; the call log and the
+      counts name that form) goes to the host whatever
       else holds (with no SIM too, the active calls held), and with
       `Options::outgoing_to_host` every outgoing call does: an event
       `Dial` (an id, the number) for the host, the call dialling until

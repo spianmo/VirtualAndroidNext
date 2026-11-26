@@ -139,7 +139,8 @@ public:
     void set_options(Options options) { options_ = options; }
     const Options& options() const { return options_; }
     void set_outgoing_to_host(bool on) { options_.outgoing_to_host = on; }
-    // A line per call change (no numbers: "call 1 (outgoing, simulated): active")
+    // A line per call change (no numbers: "call 1 (outgoing, simulated): active";
+    // a dial in the HAL's emergency form "...: dialling (the HAL's emergency dial)")
     void set_log(Log log) { log_ = std::move(log); }
 
     // ---- the AT side (see above) ----
@@ -180,6 +181,7 @@ public:
         uint64_t simulated = 0;  // outgoing simulated calls placed
         uint64_t handed = 0;     // calls handed to the host
         uint64_t emergency = 0;  // of them, to an emergency number
+        uint64_t emergency_form = 0;  // of those, in the HAL's emergency form (ATD...@)
         uint64_t refused = 0;    // dials that failed
         uint64_t incoming = 0;   // incoming calls offered
         uint64_t answered = 0;   // of them answered

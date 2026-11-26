@@ -151,7 +151,9 @@ int Calls::dial(std::string_view args, uint64_t now_ns)
     if (!a.empty() && a.back() == ';') a.remove_suffix(1);  // a voice call
     // the HAL's emergency form: <address>@<categories>,#[I|i]
     bool emergency = false;
-    if (const size_t at = a.find('@'); at != std::string_view::npos) {
+    const size_t at = a.find('@');
+    const bool form = at != std::string_view::npos;
+    if (form) {
         emergency = true;
         a = a.substr(0, at);
     } else {
@@ -205,6 +207,7 @@ int Calls::dial(std::string_view args, uint64_t now_ns)
         if (next_id_ == 0) next_id_ = 1;
         counts_.handed++;
         if (emergency) counts_.emergency++;
+        if (form) counts_.emergency_form++;
         Event e;
         e.kind = Event::Kind::Dial;
         e.id = c.id;
@@ -215,7 +218,7 @@ int Calls::dial(std::string_view args, uint64_t now_ns)
         c.next_ns = now_ns + kDialing;
         counts_.simulated++;
     }
-    note(c, "dialling");
+    note(c, form ? "dialling (the HAL's emergency dial)" : "dialling");
     calls_.push_back(std::move(c));
     std::sort(calls_.begin(), calls_.end(), [](const Call& x, const Call& y) { return x.index < y.index; });
     fix_mpty();

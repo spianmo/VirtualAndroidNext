@@ -1499,8 +1499,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   prompt's) ending the guest's call; a hand-off the host connects active
   in the guest and the guest's end reaching the host; with the outgoing
   calls simulated again, 112 through Android's emergency path (a
-  CALL_PRIVILEGED as root: the radio HAL's emergency dial) reaching the
-  host as an emergency number, cancelled and ended; Telecom's records of
+  CALL_PRIVILEGED as root: the radio HAL's emergency dial, the radio
+  log's `EMERGENCY_DIAL` answered without an error and the modem's
+  `dialling (the HAL's emergency dial)`) reaching the host as an
+  emergency number, cancelled and ended; Telecom's records of
   the six calls (`dumpsys telecom`: dialling or ringing, active or not,
   disconnected), no number in the runtime log, the radio HAL the same
   process, no tombstone, crash or ANR of it or of `com.android.phone` and
@@ -1528,7 +1530,10 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   end`, one `none` at the host after the stop), and nothing the run
   turned on is left on (a guest reboot would not test it: the guest's
   pipes close when its kernel restarts, so the guest stops everything
-  first).
+  first); after the calls stage, a call handed to the host and connected
+  there before Camera2 starts is still open at the stop: the run's end
+  ended it (`android: call hand-off <id> ended at the run's end`) and
+  the host heard `VAN_VM_CALL_GUEST_ENDED` of it after the stop.
 
 `runtime-bridges-check` (tooling) runs those checks on synthetic captures,
 each also failing (the keyboard haptics': LatinIME's prebaked clicks, a
@@ -1546,7 +1551,9 @@ the wrong state either way, no LatinIME window, another value or writer
 of the setting; the cellular stage's: a dial refused or not answered; the
 calls': a call missing, a rejected call, a cancelled hand-off or the
 emergency call active, no alerting or no answer in the radio log, a hand-off missing, an
-emergency number as an ordinary one, a hand-off not cancelled, the
+emergency number as an ordinary one, 112 as a plain DIAL, an
+EMERGENCY_DIAL refused or unanswered, no modem dial in the emergency
+form, a hand-off not cancelled, the
 guest's end not at the host, no incoming call or no unknown caller's, a
 number in the runtime
 log, no plan line, the radio HAL restarted, a line it could not parse,

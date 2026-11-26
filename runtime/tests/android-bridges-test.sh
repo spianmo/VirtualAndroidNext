@@ -244,7 +244,12 @@
 #            three off at the run's end (the host's vibrate(0, 0)) and
 #            ended the request (one "none" at the host after the stop) and
 #            nothing the run turned on is left on (runtime.log; also its
-#            sound card's counts); after the bluetooth stage, the
+#            sound card's counts); after the calls stage, first a call
+#            handed to the host that the host connects (before Camera2:
+#            the in-call screen comes to the front), left open: the
+#            runtime ended it at the run's end ("android: call hand-off
+#            <id> ended at the run's end") and the host heard its guest
+#            end after the stop; after the bluetooth stage, the
 #            controller's counts at the run's end show an inquiry it ended;
 #            it ends the run, so it is last
 #
@@ -1480,6 +1485,16 @@ host_line() {
 		sleep 1
 	done
 }
+# Waits up to $3 s for a line of the host's matching the ERE $2 after byte
+# $1 of kernel.log
+host_line_after() {
+	local t=$(( $(date +%s) + $3 ))
+	until tail -c +"$(($1 + 1))" "$logs/kernel.log" | grep -a -E -q "^van-run-bridges: $2"; do
+		alive
+		before "$t" || return 1
+		sleep 1
+	done
+}
 # The guest's call state (dumpsys telephony.registry's mCallState: 0 idle,
 # 1 ringing, 2 off-hook)
 call_state() { adb 'dumpsys telephony.registry' | grep -m 1 -o 'mCallState=[0-9]*' | cut -d= -f2; }
@@ -1819,7 +1834,27 @@ stage_health() {
 }
 
 stage_offs() {
-	local t vibrating k0 k1
+	local t vibrating k0 k1 hk handoff=
+	if has calls; then
+		# a hand-off open at the stop: handed to the host, connected
+		# there, never ended (before Camera2, which the in-call screen
+		# would send to the background)
+		hk=$(wc -c <"$logs/kernel.log")
+		# one command at a time (the host reads the file's latest content)
+		call_cmd outgoing host
+		host_line_after "$hk" "call: outgoing host: set" 10 || fail "offs: the outgoing calls did not go to the host"
+		call_cmd handoff connect
+		host_line_after "$hk" "call: handoff connect: set" 10 || fail "offs: the host's answer was not set"
+		sleep 1
+		adb "am start -a android.intent.action.CALL -d tel:$call_number" >"$out/offs-dial.txt"
+		host_line_after "$hk" "call: hand-off [0-9]+ dial $call_number emergency 0" 20 ||
+			fail "offs: the dial did not reach the host"
+		host_line_after "$hk" "call: hand-off [0-9]+: connected \(active\)" 20 || fail "offs: the host did not connect"
+		handoff=$(tail -c +"$((hk + 1))" "$logs/kernel.log" | grep -a -o -m 1 -E \
+			"^van-run-bridges: call: hand-off [0-9]+: connected \(active\)" | grep -o -E '[0-9]+' | head -n 1)
+		await_call_state 2 15 || fail "offs: the guest is not off-hook in the connected hand-off"
+		say "offs: hand-off $handoff connected, left open for the stop"
+	fi
 	start_camera2
 	grep -q '^van-rt: android: host location on' "$logs/runtime.log" || fail "the host's location is not on"
 	# a vibration of a minute playing (its shell command waits for it, in
@@ -1870,6 +1905,13 @@ stage_offs() {
 		fail "the host heard '$(requests_since "$k1")' after the stop, not one none"
 	[ "$(touches_since "$k0")" -eq 0 ] || fail "the host touched for finger file 0"
 	say "offs: the open fingerprint request: heard $(requests_since "$k0"), ended at the run's end"
+	if [ -n "$handoff" ]; then
+		grep -q "^van-rt: android: call hand-off $handoff ended at the run's end\$" "$logs/runtime.log" ||
+			fail "the runtime did not end the open hand-off $handoff at the run's end"
+		tail -c +"$((k1 + 1))" "$logs/kernel.log" | grep -a -q "^van-run-bridges: call: hand-off $handoff guest ended\$" ||
+			fail "the host heard no end of the open hand-off $handoff after the stop"
+		say "offs: the open hand-off $handoff: ended at the run's end, the host heard its end"
+	fi
 	if has bluetooth; then
 		python3 -I -B "$check" bluetooth-counts "$logs/runtime.log" || fail "the Bluetooth controller's counts"
 	fi
