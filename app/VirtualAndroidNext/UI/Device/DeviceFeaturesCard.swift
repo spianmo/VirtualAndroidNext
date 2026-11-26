@@ -74,7 +74,8 @@ struct DeviceFeature: Identifiable {
                           footnote: Text("""
                               Android's Wi-Fi reaches the internet through this \(host)'s connection. Its captive \
                               portal detection is off, so the Wi-Fi validates and stays connected also where Google \
-                              cannot be reached. Off: Android has no network.
+                              cannot be reached. Off: Android's Wi-Fi finds no network (the Virtual SIM's mobile \
+                              data stays while it is on).
                               """, comment: "Device features; the host device's model"),
                           inUse: { $0.network }),
             DeviceFeature(id: .cellular, systemImage: "antenna.radiowaves.left.and.right", title: Text("Virtual SIM"),

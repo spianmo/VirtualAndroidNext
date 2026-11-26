@@ -1040,9 +1040,12 @@ battery).
     emulator's network code, 310 260, the one whose data APN the image
     has), registered at home over LTE with four bars; its data calls
     take eth0, virtio-net, on a slirp network of its own, the host's
-    network as the Wi-Fi's; a dial fails at once and Android ends the
-    call; an SMS is taken and dropped, shown sent; devices/README.md,
-    `AtModem`), 0 no SIM card ("No service"); `van_vm_set_host()`
+    network as the Wi-Fi's, also with `network` 0 (the captive portal
+    mode then is not written: Guest settings, so where the guest's data
+    never had it Android validates the mobile data with Google's
+    probes); a dial fails at once and Android ends the call; an SMS is
+    taken and dropped, shown sent; devices/README.md, `AtModem`), 0 no
+    SIM card ("No service"); `van_vm_set_host()`
     refuses 1 in a build without libslirp;
   - vibration: the guest's oneshot and step waveform vibrations reach
     `vibrate(duration_ms, amplitude)`. Android sends vibrations to

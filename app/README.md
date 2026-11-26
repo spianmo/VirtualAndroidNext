@@ -816,7 +816,8 @@ to the run in progress.
   the guest's sensors keep the stock values at rest and Motion & Fitness
   is not asked, `network` the guest's Wi-Fi finds no access point (and
   the runtime makes neither of the Wi-Fi's guest changes, the captive
-  portal mode and the rejoin: runtime/README.md, Guest settings),
+  portal mode and the rejoin: runtime/README.md, Guest settings; the
+  virtual SIM's mobile data stays while `cellular` is on),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
   them; `van_vm_host.vibrate` stays, so the runtime still makes the
   guest's haptics changes, `vibrate_input_devices` and the keyboard
@@ -900,7 +901,8 @@ to the run in progress.
   runtime/README.md, Sound).
 - Network (the switch): on, the guest's Wi-Fi joins the host's access
   point "AndroidWifi" on the runtime's slirp network (`van_vm_host.network`
-  1; runtime/README.md, The Wi-Fi); off, its radio finds no network. The
+  1; runtime/README.md, The Wi-Fi); off, its radio finds no network (the
+  virtual SIM's mobile data, below, stays while that switch is on). The
   guest's first connection to a device on the local network brings iOS's
   local network prompt (`NSLocalNetworkUsageDescription`); without it the
   guest reaches the internet but no local device. With the network the
@@ -917,12 +919,18 @@ to the run in progress.
   runtime's virtual SIM (`van_vm_host.cellular` 1, version 6;
   runtime/README.md, Host bridges): a SIM ("Virtual SIM" on "Virtual
   Network", the stock emulator's network code 310 260; its IMSI, a
-  made-up ICCID and a number of a fiction range), registered at
-  home over LTE with full bars, and mobile data on the guest's eth0
-  through a slirp network of its own, so Android has the iPhone's
-  connection as cellular data too (also with its Wi-Fi off); no real
-  calls or SMS: a call ends at once, an SMS is taken and dropped (Android
-  shows it sent). Off, no SIM card: "No service", as without the
+  made-up ICCID and a number of a fiction range; Android shows the
+  SIM's operator as T-Mobile, the image's carrier configuration for
+  310 260), registered at home over LTE with full bars, and mobile data
+  on the guest's eth0 through a slirp network of its own, so Android
+  has the iPhone's connection as cellular data too (also with its Wi-Fi
+  off, and with the Wi-Fi network switch off); no real calls or SMS: a
+  call ends at once, an SMS is taken and dropped (Android shows it
+  sent). The captive portal mode is the Wi-Fi network's guest change
+  only: where the guest's data never had it (no start with the Wi-Fi
+  network on), Android validates the mobile data with Google's probes,
+  and where those cannot reach Google it stays unvalidated (still
+  carrying the traffic). Off, no SIM card: "No service", as without the
   modem's SIM.
 - Fingerprint: the fingerprint key of the guest screen's panel
   (`GuestFingerprint`: Face ID's or Touch ID's symbol, read once) touches
@@ -1312,7 +1320,8 @@ is cards (`UI/Device/`, one file each):
   the barometer is off in iOS's Settings, with Open Settings), Wi-Fi
   network (with the note that the guest's captive portal detection is
   off, so the Wi-Fi validates and stays connected also where Google
-  cannot be reached: runtime/README.md, Guest settings), Virtual SIM
+  cannot be reached: runtime/README.md, Guest settings, and that off
+  leaves the Virtual SIM's mobile data), Virtual SIM
   (with the note that it is a virtual SIM whose mobile data goes
   through this iPhone's connection, and that it makes no real calls
   and sends no SMS: Virtual SIM, above), Vibration
