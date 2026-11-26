@@ -294,11 +294,16 @@ int with_runtime(Fn&& fn)
     return fn(*rt);
 }
 
+// A key as the guest's level lays the keyboard out (vm_input.h,
+// layout_events: the stock key, or the shortcut of the same action)
 int key_event(uint32_t code, bool down)
 {
     return with_runtime([&](Runtime& rt) {
         auto* kb = rt.board().keyboard();
-        return code <= UINT16_MAX && kb && kb->key(static_cast<uint16_t>(code), down) ? 0 : -1;
+        if (code > UINT16_MAX || !kb) return -1;
+        for (const vmi::KeyEvent& e : vmi::layout_events(static_cast<uint16_t>(code), down, rt.config().api_level))
+            if (!kb->key(e.code, e.down)) return -1;
+        return 0;
     });
 }
 

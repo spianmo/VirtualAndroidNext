@@ -109,6 +109,24 @@ std::vector<TextStep> plan_text(std::string_view utf8)
     return steps;
 }
 
+std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level)
+{
+    // input-event-codes.h
+    constexpr uint16_t kLeftCtrl = 29, kLeftAlt = 56, kC = 46, kV = 47, kX = 45, kLeft = 105, kRight = 106;
+    if (api_level != 33 && api_level != 34) return {{code, down}};
+    uint16_t modifier = 0, key = 0;
+    switch (code) {
+    case kKeyCopy: modifier = kLeftCtrl; key = kC; break;
+    case kKeyPaste: modifier = kLeftCtrl; key = kV; break;
+    case kKeyCut: modifier = kLeftCtrl; key = kX; break;
+    case kKeyMoveHome: modifier = kLeftAlt; key = kLeft; break;
+    case kKeyMoveEnd: modifier = kLeftAlt; key = kRight; break;
+    default: return {{code, down}};
+    }
+    if (down) return {{modifier, true}, {key, true}};
+    return {{key, false}, {modifier, false}};
+}
+
 std::unique_lock<std::mutex> ClipGate::turn()
 {
     std::unique_lock lock(mu_);

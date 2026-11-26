@@ -23,12 +23,32 @@ int32_t touch_units(float x, uint32_t extent, int32_t max);
 // Linux key codes the text path uses (input-event-codes.h)
 inline constexpr uint16_t kKeyLeftShift = 42;
 inline constexpr uint16_t kKeyPaste = 135;
+inline constexpr uint16_t kKeyCopy = 133;
+inline constexpr uint16_t kKeyCut = 137;
+inline constexpr uint16_t kKeyMoveHome = 452;
+inline constexpr uint16_t kKeyMoveEnd = 453;
 
 struct KeyStroke {
     uint16_t code = 0;
     bool shift = false;
     bool operator==(const KeyStroke&) const = default;
 };
+
+// A key event to the virtio keyboard
+struct KeyEvent {
+    uint16_t code = 0;
+    bool down = false;
+    bool operator==(const KeyEvent&) const = default;
+};
+
+// The events that give a key of the stock qwerty2.kl to a guest of
+// api_level: the key itself, except where the image lays the keyboard out
+// without it. API 33 and 34 lay the board's virtio keyboard ("qwerty2")
+// out with their /vendor/usr/keylayout/qwerty.kl, which has no COPY,
+// PASTE, CUT, MOVE_HOME and MOVE_END; their TextView's own shortcuts do
+// the same: Ctrl+C, Ctrl+V, Ctrl+X, and Alt+Left and Alt+Right (a line's
+// start and end), the modifier down before the key and up after it.
+std::vector<KeyEvent> layout_events(uint16_t code, bool down, int api_level);
 
 // The key of an ASCII character on the US layout the stock qwerty2.kl and
 // its character map give, when it has one ('\n' Enter, '\t' Tab)

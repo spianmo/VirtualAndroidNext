@@ -4,7 +4,8 @@
 // without a guest. Display pixels to the touchscreen's units, checked
 // against Android's own mapping back (TouchInputMapper: pixel = unit *
 // extent / (max + 1)); committed text to key strokes of the stock layout,
-// every one a key qwerty2.kl has, and everything else to paste; the
+// every one a key qwerty2.kl has, and everything else to paste; the keys
+// API 33 and 34's qwerty.kl lacks as their shortcuts; the
 // clip's turns (ClipGate): one change at a time, none sooner than the hold
 // after a paste key, from any thread.
 #include <chrono>
@@ -79,6 +80,38 @@ TEST(ascii_keys_are_stock_keys)
     CHECK(stock.count(kKeyLeftShift) && stock.count(kKeyPaste));
     // letters, digits, the US symbols but ` and ~, space, Enter (\n \r), Tab
     CHECK_EQ(keys, 26 * 2 + 10 + 10 + 20 + 1 + 2 + 1);
+}
+
+TEST(layout_events_of_the_older_layouts)
+{
+    using V = std::vector<KeyEvent>;
+    // API 35 to 37 (qwerty2.kl): every stock key as it is
+    for (int api : {35, 36, 37})
+        for (uint16_t code : {kKeyCopy, kKeyPaste, kKeyCut, kKeyMoveHome, kKeyMoveEnd, uint16_t{30}}) {
+            CHECK((layout_events(code, true, api) == V{{code, true}}));
+            CHECK((layout_events(code, false, api) == V{{code, false}}));
+        }
+    // API 33 and 34 (their qwerty.kl): the shortcuts, modifier first down
+    // and last up
+    for (int api : {33, 34}) {
+        CHECK(layout_events(kKeyCopy, true, api) == (V{{29, true}, {46, true}}));
+        CHECK(layout_events(kKeyCopy, false, api) == (V{{46, false}, {29, false}}));
+        CHECK(layout_events(kKeyPaste, true, api) == (V{{29, true}, {47, true}}));
+        CHECK(layout_events(kKeyPaste, false, api) == (V{{47, false}, {29, false}}));
+        CHECK(layout_events(kKeyCut, true, api) == (V{{29, true}, {45, true}}));
+        CHECK(layout_events(kKeyMoveHome, true, api) == (V{{56, true}, {105, true}}));
+        CHECK(layout_events(kKeyMoveEnd, false, api) == (V{{106, false}, {56, false}}));
+        CHECK((layout_events(30, true, api) == V{{30, true}}));
+        CHECK((layout_events(102, false, api) == V{{102, false}}));
+    }
+    // what they send is a key of API 34's qwerty.kl: the stock keys but
+    // 585, CUT, COPY, PASTE, FORWARD_DEL, MOVE_HOME and MOVE_END
+    std::set<uint16_t> older = stock_keys();
+    for (uint16_t gone : {585, 137, 133, 135, 111, 452, 453}) CHECK(older.erase(gone) == 1);
+    for (uint16_t code : stock_keys())
+        for (bool down : {true, false})
+            for (const KeyEvent& e : layout_events(code, down, 34))
+                if (!(code == 585 || code == 111)) CHECK(older.count(e.code));
 }
 
 TEST(ascii_keys_us_layout)
