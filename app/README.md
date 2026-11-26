@@ -172,7 +172,9 @@ call, a call iOS connected and ended as its observer reports it, the
 return's grace and a check made stale by leaving again, the return
 deciding alone without the observer, Android's end while iOS's call or
 its prompt goes on, another dial, an uncallable number and a dial in the
-background ended at once, an emergency number a hand-off like any other;
+background ended at once, an emergency number a hand-off like any other
+and never refused (during another hand-off, prompting, connected or
+ended on Android's side, and in the background: `tel:` opened);
 the bridge opening `tel:` and pushing the states; the choice in
 `settings.json` (written only once chosen, an unknown value never
 chosen) and in `van_vm_host`; a simulated incoming call's numbers),
@@ -972,7 +974,11 @@ to the run in progress.
   out, and the return would then decide alone. One hand-off at a time
   (another dial meanwhile ends at once); a number with `*`, `#` or
   letters (a supplementary service code), which iOS does not call for an
-  app, and a dial while the app is in the background end at once. No API
+  app, and a dial while the app is in the background end at once. An
+  emergency number is never refused: during another hand-off that one is
+  followed no more (Android's side of it ended, iOS's call, if any, goes
+  on) and the emergency number's `tel:` opens; in the background its
+  `tel:` opens too and iOS's answer decides (refused: ended). No API
   ends a phone call of iOS's: hanging up in Android ends only Android's
   side, and the in-call state line (over the guest screen, in the guest
   settings' Calls section and in the Calls row) says so while a hand-off

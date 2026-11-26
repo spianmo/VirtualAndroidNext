@@ -8,7 +8,8 @@
 // its grace; Android's end of a call iOS goes on with; another dial while
 // one runs, a number iOS does not call from an app, a dial in the
 // background: ended at once; an emergency number like any other, never
-// simulated); the bridge's actions (tel: opened, the states pushed); the
+// simulated, and never refused while another runs or in the background:
+// the other followed no more, tel: opened); the bridge's actions (tel: opened, the states pushed); the
 // choice in settings.json, in van_vm_host (version 7: every plan takes the
 // hand-offs, so an emergency number always reaches the iPhone) and the
 // numbers of a simulated incoming call.
@@ -206,6 +207,52 @@ final class GuestCallsTests: XCTestCase {
         XCTAssertEqual(states(a), [.open(url("112"), id: 5)], "tel:, iOS's own prompt; never simulated")
         XCTAssertEqual(m.status, GuestCallStatus(number: "112", emergency: true, phase: .confirming))
         XCTAssertEqual(states(m.openCompleted(id: 5, success: false)), [.state(5, .ended)])
+    }
+
+    func testAnEmergencyNumberDuringAnotherHandoffAlwaysOpensTel() {
+        // while iOS's prompt of another is up: that one is followed no more
+        var p = prompting()
+        XCTAssertEqual(states(p.guestDialed(id: 2, number: "112", emergency: true)),
+                       [.state(1, .ended), .open(url("112"), id: 2)])
+        XCTAssertEqual(p.status, GuestCallStatus(number: "112", emergency: true, phase: .confirming))
+        XCTAssertEqual(p.openCompleted(id: 1, success: true), [], "the other's late answer")
+
+        // during a connected one (Android's add call): iOS's emergency call
+        // is the one after its prompt, not the other
+        let ours = UUID(), sos = UUID()
+        var c = prompting()
+        _ = c.openCompleted(id: 1, success: true)
+        _ = c.systemCalls([call(ours, connected: true)])
+        XCTAssertEqual(states(c.guestDialed(id: 2, number: "112", emergency: true)),
+                       [.state(1, .ended), .open(url("112"), id: 2)])
+        XCTAssertEqual(states(c.openCompleted(id: 2, success: true)), [.state(2, .dialing)])
+        XCTAssertEqual(states(c.systemCalls([call(ours, connected: true), call(sos)])), [])
+        XCTAssertEqual(c.call?.systemCall, sos)
+        XCTAssertEqual(states(c.systemCalls([call(ours, connected: true), call(sos, connected: true)])),
+                       [.state(2, .active)])
+
+        // after Android ended its side of one iOS goes on with: nothing to end
+        var e = prompting()
+        _ = e.openCompleted(id: 1, success: true)
+        _ = e.systemCalls([call(ours, connected: true)])
+        _ = e.guestEnded(id: 1)
+        XCTAssertEqual(e.status?.phase, .androidEnded)
+        XCTAssertEqual(states(e.guestDialed(id: 2, number: "112", emergency: true)), [.open(url("112"), id: 2)])
+        XCTAssertEqual(e.status?.emergency, true)
+
+        // an ordinary number during the emergency one: busy; an emergency
+        // number iOS does not call: ended, the emergency one goes on
+        XCTAssertEqual(states(e.guestDialed(id: 3, number: fictional, emergency: false)), [.state(3, .ended)])
+        XCTAssertEqual(states(e.guestDialed(id: 4, number: "*112#", emergency: true)), [.state(4, .ended)])
+        XCTAssertEqual(e.call?.id, 2)
+    }
+
+    func testAnEmergencyNumberInTheBackgroundOpensTelAndIOSsAnswerDecides() {
+        var b = Machine(observing: true)
+        XCTAssertEqual(b.appPhase(.background), [])
+        XCTAssertEqual(states(b.guestDialed(id: 4, number: "911", emergency: true)), [.open(url("911"), id: 4)])
+        XCTAssertEqual(states(b.openCompleted(id: 4, success: false)), [.state(4, .ended)])
+        XCTAssertNil(b.call)
     }
 
     func testTheRunsEndForgetTheHandoff() {

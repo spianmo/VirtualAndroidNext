@@ -20,7 +20,10 @@
 // return to the app decides alone: no call seen, ended. Android's end of
 // the call cannot end iOS's (no API ends a phone call): the in-call state
 // line says so. One hand-off at a time: another dial meanwhile ends at
-// once (busy); a number iOS does not call from an app (* # or letters:
+// once (busy), but an emergency number's: it is handed off, the other
+// followed no more (Android's side of it ended); a dial in the background
+// ends at once, but an emergency number's: tel: is opened and iOS's answer
+// decides; a number iOS does not call from an app (* # or letters:
 // supplementary service codes) ends at once.
 import Foundation
 
@@ -182,10 +185,13 @@ struct GuestCallHandoff: Sendable {
         return URL(string: "tel:" + number)
     }
 
-    /// The guest dialled `number` (hand-off `id`)
+    /// The guest dialled `number` (hand-off `id`). An emergency number
+    /// always opens tel:: the hand-off in progress, if any, is followed no
+    /// more (Android's side of it ended), and in the background iOS's
+    /// answer decides (openCompleted(false) ends it)
     mutating func guestDialed(id: UInt32, number: String, emergency: Bool) -> [Action] {
         let kind = emergency ? "an emergency number" : "a number"
-        if call != nil {
+        if call != nil, !emergency {
             return [.log("call hand-off \(id): \(kind) while another hand-off is in progress: ended (busy)"),
                     .state(id, .ended)]
         }
@@ -193,14 +199,25 @@ struct GuestCallHandoff: Sendable {
             return [.log("call hand-off \(id): \(kind) iOS does not call from an app (* # or letters): ended"),
                     .state(id, .ended)]
         }
-        guard phase != .background else {
-            return [.log("call hand-off \(id): the app is in the background, iOS shows no prompt: ended"),
-                    .state(id, .ended)]
+        var actions: [Action] = []
+        if let old = call {
+            // the emergency call comes first: the other is followed no more
+            call = nil
+            actions.append(.log("call hand-off \(old.id): followed no more (hand-off \(id) is an emergency number)"))
+            if !old.guestEnded { actions.append(.state(old.id, .ended)) }
+        }
+        if phase == .background {
+            guard emergency else {
+                return [.log("call hand-off \(id): the app is in the background, iOS shows no prompt: ended"),
+                        .state(id, .ended)]
+            }
+            actions.append(.log("call hand-off \(id): an emergency number with the app in the background: tel: "
+                + "opened all the same (iOS may refuse it)"))
         }
         call = Call(id: id, number: number, emergency: emergency, phase: .prompting)
         before = Set(system.filter { !$0.ended }.map(\.id))
         pending = nil
-        return [.log("call hand-off \(id): \(kind) to the iPhone, iOS asks first"), .open(url, id: id)]
+        return actions + [.log("call hand-off \(id): \(kind) to the iPhone, iOS asks first"), .open(url, id: id)]
     }
 
     /// iOS's answer to the URL: false (refused, or the prompt cancelled where
