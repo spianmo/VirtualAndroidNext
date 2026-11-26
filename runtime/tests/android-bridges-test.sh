@@ -1854,6 +1854,8 @@ stage_offs() {
 			"^van-run-bridges: call: hand-off [0-9]+: connected \(active\)" | grep -o -E '[0-9]+' | head -n 1)
 		await_call_state 2 15 || fail "offs: the guest is not off-hook in the connected hand-off"
 		say "offs: hand-off $handoff connected, left open for the stop"
+		# the in-call screen took the front from Camera2: start it again
+		camera_on=0
 	fi
 	start_camera2
 	grep -q '^van-rt: android: host location on' "$logs/runtime.log" || fail "the host's location is not on"
