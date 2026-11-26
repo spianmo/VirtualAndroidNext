@@ -112,6 +112,13 @@
 // Console ports: at each init the extension adds the endpoints of the
 // ports the stock HALs speak on (port_models.h), on the ports the board
 // has: the radio HAL's modem on "modem", the UWB HAL's controller on "uwb".
+//
+// Calls (van_vm_host version 7): the modem's calls' timers run on the
+// device models' event loop; its events for the host (a call handed to it,
+// the guest's end of one) are posted there and reach the host's
+// call_handoff in order; the host's pushes (an incoming call, a hand-off's
+// state, the outgoing calls' choice) are posted there too and taken by the
+// run's modem. A hand-off still open is ended at the run's end.
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -129,6 +136,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -345,6 +353,22 @@ struct Process {
     void (*fp_fn)(void*, int32_t) = nullptr;
     void* fp_opaque = nullptr;
     int32_t fp_reported = VAN_VM_FINGERPRINT_NONE;
+    // the modem's calls: the guest's outgoing calls for every run
+    // (set_outgoing_calls()), and the run's modem and runtime, whose event
+    // loop takes the host's pushes (from add_port_models() to the balanced
+    // off); under calls_state_mu, which the pushes hold only to post
+    std::mutex calls_state_mu;
+    uint32_t outgoing_calls = VAN_VM_OUTGOING_SIMULATED;
+    std::shared_ptr<van::runtime::ModemEndpoint> modem;
+    Runtime* calls_rt = nullptr;
+    // the hand-offs to the host's call_handoff(): from init (with one) to
+    // the balanced off, the hand-offs open (by id: emergency); under
+    // calls_mu, which a delivery holds while it calls the host
+    std::timed_mutex calls_mu;
+    bool calls_forwarding = false;
+    void (*call_fn)(void*, int32_t, uint32_t, const char*, int32_t) = nullptr;
+    void* call_opaque = nullptr;
+    std::map<uint32_t, bool> handoffs_open;
 };
 
 Process& proc()
@@ -1319,6 +1343,44 @@ std::string visible_reply(std::string_view reply)
     return s;
 }
 
+// ---- the modem's calls (van_vm_host version 7) ----
+
+// A modem event for the host, on the device models' event loop: to its
+// call_handoff while the run forwards them (no number in the log)
+void deliver_call_event(Runtime* rt, const van::devices::modem::Calls::Event& e)
+{
+    using Kind = van::devices::modem::Calls::Event::Kind;
+    Process& p = proc();
+    std::lock_guard lock(p.calls_mu);
+    if (!p.calls_forwarding) return;
+    if (e.kind == Kind::Dial) {
+        p.handoffs_open[e.id] = e.emergency;
+        rt->log("android: call hand-off %u: the guest dialled%s, to the host", e.id,
+                e.emergency ? " an emergency number" : "");
+        p.call_fn(p.call_opaque, VAN_VM_CALL_DIAL, e.id, e.number.c_str(), e.emergency ? 1 : 0);
+    } else {
+        const auto it = p.handoffs_open.find(e.id);
+        if (it == p.handoffs_open.end()) return;  // the host ended it first
+        const bool emergency = it->second;
+        p.handoffs_open.erase(it);
+        rt->log("android: call hand-off %u: the guest ended its side", e.id);
+        p.call_fn(p.call_opaque, VAN_VM_CALL_GUEST_ENDED, e.id, nullptr, emergency ? 1 : 0);
+    }
+}
+
+// A host push for the run's modem, posted to its event loop: false
+// without a run's modem
+bool post_to_modem(std::function<void(Runtime&, van::runtime::ModemEndpoint&)> fn)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.calls_state_mu);
+    if (!p.modem || !p.calls_rt) return false;
+    Runtime* rt = p.calls_rt;
+    std::shared_ptr<van::runtime::ModemEndpoint> modem = p.modem;
+    rt->loop().post([rt, modem, fn = std::move(fn)] { fn(*rt, *modem); });
+    return true;
+}
+
 // The host ends of the stock HALs' console ports on the ports the board
 // has (runtime/README.md, Android extension): the radio HAL's modem on
 // "modem" (with sim the virtual SIM; with log.level debug each command and
@@ -1336,8 +1398,26 @@ void add_port_models(Runtime& rt, bool sim)
     }
     van::devices::modem::AtModem::Options modem;
     modem.sim = sim;
+    Process& p = proc();
+    {
+        // the calls: to the host where it takes them (its call_handoff),
+        // every outgoing one there with its choice
+        std::lock_guard calls(p.calls_mu);
+        modem.call_host = p.calls_forwarding;
+    }
+    {
+        std::lock_guard state(p.calls_state_mu);
+        modem.outgoing_to_host = modem.call_host && p.outgoing_calls == VAN_VM_OUTGOING_HOST;
+    }
+    van::runtime::ModemEndpoint::CallHooks hooks;
+    hooks.scheduler = &rt.loop();
+    Runtime* r = &rt;
+    hooks.events = [r](const van::devices::modem::Calls::Event& e) {
+        r->loop().post([r, e] { deliver_call_event(r, e); });
+    };
+    auto modem_endpoint = std::make_shared<van::runtime::ModemEndpoint>(log, modem, std::move(trace), hooks);
     const std::pair<const char*, std::shared_ptr<van::runtime::PortEndpoint>> models[] = {
-        {"modem", std::make_shared<van::runtime::ModemEndpoint>(log, modem, std::move(trace))},
+        {"modem", modem_endpoint},
         {"uwb", std::make_shared<van::runtime::UwbEndpoint>(log)},
     };
     std::string names;
@@ -1348,6 +1428,17 @@ void add_port_models(Runtime& rt, bool sim)
         std::string why;
         if (rt.add_port_endpoint(name, endpoint, &why)) {
             names += std::string(" ") + name;
+            if (std::string_view(name) == "modem") {
+                std::lock_guard state(p.calls_state_mu);
+                p.modem = modem_endpoint;
+                p.calls_rt = &rt;
+                rt.log("android: modem: calls %s; %s",
+                       !sim                     ? "none without a SIM"
+                       : modem.outgoing_to_host ? "simulated, the outgoing ones to the host"
+                                                : "simulated",
+                       modem.call_host ? "emergency numbers to the host"
+                                       : "no host takes calls (an emergency call fails at once)");
+            }
             if (std::string_view(name) == "modem" && sim) {
                 using AtModem = van::devices::modem::AtModem;
                 const auto& cfg = rt.config();
@@ -1409,6 +1500,28 @@ bool balanced_off(Runtime& rt)
         p.fp_mu.unlock();
     } else {
         rt.log("android: the host's fingerprint_request() did not return for %lld s: its request is not ended",
+               static_cast<long long>(kOffWait.count()));
+    }
+    // the modem's calls: no push reaches the run's modem, nothing more
+    // reaches the host; a hand-off still open is ended (the guest's side
+    // goes with the run)
+    {
+        std::lock_guard lock(p.calls_state_mu);
+        p.modem.reset();
+        p.calls_rt = nullptr;
+    }
+    if (p.calls_mu.try_lock_for(kOffWait)) {
+        if (p.calls_forwarding) {
+            p.calls_forwarding = false;
+            for (const auto& [id, emergency] : p.handoffs_open) {
+                rt.log("android: call hand-off %u ended at the run's end", id);
+                p.call_fn(p.call_opaque, VAN_VM_CALL_GUEST_ENDED, id, nullptr, emergency ? 1 : 0);
+            }
+            p.handoffs_open.clear();
+        }
+        p.calls_mu.unlock();
+    } else {
+        rt.log("android: the host's call_handoff() did not return for %lld s: its hand-offs are not ended",
                static_cast<long long>(kOffWait.count()));
     }
     // a guest call that comes after this forwards nothing; one in progress
@@ -1876,6 +1989,14 @@ bool android_init(Runtime& rt, std::string* error)
         p.fp_forwarding = p.fp_fn != nullptr;
         p.fp_reported = VAN_VM_FINGERPRINT_NONE;
     }
+    {
+        // the calls handed to the host (the modem's, add_port_models())
+        std::lock_guard lock(p.calls_mu);
+        p.call_fn = p.bridges.have ? p.bridges.host.call_handoff : nullptr;
+        p.call_opaque = p.bridges.host.opaque;
+        p.calls_forwarding = p.call_fn != nullptr;
+        p.handoffs_open.clear();
+    }
     plan_guest_cutout(rt);
     make_keyboard(rt);
     g->services_host = services_host(rt);
@@ -2176,6 +2297,87 @@ uint32_t keyboard()
     Process& p = proc();
     std::lock_guard lock(p.kbd_mu);
     return p.keyboard;
+}
+
+bool set_outgoing_calls(uint32_t outgoing)
+{
+    if (outgoing > VAN_VM_OUTGOING_HOST) return false;
+    Process& p = proc();
+    {
+        std::lock_guard lock(p.calls_state_mu);
+        if (p.outgoing_calls == outgoing) return true;
+        p.outgoing_calls = outgoing;
+    }
+    post_to_modem([outgoing](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        Process& q = proc();
+        bool host = false;
+        {
+            std::lock_guard lock(q.calls_mu);
+            host = q.calls_forwarding && outgoing == VAN_VM_OUTGOING_HOST;
+        }
+        modem.set_outgoing_to_host(host);
+        rt.log("android: modem: outgoing calls %s from now on", host ? "to the host" : "simulated");
+    });
+    return true;
+}
+
+uint32_t outgoing_calls()
+{
+    Process& p = proc();
+    std::lock_guard lock(p.calls_state_mu);
+    return p.outgoing_calls;
+}
+
+bool modem_incoming_call(std::string_view number)
+{
+    std::string_view digits = number;
+    if (!digits.empty() && digits[0] == '+') {
+        digits.remove_prefix(1);
+        if (digits.empty()) return false;
+    }
+    if (digits.size() > 20) return false;
+    for (char c : digits)
+        if (c < '0' || c > '9') return false;
+    Process& p = proc();
+    {
+        std::lock_guard lock(p.calls_state_mu);
+        if (!p.modem || !p.modem->registered()) return false;
+    }
+    return post_to_modem([n = std::string(number)](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        const bool ok = modem.incoming_call(n);
+        rt.log("android: modem: the host's incoming call %s", ok ? "rings" : "dropped (a call rings or is being set "
+                                                                          "up, 7 calls, or no network)");
+    });
+}
+
+bool modem_handoff_state(uint32_t id, int32_t state)
+{
+    using HostState = van::devices::modem::Calls::HostState;
+    if (state < VAN_VM_HANDOFF_DIALING || state > VAN_VM_HANDOFF_ENDED) return false;
+    return post_to_modem([id, state](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        static const char* const kNames[] = {"dialling", "active", "ended"};
+        if (state == VAN_VM_HANDOFF_ENDED) {
+            // ended by the host: no end of the guest's to report at the run's end
+            Process& q = proc();
+            std::lock_guard lock(q.calls_mu);
+            q.handoffs_open.erase(id);
+        }
+        const int rc = modem.handoff_state(id, static_cast<HostState>(state));
+        if (rc < 0) {
+            rt.log("android: call hand-off %u: the host's %s ignored (the guest has no such call)", id,
+                   kNames[static_cast<size_t>(state)]);
+        } else {
+            rt.log("android: call hand-off %u: the host's call %s", id, kNames[static_cast<size_t>(state)]);
+        }
+    });
+}
+
+bool modem_remote_hangup()
+{
+    return post_to_modem([](Runtime& rt, van::runtime::ModemEndpoint& modem) {
+        const bool ended = modem.remote_hangup();
+        rt.log("android: modem: the other side hung up%s", ended ? "" : " (no simulated call)");
+    });
 }
 
 }  // namespace van::runtime::android

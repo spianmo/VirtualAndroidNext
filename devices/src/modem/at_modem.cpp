@@ -138,6 +138,37 @@ std::vector<std::string_view> split_commands(std::string_view s)
 
 // The line for a trace: a dialled number, a USSD string, a PIN, a
 // password or a forwarding number left out
+// A reply for a trace: each +CLCC line's number left out
+std::string traced_reply(std::string_view reply)
+{
+    std::string out;
+    size_t b = 0;
+    while (b < reply.size()) {
+        size_t e = reply.find('\r', b);
+        if (e == std::string_view::npos) e = reply.size();
+        std::string_view l = reply.substr(b, e - b);
+        if (l.substr(0, 7) == "+CLCC: ") {
+            // +CLCC: <id>,<dir>,<stat>,<mode>,<mpty>,<number>,<type>
+            size_t comma = 0, at = 0;
+            while (comma < 5 && (at = l.find(',', at)) != std::string_view::npos) {
+                comma++;
+                at++;
+            }
+            const size_t end = comma == 5 ? l.find(',', at) : std::string_view::npos;
+            if (end != std::string_view::npos) {
+                out += std::string(l.substr(0, at)) + "<number>" + std::string(l.substr(end));
+            } else {
+                out += l;
+            }
+        } else {
+            out += l;
+        }
+        if (e < reply.size()) out += '\r';
+        b = e + 1;
+    }
+    return out;
+}
+
 std::string traced(std::string_view line)
 {
     if (line.substr(0, 3) == "ATD") return "ATD...";
@@ -156,6 +187,7 @@ std::string AtModem::error(int cme) const
 
 void AtModem::frame(const Reply& r, std::string& out)
 {
+    if (r.none) return;
     out += '\r';
     for (const std::string& l : r.info) {
         out += l;
@@ -268,20 +300,24 @@ void AtModem::answer(std::string_view raw, std::string& out)
         if (c[0] != '+' && c[0] != '%' && c[0] != '^') {
             with_sim(c, r);
         } else {
+            bool results = false;  // a command with a result (calls.h: some have none)
             for (std::string_view one : split_commands(c)) {
                 Reply sub;
                 with_sim(one, sub);
                 r.info.insert(r.info.end(), sub.info.begin(), sub.info.end());
                 r.unsolicited.insert(r.unsolicited.end(), sub.unsolicited.begin(), sub.unsolicited.end());
+                if (sub.none) continue;
+                results = true;
                 r.final = sub.final;
                 if (sub.final != "OK") break;
             }
+            if (!results && r.info.empty() && r.unsolicited.empty()) r.none = true;
             if (r.final.empty()) r.final = "OK";
         }
     }
     const size_t at = out.size();
     frame(r, out);
-    if (trace_) trace_(traced(line), std::string_view(out).substr(at));
+    if (trace_) trace_(traced(line), traced_reply(std::string_view(out).substr(at)));
 }
 
 // The commands both cards answer alike; done when it was one of them
@@ -323,6 +359,7 @@ void AtModem::common(std::string_view name, std::string_view rest, Reply& r, boo
         }
         if (set && first_int(args, 0, 4, v) && v != 2 && v != 3) {
             cfun_ = v == 1;
+            if (!cfun_) calls_.radio_off();
             ok();
             // the registration state, for each report mode on (unsolicited)
             registration_lines(r.unsolicited);
@@ -339,9 +376,10 @@ void AtModem::common(std::string_view name, std::string_view rest, Reply& r, boo
         return unsupported();
     }
     if (name == "+CGSN" && (action || (set && first_int(args, 0, 2, v, true)))) return value(std::string(kImei));
-    // Calls: none, and none to place
-    if (name == "+CLCC" && action) return ok();
-    if (in(name, {"+CHLD", "+VTS"})) return fail(kCmeNotAllowed);
+    // Calls (calls.h)
+    call_command(name, rest, r, done);
+    if (done) return;
+    done = true;
     if (name == "+CCWA") {
         if (read) return value("+CCWA: " + std::to_string(ccwa_));
         if (set && first_int(args, 0, 1, v, true)) {
@@ -448,11 +486,10 @@ void AtModem::no_sim(std::string_view c, Reply& r)
         unsupported_++;
         fail(kCmeNotSupported);
     };
-    // Basic commands: dial (no network), answer (no call), hang up (nothing
-    // to hang up), and the settings (E, Q, V, Z, &F, S...), accepted
+    // Basic commands: dial (no network but for an emergency number: calls.h),
+    // answer, hang up, and the settings (E, Q, V, Z, &F, S...), accepted
     if (c[0] != '+' && c[0] != '%' && c[0] != '^') {
-        if (c[0] == 'D') return fail(kCmeNoNetwork);
-        if (c[0] == 'A') return fail(kCmeNotAllowed);
+        if (c[0] == 'D' || c[0] == 'A' || c == "H" || c == "H0") return call_basic(c, r);
         return ok();
     }
     // The HAL's operator query, AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;...: no
@@ -535,14 +572,11 @@ void AtModem::with_sim(std::string_view c, Reply& r)
         unsupported_++;
         fail(kCmeNotSupported);
     };
-    // Basic commands: a dial cannot reach a network, no call to answer,
-    // nothing to hang up; the settings (E, Q, V, Z, &F, S...) accepted
+    // Basic commands: dial, answer, hang up (calls.h); the settings (E, Q,
+    // V, Z, &F, S...) accepted
     if (c[0] != '+' && c[0] != '%' && c[0] != '^') {
-        if (c[0] == 'D') {
-            dials_++;
-            return fail(kCmeNoNetwork);
-        }
-        if (c[0] == 'A') return fail(kCmeNotAllowed);
+        if (c[0] == 'D') dials_++;
+        if (c[0] == 'D' || c[0] == 'A' || c == "H" || c == "H0") return call_basic(c, r);
         return ok();
     }
     const size_t eq = c.find_first_of("=?");
@@ -774,6 +808,108 @@ void AtModem::with_sim(std::string_view c, Reply& r)
     }
     if (name == "+CGDATA") return fail(kCmeNotSupported);  // no PPP: the data goes through eth0
     return unsupported();
+}
+
+// ---- calls (calls.h) ----
+
+namespace {
+constexpr std::string_view kRing = "\rRING\r";
+}  // namespace
+
+void AtModem::sync_calls()
+{
+    Calls::Options o;
+    o.network = options_.sim && cfun_;
+    o.host = options_.call_host;
+    o.outgoing_to_host = options_.call_host && options_.outgoing_to_host;
+    calls_.set_options(o);
+}
+
+void AtModem::call_basic(std::string_view c, Reply& r)
+{
+    sync_calls();
+    if (c[0] == 'D') {
+        const int e = calls_.dial(c.substr(1), now());
+        r.final = e == Calls::kOk ? std::string("OK") : error(e);
+        return;
+    }
+    if (c[0] == 'A') {
+        calls_.answer();
+    } else {
+        calls_.hang_up();
+    }
+    r.none = true;
+}
+
+void AtModem::call_command(std::string_view name, std::string_view rest, Reply& r, bool& done)
+{
+    done = true;
+    if (name == "+CLCC") {
+        if (rest.empty()) {
+            r.info = calls_.list();
+            r.final = "OK";
+        } else {
+            r.final = rest == "=?" ? std::string("OK") : error(kCmeBadParameters);
+        }
+        return;
+    }
+    if (name == "+CHLD") {
+        if (rest == "=?") {
+            r.final = "OK";
+            return;
+        }
+        if (!rest.empty() && rest[0] == '=') {
+            sync_calls();
+            calls_.hold(rest.substr(1));
+        }
+        r.none = true;
+        return;
+    }
+    if (name == "+VTS") {
+        // a DTMF tone to the other side, which is silent
+        if (rest == "=?") {
+            r.final = "OK";
+        } else {
+            r.none = true;
+        }
+        return;
+    }
+    done = false;
+}
+
+void AtModem::advance(std::string& out)
+{
+    sync_calls();
+    if (!calls_.advance(now())) return;
+    out += kRing;
+    if (trace_) trace_("(the calls changed)", kRing);
+}
+
+bool AtModem::incoming_call(std::string_view number, std::string& out)
+{
+    sync_calls();
+    if (!options_.sim || !cfun_ || !calls_.incoming(number, now())) return false;
+    out += kRing;
+    if (trace_) trace_("(an incoming call)", kRing);
+    return true;
+}
+
+bool AtModem::remote_hangup(std::string& out)
+{
+    if (!calls_.remote_hangup()) return false;
+    out += kRing;
+    if (trace_) trace_("(the other side hung up)", kRing);
+    return true;
+}
+
+int AtModem::handoff_state(uint32_t id, Calls::HostState state, std::string& out)
+{
+    const int rc = calls_.host_state(id, state);
+    if (rc == 1) {
+        out += kRing;
+        if (trace_) trace_("(the host's call changed)", kRing);
+    }
+    return rc;
 }
 
 }  // namespace van::devices::modem

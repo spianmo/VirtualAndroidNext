@@ -106,8 +106,20 @@ nothing and logs its counts once. `ModemEndpoint` holds devices'
 `AtModem` (with the virtual SIM where the Android extension's `sim` is
 on; with `log.level = debug` each command line and its reply in the log
 as `android: modem: <line> -> <reply>`, a dialled number, a PIN or
-password, a USSD string and an SMS PDU left out), `UwbEndpoint` its
-`UciController`.
+password, a USSD string, an SMS PDU and the calls' numbers left out),
+`UwbEndpoint` its `UciController`. A model may also speak first
+(`host_push()`: from a host thread that holds no lock the callbacks take,
+its bytes under the console's transport lock, then the endpoint's, as a
+callback's): `ModemEndpoint`'s calls (devices' `calls.h`) run their timed
+changes (a simulated call's alerting and answer, a ringing call's RING
+every 3 s, an unanswered call's end after 30 s) on a `devices::Timer` of
+the scheduler its `CallHooks` give (the device models' event loop), take
+the host's side (an incoming call, a hand-off's state, the other side's
+hang-up, the outgoing calls' choice) the same way, and hand the modem's
+events (a call handed to the host, the guest's end of one) to
+`CallHooks::events` under both locks (posted on; never blocking); each
+call change is a line of the log (`android: modem: call <index>
+(outgoing, simulated): alerting (the other side rings)`, no number).
 
 The board's Wi-Fi slot holds the runtime's virtio mac80211_hwsim radio
 (The Wi-Fi).
@@ -439,7 +451,7 @@ shared slots) and the renderer's own memory in the area
 | `gfx_log` | `error`, `warning` (default), `info` or `debug` |
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
-| `sim` | `on`: the modem's virtual SIM (devices/README.md, `AtModem`: "Virtual Network", 310 260, registered at home; mobile data on eth0 through `net.backend`; calls fail at once, SMS are taken and dropped); `off` (default): no SIM card, "No service" |
+| `sim` | `on`: the modem's virtual SIM (devices/README.md, `AtModem`: "Virtual Network", 310 260, registered at home; mobile data on eth0 through `net.backend`; calls simulated or handed to the host: Host bridges, calls; SMS are taken and dropped); `off` (default): no SIM card, "No service" (an emergency number's call still goes to the host) |
 
 The renderer is created and torn down on host threads
 (`start_host_thread()`), so all of its threads block the kernel's host
@@ -475,7 +487,10 @@ and 37.0, on the second console's `vport9p1`: no SIM, "No service"; with
 `sim` on the virtual SIM, logged as `android: modem: virtual SIM on
 network 310260 (Virtual Network), mobile data on eth0 through net.backend
 <name>`, or `no mobile data (virtio-net has no network: net.backend
-none)`) and
+none)`; its calls as Host bridges, calls has them, logged as `android:
+modem: calls simulated|simulated, the outgoing ones to the host|none
+without a SIM; emergency numbers to the host|no host takes calls (an
+emergency call fails at once)`) and
 `UwbEndpoint` on "uwb" (hvc2, the UWB HAL of 36+: the stack's
 initialization succeeds, so it requests no bug report). A port the option
 file gives a sink keeps it (`android: console port <name>: the option
@@ -483,8 +498,9 @@ file gives it a sink`). The runtime log has `android: console port
 endpoints modem uwb` (the names added) at `init` and each endpoint's
 counts at the run's stop (`android: modem: <n> commands (not supported
 <m>), radio on|off`, with the virtual SIM `; virtual SIM: <d> data calls,
-<c> dials refused, <s> SMS taken`, `android: uwb: <n> commands (resets
-<r>, rejected <j>)`).
+<c> dials, <s> SMS taken`, after any call `; calls: <s> simulated, <h>
+handed to the host (<e> emergency), <r> refused, <i> incoming (<a>
+answered)`, `android: uwb: <n> commands (resets <r>, rejected <j>)`).
 
 Runs and the renderer: the pipe services are a run's; the renderer is the
 process's (one per process, gfx/README.md). Without an embedder, or with
@@ -929,9 +945,10 @@ docstring).
 
 The guest's peripherals that an application's bridges feed (`van/vm.h`,
 `VAN_VM_ABI_VERSION` 3 and later): one versioned struct, `van_vm_host`
-(`VAN_VM_HOST_VERSION` 6: version 1's fields, then `vibrate` (2), then
+(`VAN_VM_HOST_VERSION` 7: version 1's fields, then `vibrate` (2), then
 `fingerprint_request` (3), then `keyboard` (4), then `cellular` (6;
-version 5's struct is version 4's)), says what the host
+version 5's struct is version 4's), then `outgoing_calls` and
+`call_handoff` (7)), says what the host
 offers, and pushes feed the run in progress. The application's
 host bridges build it at each start (`app/README.md`, Host bridges);
 without a `van_vm_host` the guest sees the stock emulator's defaults (the
@@ -945,14 +962,18 @@ battery).
   18 heading, 19 off-body detect: its list has an empty entry for the
   first and none for the others), more than two cameras, a camera
   without a size or with a size that is odd or above 1280 on a side, a
-  bad facing, orientation, audio, network, keyboard or cellular value are refused
-  with the reason); `van_vm_start()` takes it for all of that start's runs.
+  bad facing, orientation, audio, network, keyboard, cellular or
+  outgoing calls value, and `VAN_VM_OUTGOING_HOST` without `call_handoff`,
+  are refused with the reason); `van_vm_start()` takes it for all of
+  that start's runs.
   The caller's `size` is its `sizeof`: the runtime reads the fields up to
   it and the rest as 0 (a version 1 caller's struct ends before `vibrate`,
   which is then NULL, a version 2 caller's before `fingerprint_request`,
   which is then NULL, a version 3 caller's before `keyboard`, which is
   then `VAN_VM_KEYBOARD_DEFAULT`, a version 4 or 5 caller's before
-  `cellular`, which is then 0), not the bytes past its own struct, and
+  `cellular`, which is then 0, a version 6 caller's before
+  `outgoing_calls`, so its calls are simulated and none reaches it: an
+  emergency call fails at once), not the bytes past its own struct, and
   a later version only appends fields.
 - The Android extension takes it at each run's init through the embedder
   (`android/android_host.h`, `Embedder::host`) and gives the pipe services
@@ -1040,10 +1061,49 @@ battery).
     emulator's network code, 310 260, the one whose data APN the image
     has), registered at home over LTE with four bars; its data calls
     take eth0, virtio-net, on a slirp network of its own, the host's
-    network as the Wi-Fi's; a dial fails at once and Android ends the
-    call; an SMS is taken and dropped, shown sent; devices/README.md,
-    `AtModem`), 0 no SIM card ("No service"); `van_vm_set_host()`
-    refuses 1 in a build without libslirp;
+    network as the Wi-Fi's; its calls as below; an SMS is taken and
+    dropped, shown sent; devices/README.md, `AtModem`), 0 no SIM card
+    ("No service"); `van_vm_set_host()` refuses 1 in a build without
+    libslirp;
+  - calls (version 7; devices/README.md, `AtModem` and `Calls`): on the
+    virtual SIM's network the guest's calls are simulated: an outgoing
+    one dials for 1 s, alerts (the other side rings) for 3 s, then is
+    active until the guest ends it; `van_vm_modem_incoming_call(vm,
+    number)` (any thread; NULL or "" an unknown caller, else '+' and up
+    to 20 digits, or up to 20 digits) rings the guest (RING every 3 s)
+    until it answers or rejects it, or 30 s pass (a missed call); hold,
+    resume, a waiting call, a conference and its split, mute and DTMF as
+    Android drives them (the radio HAL's AT+CHLD, ATA, ATH, AT+CMUT,
+    AT+VTS). The other side is silent (no audio reaches the call; it is
+    for testing apps). `van_vm_modem_incoming_call()` is -1 without a run,
+    without the virtual SIM registered (cellular 1, the guest's radio on)
+    or for a bad number; the modem drops it (logged) while another call
+    rings or is being set up, or with 7 calls. A call is handed to the
+    host instead (`call_handoff(opaque, VAN_VM_CALL_DIAL, id, number,
+    emergency)` on the device models' event loop; the number as Android
+    dialled it, valid during the call) when it is to an emergency number
+    (always, whatever `outgoing_calls` says, with the virtual SIM or
+    without: one of 110 119 120 122 112 911 999 000 08 118, or any
+    number Android dials through its emergency path, the radio HAL's
+    `ATD<number>@<categories>,#`: Android's emergency number database
+    for the network's country, its defaults and the SIM's; the image has
+    no `ril.ecclist` and the virtual SIM no EF_ECC), or when
+    `outgoing_calls` is `VAN_VM_OUTGOING_HOST` (every outgoing call; the
+    calls stay simulated without `call_handoff`); the guest's call dials
+    until the host's `van_vm_modem_handoff_state(vm, id, state)`:
+    `VAN_VM_HANDOFF_ACTIVE` makes it active, `VAN_VM_HANDOFF_ENDED` ends
+    it (the host's call ended, or its user cancelled it: Android shows a
+    normal end, as its radio HAL reports no cause), `_DIALING` changes
+    nothing. The guest's end of a hand-off (or the run's end) is
+    `call_handoff(opaque, VAN_VM_CALL_GUEST_ENDED, id, NULL,
+    emergency)`: the host's call, if any, goes on (no host API ends a
+    phone call). Without `call_handoff` an emergency call fails at once
+    (it is never simulated). `van_vm_modem_set_outgoing_calls(vm,
+    outgoing)` changes the choice for the run in progress at once and
+    for the start's later runs. The log has each hand-off without its
+    number (`android: call hand-off <id>: the guest dialled[ an
+    emergency number], to the host`, `...: the host's call
+    dialling|active|ended`, `...: the guest ended its side`);
   - vibration: the guest's oneshot and step waveform vibrations reach
     `vibrate(duration_ms, amplitude)`. Android sends vibrations to
     input-device vibrators when its Settings.System
@@ -1164,8 +1224,8 @@ battery).
     (Guest settings, below), `van_vm_set_keyboard()` (`VAN_VM_ABI_VERSION`
     6) changes it at any time.
 - Threads: the callbacks run on the pipe services' thread with the pipe
-  lock held, on the sound device's, or (`vibrate`) on the device models'
-  event loop, or (`fingerprint_request`) on the extension's thread that
+  lock held, on the sound device's, or (`vibrate`, `call_handoff`) on the
+  device models' event loop, or (`fingerprint_request`) on the extension's thread that
   reads the guest's requests; they must return at once and may call the
   pushes. The pushes take any thread and never wait for the
   guest; without a run they are dropped (-1), but the battery, which
@@ -1183,7 +1243,10 @@ battery).
   with 0 for each host sensor on, `audio_stream` with 0 for each stream,
   `vibrate(0, 0)` for a vibration not at its end (and the run's count of
   `vibrate` calls logged), `fingerprint_request(0)` for a request still
-  open (`android: fingerprint request none at the run's end`); from then on the pushes are dropped and the guest's own late stops are
+  open (`android: fingerprint request none at the run's end`),
+  `call_handoff(VAN_VM_CALL_GUEST_ENDED)` for each hand-off whose guest
+  side is still open (`android: call hand-off <id> ended at the run's
+  end`; within 2 s, as the fingerprint's); from then on the pushes are dropped and the guest's own late stops are
   not passed on. The offs take the pipe lock within 2 s
   (`PipeCore::try_lock_for()`): a guest call that holds it longer (a
   vCPU stuck in a callback) leaves them uncalled, logged (`android: the
@@ -1232,8 +1295,17 @@ request; an enroll touched with finger 1, half a second down and a second
 lifted, until it ends), and the guest's keyboard (`VAN_BRIDGES_KEYBOARD`:
 default, host or guest at the start, as `van_vm_start()` gives it; each
 new content of `VAN_BRIDGES_KEYBOARD_FILE` a live change, as
-`van_vm_set_keyboard()` makes it); its callbacks keep vm.h's rules (no
-I/O: its feeder thread writes their lines). The bridges boot test
+`van_vm_set_keyboard()` makes it), and the modem's calls (version 7:
+`call_handoff` logs each hand-off with its number and answers a dial as
+the app's user would, cancelled (`VAN_VM_HANDOFF_ENDED` 1.5 s after it,
+the default) or connected (`_DIALING` at once, `_ACTIVE` 1.5 s after
+it); `VAN_BRIDGES_OUTGOING` host or simulated (the default) is
+`outgoing_calls`; each new content `<serial> <command>` of
+`VAN_BRIDGES_CALL_FILE` is an incoming call from a number, the simulated
+calls' other side hanging up, a live change of the outgoing calls, how
+the next dials are answered, or the end of the host's calls); its
+callbacks keep vm.h's rules (no I/O: its feeder thread writes their
+lines). The bridges boot test
 (`tests/android-bridges-test.sh`, `runtime-android-bridges-freestanding-smp`
 on an aarch64 Linux host with `VAN_KERNEL_WORK`, `-DVAN_ANDROID_IMAGE`,
 `vanimg` and `libvan_gfx.so`) boots the stock image with it on 4 vCPUs in
@@ -1409,11 +1481,30 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   network the default with 10.0.2.15/24 on eth0, `localhost.` through its
   DNS the host's 10.0.2.2, 100 KiB over HTTP from the host's loopback
   through 10.0.2.2 whole, example.com by name when the host reaches it;
-  the Wi-Fi on again and joined; a dial (`am start` of a CALL) refused by
-  the modem (the radio log's DIAL error NO_NETWORK_FOUND) with no call
-  left (`mCallState=0`), an SMS (ISms through the shell) taken (SEND_SMS
+  the Wi-Fi on again and joined; a dial (`am start` of a CALL) answered by
+  the modem (a simulated call) and, after the end call key, no call left
+  (`mCallState=0`), an SMS (ISms through the shell) taken (SEND_SMS
   with error code 0); the radio HAL the same pid as at the stage's start,
   no tombstone, crash or ANR of it or of `com.android.phone`;
+- calls (the modem's calls, `--sim on`; the synthetic host's version 7
+  and its call file): from 240 s of guest uptime on with voice in
+  service, with fictional numbers (NANP 202-555-01XX) and one emergency
+  number that only the host gets: a simulated outgoing call (`am start`
+  of a CALL with the shell's CALL_PHONE) dialling, alerting and active in
+  the radio log's call lists, off-hook, ended by the end call key; the
+  host's incoming call ringing (call state 1), answered by the call key,
+  active, ended; an unknown caller's (no number) ringing and rejected by
+  the end call key; with the outgoing calls changed live to the host, a dial
+  reaching `call_handoff` with its number and the host's cancel (iOS's
+  prompt's) ending the guest's call; a hand-off the host connects active
+  in the guest and the guest's end reaching the host; with the outgoing
+  calls simulated again, 112 through Android's emergency path (a
+  CALL_PRIVILEGED as root: the radio HAL's emergency dial) reaching the
+  host as an emergency number, cancelled and ended; Telecom's records of
+  the six calls (`dumpsys telecom`: dialling or ringing, active or not,
+  disconnected), no number in the runtime log, the radio HAL the same
+  process, no tombstone, crash or ANR of it or of `com.android.phone` and
+  no line the HAL could not parse;
 - uwb: from 240 s of guest uptime on, the UWB stack initialized on the
   extension's controller (`UwbServiceCore: Initialization success`,
   `vendor.uwb_hal` running), no bug report, no SIGSYS of
@@ -1452,10 +1543,20 @@ unresolved name or another address, a network not or only partially
 validated, a captive portal mode other than 0; a `VALIDATED` of a
 request is not the network's; the keyboard's: a field that did not ask,
 the wrong state either way, no LatinIME window, another value or writer
-of the setting); `runtime-vm-host` (unit) checks `copy_host()` (version
+of the setting; the cellular stage's: a dial refused or not answered; the
+calls': a call missing, a rejected call, a cancelled hand-off or the
+emergency call active, no alerting or no answer in the radio log, a hand-off missing, an
+emergency number as an ordinary one, a hand-off not cancelled, the
+guest's end not at the host, no incoming call or no unknown caller's, a
+number in the runtime
+log, no plan line, the radio HAL restarted, a line it could not parse,
+an ANR or a tombstone); `runtime-vm-host` (unit) checks `copy_host()` (version
 1's struct without `vibrate`, version 2's without `fingerprint_request`,
 version 3's without `keyboard`, version 5's (version 4's) without
-`cellular`, a keyboard past the guest's and a cellular past 1 refused), the
+`cellular`, version 6's without `outgoing_calls` and `call_handoff`, a
+keyboard past the guest's, a cellular past 1, outgoing calls past
+`VAN_VM_OUTGOING_HOST` and `VAN_VM_OUTGOING_HOST` without `call_handoff`
+refused), the
 battery mapping, the fix and sensor checks, the latest-frame buffer (also
 from two threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
@@ -1529,7 +1630,14 @@ board has none) with its counts at the run's end, a run that ends while
 its keyboard worker is in a decision (ending within 2 s, a change after
 it reaching no worker, the next run's init taking the latest keyboard)
 and a run that could not stop (its worker's decision ended, no change
-reaching it); these three,
+reaching it), and the modem's calls through the extension (the init's
+plan from the host's `call_handoff` and outgoing calls; the pushes posted
+to the run's modem and logged: a live change of the outgoing calls, a
+hand-off state of an id the guest has no call of, an incoming call
+refused while the radio is off, a remote hang-up without a call; every
+push refused without a run and for bad values; no `call_handoff` without
+a hand-off open; without `call_handoff` no host takes calls; without the
+SIM no calls but the host's emergency numbers); these three,
 `runtime-guest-keyboard` and `runtime-android-init` also under
 ThreadSanitizer on the build server.
 
@@ -2426,7 +2534,14 @@ the guest reads nothing and, past the endpoint's bound, the guest's
 write waits too, until all flows once it reads; the guest's close drops a
 partial command, the waiting replies and the bytes it left; `stop()`
 answers nothing more and logs once, also when another thread stops the
-endpoints while the guest talks.
+endpoints while the guest talks. The modem's calls on the port, with a
+scheduler the test turns: a simulated call's RINGs from its timer, the
+other side's hang-up, an incoming call and a hand-off's states from a
+host thread (nothing pushed before the port is attached; with the port
+closed the model changes and nothing is sent), the hand-off's events to
+the host's hook, the user's cancel ending the guest's call, the calls'
+lines in the log with no number in them or in the trace, and after
+`stop()` the timer cancelled and every push refused.
 `runtime-android` runs the Android extension in a runtime on fake RAM with
 a stand-in renderer (`tests/android/fake_gfx.cpp`): the renderer's
 threads, at start and at teardown, block SIGALRM and SIGIO although the

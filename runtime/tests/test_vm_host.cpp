@@ -8,8 +8,9 @@
 // which ends before keyboard, VAN_VM_KEYBOARD_DEFAULT, and of the version
 // before the cellular's no virtual SIM), refused for a version outside 1
 // to this runtime's, a size below its version's, a sensor the guest's HAL
-// lacks and each bad value (a keyboard past the guest's and a cellular
-// past 1 among them); the host sensor of each guest sensor (the
+// lacks and each bad value (a keyboard past the guest's, a cellular past
+// 1 and an outgoing_calls past 1 or of the host without call_handoff among
+// them; the calls' version before it: simulated, no hand-off); the host sensor of each guest sensor (the
 // uncalibrated twins' calibrated one); a camera's listed sizes; the
 // battery as the board shows it; the checks of a fix and a sensor event;
 // a camera's latest frame (only the started size, nothing before the
@@ -178,6 +179,34 @@ TEST(host_copied_by_size)
     CHECK_EQ(out.cellular, 0u);
     sim.cellular = 2;
     CHECK(refused(sim, "cellular is"));
+    // the struct of the version before the calls' ends before
+    // outgoing_calls: simulated calls, no hand-off; the calls' version
+    // needs its whole struct; outgoing_calls is 0 or 1, 1 only with
+    // call_handoff
+    constexpr uint32_t kv = kHostCallsVersion;
+    van_vm_host pre_calls = h;
+    pre_calls.version = kv - 1;
+    pre_calls.size = kHostSizes[kv - 1];
+    pre_calls.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    pre_calls.call_handoff = [](void*, int32_t, uint32_t, const char*, int32_t) {};
+    REQUIRE(copy_host(pre_calls, &out, &why));
+    CHECK_EQ(out.outgoing_calls, 0u);
+    CHECK(out.call_handoff == nullptr);
+    van_vm_host calls = pre_calls;
+    calls.version = kv;
+    CHECK(refused(calls, ("smaller than version " + std::to_string(kv) + "'s").c_str()));
+    calls.size = kHostSizes[kv];
+    REQUIRE(copy_host(calls, &out, &why));
+    CHECK_EQ(out.outgoing_calls, uint32_t{VAN_VM_OUTGOING_HOST});
+    CHECK(out.call_handoff == calls.call_handoff);
+    calls.outgoing_calls = 2;
+    CHECK(refused(calls, "outgoing_calls is"));
+    calls.outgoing_calls = VAN_VM_OUTGOING_HOST;
+    calls.call_handoff = nullptr;
+    CHECK(refused(calls, "needs call_handoff"));
+    calls.outgoing_calls = VAN_VM_OUTGOING_SIMULATED;
+    REQUIRE(copy_host(calls, &out, &why));
+    CHECK(out.call_handoff == nullptr);
 }
 
 TEST(vibrator_calls)

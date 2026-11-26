@@ -29,6 +29,9 @@
 //    fixed set of "+..." lines (a line it does not know makes it reopen
 //    the port): every line the modem sends is one of them.
 //  - No echo (ATE is accepted and ignored); results are always verbose.
+//  - ATA, ATH, AT+CHLD=... and AT+VTS=... get no result at all: the HAL
+//    sends them without waiting for one, and a result that came later
+//    would answer its next question (calls.h).
 //  - State: the radio's power (AT+CFUN; off at start), the CMEE mode, the
 //    registration report modes (AT+CREG, AT+CGREG, AT+CEREG), the mute
 //    switch, and with the virtual SIM the network selection mode and the
@@ -42,7 +45,8 @@
 // No SIM:
 //  - AT+CPIN? and every SIM command answer +CME ERROR: 10. Never
 //    registered (state 0, not searching); the operator queries answer
-//    +CME ERROR: 30 (no network service), and so do calls, supplementary
+//    +CME ERROR: 30 (no network service), and so do calls (but an
+//    emergency number's, which goes to the host: calls.h), supplementary
 //    services, USSD and data; SMS: AT+CMGD (no SIM storage) +CME ERROR:
 //    10, AT+CNMA OK, the other SMS commands +CMS ERROR: 302.
 //  - The few queries whose HAL filter takes only their own reply (AT+CTEC,
@@ -84,10 +88,13 @@
 //    network of virtio-net (runtime/README.md). AT+CGACT, AT+CGATT and
 //    AT+CGPADDR as TS 27.007 has them; no packet domain events (+CGEV is
 //    no line the HAL knows).
-//  - Calls cannot reach a network: a dial (ATD...) answers +CME ERROR: 30
-//    at once and no call is ever listed (AT+CLCC OK), so Android ends the
-//    call it placed (its call poll finds none: a normal clearing); ATA
-//    +CME ERROR: 3, ATH OK.
+//  - Calls (calls.h): simulated calls on the virtual network (an outgoing
+//    one dials, alerts, then is active; incoming ones from the host's
+//    incoming_call()), and calls handed to the host (an emergency number's
+//    always; every outgoing one with Options::outgoing_to_host), listed by
+//    AT+CLCC; each change the guest did not make itself is an unsolicited
+//    RING, the HAL's one call indication. The radio's off (AT+CFUN=0)
+//    ends every call.
 //  - SMS: AT+CMGS (with a length) and AT+CMGW (with any parameters: the
 //    HAL sends its format string's "%d,%d") give the "> " prompt; the PDU
 //    after it (ending in Ctrl-Z; ESC cancels: OK) is taken and dropped:
@@ -104,6 +111,8 @@
 #include <string_view>
 #include <vector>
 
+#include "van/devices/clock.h"
+#include "van/devices/modem/calls.h"
 #include "van/devices/modem/sim_card.h"
 
 namespace van::devices::modem {
@@ -130,6 +139,10 @@ public:
 
     struct Options {
         bool sim = false;  // the virtual SIM; false: no SIM card
+        // calls.h: the host takes calls handed to it (an emergency call
+        // fails without), and every outgoing call goes to it
+        bool call_host = false;
+        bool outgoing_to_host = false;
     };
     // Each command line and its whole reply (the reply's unsolicited lines
     // included), as the modem answered it; a dialled number, a USSD string
@@ -149,13 +162,34 @@ public:
     void restart_framing();
     void set_trace(Trace trace) { trace_ = std::move(trace); }
 
+    // ---- calls (calls.h) ----
+    // The clock of the calls' timed changes (null: none happen); kept
+    void set_clock(const Clock* clock) { clock_ = clock; }
+    // A line per call change (no numbers)
+    void set_call_log(Calls::Log log) { calls_.set_log(std::move(log)); }
+    // Every outgoing call to the host (with Options::call_host) or simulated
+    void set_outgoing_to_host(bool on) { options_.outgoing_to_host = on; }
+    // When advance() has something to do (the clock's ns; 0: nothing)
+    uint64_t next_deadline() const { return calls_.next_deadline(); }
+    // The calls' timed changes due now: RING appended to out for them
+    void advance(std::string& out);
+    // The host's side (calls.h), each a RING appended to out for a change:
+    // false (nothing changed) as Calls says, and without the virtual SIM's
+    // registration (its radio on) for an incoming call
+    bool incoming_call(std::string_view number, std::string& out);
+    bool remote_hangup(std::string& out);
+    // -1: no such call handed to the host; 0 or 1 (changed)
+    int handoff_state(uint32_t id, Calls::HostState state, std::string& out);
+    std::vector<Calls::Event> take_call_events() { return calls_.take_events(); }
+    const Calls& calls() const { return calls_; }
+
     bool sim() const { return options_.sim; }
     bool radio_on() const { return cfun_; }
     uint64_t commands() const { return commands_; }
     // Commands answered "not supported" and lines that were not commands.
     uint64_t unsupported() const { return unsupported_; }
     // The virtual SIM's counts: data calls set up (AT+CGCONTRDP answered),
-    // dials refused, SMS taken (AT+CMGS and AT+CMGW PDUs)
+    // dials (ATD), SMS taken (AT+CMGS and AT+CMGW PDUs)
     uint64_t data_calls() const { return data_calls_; }
     uint64_t dials() const { return dials_; }
     uint64_t sms() const { return sms_; }
@@ -167,6 +201,7 @@ private:
         std::vector<std::string> info;
         std::string final;
         std::vector<std::string> unsolicited;
+        bool none = false;  // no result at all (calls.h)
     };
     struct Context {
         bool defined = false;
@@ -212,6 +247,15 @@ private:
     uint64_t dials_ = 0;
     uint64_t sms_ = 0;
     uint8_t message_ref_ = 0;
+    // calls.h: the calls (their network: the virtual SIM with the radio on)
+    Calls calls_;
+    const Clock* clock_ = nullptr;
+    uint64_t now() const { return clock_ ? clock_->now_ns() : 0; }
+    void sync_calls();
+    // AT+CLCC, AT+CHLD, AT+VTS (done when it was one of them)
+    void call_command(std::string_view name, std::string_view rest, Reply& r, bool& done);
+    // ATD, ATA, ATH
+    void call_basic(std::string_view c, Reply& r);
 };
 
 }  // namespace van::devices::modem

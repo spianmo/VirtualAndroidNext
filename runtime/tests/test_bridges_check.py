@@ -1020,9 +1020,7 @@ def main() -> int:
                      "[ 10.0.2.15/24 ]}}\n")
         conn_c = write(d, "cell-conn.txt", cell_conn)
         radio = ("11-26 10:44:30.300  1247  1247 D RILJ    : [0207]> DIAL [PHONE0]\n"
-                 "11-26 10:44:30.310  1247  1262 D RILJ    : [0207]< DIAL error 63 [PHONE0]\n"
-                 "11-26 10:44:30.310  1247  1262 D RilRequest: [0207]< DIAL error: com.android.internal.telephony."
-                 "CommandException: NO_NETWORK_FOUND ret= result={ when=-4m46s852ms what=4 }\n"
+                 "11-26 10:44:30.310  1247  1262 D RILJ    : [0207]< DIAL  [PHONE0]\n"
                  "11-26 10:44:45.510  1247  1572 D RILJ    : [0212]> SEND_SMS [PHONE0]\n"
                  "11-26 10:44:45.513  1247  1572 D RILJ    : [0212]< SEND_SMS { mMessageRef = 4, mErrorCode = 0, "
                  "mAckPdu = , {x-message-id:0}} [PHONE0]\n")
@@ -1060,8 +1058,118 @@ def main() -> int:
         expect("cellular: a cut body", 1, cell_but("--local", str(cut)), "of 102400 bytes")
         expect("cellular: external failed", 1, cell + ["--external", write(d, "cell-ext.http", "")],
                "HTTP from the internet")
-        expect("cellular: no dial refused", 1,
-               cell_but("--radio", write(d, "cell-radio-nodial.txt", radio.split("\n", 3)[3])), "no refused DIAL")
+        expect("cellular: no dial answered", 1,
+               cell_but("--radio", write(d, "cell-radio-nodial.txt", radio.split("\n", 2)[2])),
+               "the radio log has no answered DIAL")
+        expect("cellular: the dial refused", 1, cell_but("--radio", write(d, "cell-radio-refused.txt", radio.replace(
+            "[0207]< DIAL  [PHONE0]\n", "[0207]< DIAL error 63 [PHONE0]\n"
+            "11-26 10:44:30.310  1247  1262 D RilRequest: [0207]< DIAL error: com.android.internal.telephony."
+            "CommandException: NO_NETWORK_FOUND ret= result={ when=-4m46s852ms what=4 }\n"))),
+               "a DIAL refused with ['NO_NETWORK_FOUND']")
+
+        # the calls stage: Telecom's five records, the radio log's call
+        # lists, the synthetic host's hand-offs, the runtime log
+        def tc(n: int, direction: str, events: list[str], code: str) -> str:
+            out = (f"  CallTC@{n} [Nov 26, 2026 11:43:51 AM]({direction} - "
+                   f"{'outgoing' if direction == 'MO' else 'incoming'})(User=UserHandle{{0}})\n"
+                   "  \t>>>Target PhoneAccount: ComponentInfo{com.android.phone/com.android.services.telephony."
+                   "TelephonyConnectionService}, 1, UserHandle{0} (T-Mobile)\n"
+                   "  \tTo address: tel:********23 Presentation: Allowed\n"
+                   "    11:43:51.604 - CREATED (com.android.server.telecomui;requestedAcct:none, selfMgd:false)"
+                   ":TSI.pC(cast)@AUo\n")
+            for i, e in enumerate(events):
+                extra = (f" (disconnected set explicitly> DisconnectCause [ Code: ({code}) Label: () ]):CSW.sDc"
+                         if e == "SET_DISCONNECTED" else " (set explicitly):CSW")
+                out += f"    11:43:5{i}.226 - {e}{extra}(cap)@AU0\n"
+            return out
+        telecom_calls = [
+            (1, "MO", ["SET_DIALING", "SET_DISCONNECTED"], "LOCAL"),  # the cellular stage's, before
+            (2, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL"),
+            (3, "MT", ["SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL"),
+            (4, "MT", ["SET_RINGING", "SET_DISCONNECTED"], "REJECTED"),
+            (5, "MO", ["SET_DIALING", "SET_DISCONNECTED"], "REMOTE"),
+            (6, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL"),
+            (7, "MO", ["SET_DIALING", "SET_DISCONNECTED"], "REMOTE"),
+        ]
+        telecom = "Call Log:\n" + "".join(tc(*c) for c in telecom_calls) + "\nCall Audio Route History:\n"
+        telecom_c = write(d, "calls-telecom.txt", telecom)
+
+        def calls_list(n: int, state: str, direction: str) -> str:
+            return (f"11-26 11:43:38.114  1192  1479 D RILJ    : [{n:04d}]< GET_CURRENT_CALLS {{[id=1,{state},"
+                    f"toa=129,norm,{direction},0,voc,noevp,,cli=1,,1,audioQuality=0] }} [PHONE0]\n")
+        calls_radio = (calls_list(201, "DIALING", "mo") + calls_list(202, "ALERTING", "mo") +
+                       calls_list(203, "ACTIVE", "mo") + calls_list(204, "INCOMING", "mt") +
+                       calls_list(205, "ACTIVE", "mt"))
+        calls_radio_c = write(d, "calls-radio.txt", calls_radio)
+        calls_host = ("van-run-bridges: call: incoming +12025550142: sent\n"
+                      "van-run-bridges: call: incoming: sent\n"
+                      "van-run-bridges: call: hand-off 1 dial 2025550123 emergency 0\n"
+                      "van-run-bridges: call: hand-off 1: cancelled (ended)\n"
+                      "van-run-bridges: call: hand-off 2 dial 2025550123 emergency 0\n"
+                      "van-run-bridges: call: hand-off 2: the host's call dials\n"
+                      "van-run-bridges: call: hand-off 2: connected (active)\n"
+                      "van-run-bridges: call: hand-off 2 guest ended\n"
+                      "van-run-bridges: call: hand-off 3 dial 112 emergency 1\n"
+                      "van-run-bridges: call: hand-off 3: cancelled (ended)\n")
+        calls_host_c = write(d, "calls-host.txt", calls_host)
+        calls_rt = ("van-rt: android: modem: calls simulated; emergency numbers to the host\n"
+                    "van-rt: android: call hand-off 1: the guest dialled, to the host\n"
+                    "van-rt: android: call hand-off 3: the guest dialled an emergency number, to the host\n")
+        calls_rt_c = write(d, "calls-runtime.txt", calls_rt)
+        calls = ["calls", "--telecom", telecom_c, "--after", "1", "--radio", calls_radio_c, "--host", calls_host_c,
+                 "--runtime", calls_rt_c, "--logcat", ports_log, "--crash", no_crash, "--props-before", ports_props,
+                 "--props", ports_props, "--number", "2025550123", "--emergency", "112"]
+        expect("calls", 0, calls, "calls: the cancelled hand-off: CallTC@5 MO SET_DIALING SET_DISCONNECTED (REMOTE)")
+
+        def calls_but(opt: str, value: str) -> list[str]:
+            args = list(calls)
+            args[args.index(opt) + 1] = value
+            return args
+        expect("calls: a call missing", 1, calls_but("--telecom", write(d, "calls-telecom-4.txt", "Call Log:\n" + "".join(
+            tc(*c) for c in telecom_calls[:6]))), "Telecom has 5 calls after CallTC@1, not 6")
+        expect("calls: the rejected call answered", 1, calls_but("--telecom", write(d, "calls-telecom-r.txt", (
+            "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:3]) +
+            tc(4, "MT", ["SET_RINGING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL") +
+            "".join(tc(*c) for c in telecom_calls[4:])))), "the unknown caller's call, rejected: Telecom's CallTC@4")
+        expect("calls: the cancelled hand-off active", 1, calls_but("--telecom", write(d, "calls-telecom-x.txt", (
+            "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:4]) +
+            tc(5, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "REMOTE") +
+            "".join(tc(*c) for c in telecom_calls[5:])))), "the cancelled hand-off: Telecom's CallTC@5")
+        expect("calls: the emergency call active", 1, calls_but("--telecom", write(d, "calls-telecom-e.txt", (
+            "Call Log:\n" + "".join(tc(*c) for c in telecom_calls[:6]) +
+            tc(7, "MO", ["SET_DIALING", "SET_ACTIVE", "SET_DISCONNECTED"], "LOCAL")))), "the emergency call: Telecom's")
+        expect("calls: no alerting", 1, calls_but("--radio", write(d, "calls-radio-x.txt", calls_radio.replace(
+            "ALERTING", "DIALING"))), "no outgoing DIALING/mo -> ALERTING/mo -> ACTIVE/mo")
+        expect("calls: the incoming call never active", 1, calls_but("--radio", write(d, "calls-radio-i.txt", (
+            calls_radio.replace("[0205]< GET_CURRENT_CALLS {[id=1,ACTIVE", "[0205]< GET_CURRENT_CALLS {[id=1,INCOMING")))),
+               "no incoming INCOMING/mt -> ACTIVE/mt")
+        expect("calls: one hand-off", 1, calls_but("--host", write(d, "calls-host-1.txt", calls_host.replace(
+            "hand-off 2 dial 2025550123", "hand-off 2 dial 2025550124"))), "the host got 1 hand-offs of 2025550123, not 2")
+        expect("calls: the emergency number as an ordinary one", 1, calls_but("--host", write(d, "calls-host-e.txt", (
+            calls_host.replace("dial 112 emergency 1", "dial 112 emergency 0")))), "no hand-off of 112 as an emergency")
+        expect("calls: not cancelled", 1, calls_but("--host", write(d, "calls-host-c.txt", calls_host.replace(
+            "hand-off 1: cancelled (ended)", "hand-off 1: connected (active)"))), "hand-off 1 was not cancelled")
+        expect("calls: the guest's end not at the host", 1, calls_but("--host", write(d, "calls-host-g.txt", (
+            calls_host.replace("hand-off 2 guest ended\n", "")))), "the guest's end did not reach the host")
+        expect("calls: no incoming call", 1, calls_but("--host", write(d, "calls-host-n.txt", calls_host.replace(
+            "call: incoming +12025550142: sent\n", ""))), "the host sent no incoming call")
+        expect("calls: no unknown caller", 1, calls_but("--host", write(d, "calls-host-u.txt", calls_host.replace(
+            "van-run-bridges: call: incoming: sent\n", ""))), "the host sent no unknown caller's call")
+        expect("calls: a number in the runtime log", 1, calls_but("--runtime", write(d, "calls-rt-n.txt", (
+            calls_rt + "van-rt: android: modem: ATD2025550123; -> OK\n"))), "the runtime log has the number '2025550123'")
+        expect("calls: no plan", 1, calls_but("--runtime", write(d, "calls-rt-p.txt", calls_rt.split("\n", 1)[1])),
+               "no plan of the modem's calls")
+        expect("calls: the HAL started again", 1, calls_but("--props-before", write(d, "calls-before.txt", (
+            PROPS_PORTS.replace("[443]", "[401]")))), "pid '401' then '443'")
+        expect("calls: the HAL could not parse a line", 1, calls_but("--logcat", write(d, "calls-parse.txt", LOG_PORTS + (
+            "11-26 11:44:00.000   443   470 E radio-service.ranchu: AtChannel: Can't parse '+CRING: VOICE'\n"))),
+               "the radio HAL logged \"Can't parse\" x1")
+        expect("calls: the phone's ANR", 1, calls_but("--logcat", write(d, "calls-anr.txt", LOG_PORTS + (
+            "11-26 11:44:00.000   605  6060 E ActivityManager: ANR in com.android.phone\n"))),
+               "com.android.phone: died x0, ANR x1")
+        expect("calls: a radio HAL tombstone", 1, calls_but("--crash", write(d, "calls-tomb.txt", (
+            "11-26 11:44:00.000  2  2 F DEBUG   : Cmdline: /vendor/bin/hw/android.hardware.radio-service.ranchu\n"))),
+               "tombstones of /vendor/bin/hw/android.hardware.radio-service.ranchu x1")
         expect("cellular: a call left", 1, cell_but("--dial", write(d, "cell-call.txt", "    mCallState=2\n")),
                "a call left after the dial")
         expect("cellular: the SMS call failed", 1, cell_but("--sms", write(d, "cell-sms-x.txt", (
