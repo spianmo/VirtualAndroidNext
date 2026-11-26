@@ -273,12 +273,24 @@ struct GuestSettingsSheet: View {
         } header: {
             Text("Keyboard")
         } footer: {
-            Text("""
-                Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard \
-                from the panel, or install an input method with Install APK… and choose it in Android's \
-                settings.
-                """, comment: "The guest settings sheet's Keyboard section's footer")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("""
+                    Android's own keyboard types English (Latin letters) only. For Chinese, use the iOS keyboard \
+                    from the panel, or install an input method with Install APK… and choose it in Android's \
+                    settings.
+                    """, comment: "The guest settings sheet's Keyboard section's footer")
+                if let note = keyboardLevelNote {
+                    Text(note).accessibilityIdentifier("guest.settings.keyboard.note")
+                }
+            }
         }
+    }
+
+    /// The running device's level's keyboard note (GuestKeyboardChoice.levelNote)
+    private var keyboardLevelNote: LocalizedStringResource? {
+        guard let name = session.configuration?.image,
+              let image = model.installed.first(where: { $0.dir.lastPathComponent == name }) else { return nil }
+        return GuestKeyboardChoice.levelNote(apiMajor: image.apiMajor, android: image.android)
     }
 
     // ---- Clipboard ----

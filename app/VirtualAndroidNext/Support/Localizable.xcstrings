@@ -4570,6 +4570,17 @@
         }
       }
     },
+    "On Android %@, Android's own keyboard also shows with the iOS keyboard: this Android turns it on beside a hardware keyboard, and the app leaves Android's setting as it is." : {
+      "comment" : "The keyboard choice on Android 13 and 14; the Android version",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Android %@ 上，选用 iOS 键盘时 Android 自带的键盘也会显示：此版本 Android 在连接硬件键盘时也会打开它，应用不更改 Android 的这项设置。"
+          }
+        }
+      }
+    },
     "On the Device tab" : {
       "localizations" : {
         "zh-Hans" : {

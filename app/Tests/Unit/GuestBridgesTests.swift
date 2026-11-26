@@ -715,7 +715,7 @@ final class GuestBridgesTests: XCTestCase {
     /// runtime's version), van/vm.h's values, the runtime's default (never chosen,
     /// the guest's setting left alone) without a choice, which the app never
     /// gives (its default is the Android keyboard: AppModel.keyboard(for:))
-    func testHostKeyboard() {
+    func testHostKeyboard() throws {
         let bridges = GuestBridges()
         let plan = GuestPeripheralPlan()
         XCTAssertEqual(bridges.makeHost(plan).version, VAN_VM_HOST_VERSION)
@@ -733,6 +733,17 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(GuestKeyboardChoice.android.vmValue, VAN_VM_KEYBOARD_GUEST.rawValue)
         XCTAssertEqual(GuestKeyboardChoice.vmValue(nil), VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(GuestKeyboardChoice.allCases, [.ios, .android], "the pickers' order")
+        // Android 13 and 14 show their own keyboard beside a hardware keyboard
+        // (their vendor's default, which the runtime keeps): a note there only
+        for api in [28, 32, 35, 36, 37] {
+            XCTAssertFalse(GuestKeyboardChoice.imageShowsAndroidKeyboard(apiMajor: api), "API \(api)")
+            XCTAssertNil(GuestKeyboardChoice.levelNote(apiMajor: api, android: "x"), "API \(api)")
+        }
+        let note = try XCTUnwrap(GuestKeyboardChoice.levelNote(apiMajor: 34, android: "14"))
+        XCTAssertEqual(String(localized: note), "On Android 14, Android's own keyboard also shows with the iOS "
+                       + "keyboard: this Android turns it on beside a hardware keyboard, and the app leaves "
+                       + "Android's setting as it is.")
+        XCTAssertNotNil(GuestKeyboardChoice.levelNote(apiMajor: 33, android: "13"))
     }
 
     /// The switches' offs in the van_vm_host: no speaker in `audio`, no

@@ -179,7 +179,9 @@ struct DeviceFeaturesCard: View {
             Footnote("Each switch applies at the next start.")
                 .padding(.horizontal, Theme.rowPadding + 4)
             Card {
-                KeyboardRow(host: host, selection: Binding(
+                KeyboardRow(host: host, note: GuestKeyboardChoice.levelNote(apiMajor: image.apiMajor,
+                                                                           android: image.android),
+                            selection: Binding(
                     get: { DeviceFeatures.keyboard(model.device(for: image)) },
                     set: { model.setKeyboard($0, for: image.dir.lastPathComponent, session: guest) }))
             }
@@ -384,6 +386,8 @@ struct DeviceFeaturesCard: View {
 /// device.keyboard) and its footnote
 private struct KeyboardRow: View {
     let host: String
+    /// the device's Android level's own note (GuestKeyboardChoice.levelNote)
+    let note: LocalizedStringResource?
     @Binding var selection: GuestKeyboardChoice
 
     var body: some View {
@@ -400,6 +404,10 @@ private struct KeyboardRow: View {
                     use the iOS keyboard from the panel, or install an input method with Install APK… and choose \
                     it in Android's settings. A change applies at once, while Android runs too.
                     """, comment: "Device features: the Keyboard row; the host device's model"))
+                if let note {
+                    Footnote(Text(note))
+                        .accessibilityIdentifier("device.keyboard.note")
+                }
             }
         }
         .padding(.horizontal, Theme.rowPadding)
