@@ -79,10 +79,33 @@
 // logs every 5 s after the run returned, and another run in the process is
 // refused.
 //
-//   van-runtime-test-kernel-host <image> <host page size, 0: the system's> [stall|smp|release|stop|stuck|fatal]
+// runtime-kernel-host-pause ("pause"): a pause with no kernel running is
+// refused; runs of the image's stop mode on 4 and then 2 vCPUs (a vCPU
+// holding a lock across its stop points, another spinning for it without
+// a bridge call) paused once their vCPUs started: each pause holds within
+// 5 s, a second pause answers 0 at once, and over 2 s paused the process
+// uses at most 200 ms of CPU time (getrusage; running, its vCPUs use about
+// a core each) and no engine run starts (the statistics' engine runs);
+// the resume adds the pause to the suspended time (time_suspended, which
+// the kernel adds to its boot and real-time clocks), and the vCPUs run
+// again (engine runs and CPU time grow); 20 quick pauses and resumes in a
+// row each hold; a pause while a stop is asked for is refused; a stop
+// request while paused ends the run with VAN_KERNEL_HOST_STOPPED within
+// 5 s, after which nothing is paused and a pause is refused.
+//
+// runtime-kernel-host-pause-stuck ("pause-stuck"): a pause of the image's
+// stuck mode on 2 vCPUs (they never reach a stop point) fails after its
+// 500 ms timeout with "0 of 2 vCPUs parked at once within 500 ms", the
+// request taken back: the vCPUs run on (CPU time grows) and nothing is
+// paused. The carriers spin on: the process ends without its exit
+// handlers.
+//
+//   van-runtime-test-kernel-host <image> <host page size, 0: the system's>
+//       [stall|smp|release|stop|stuck|fatal|pause|pause-stuck]
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -659,6 +682,193 @@ int stop_test(van_kernel_host_options o)
     return smp_test(o);
 }
 
+// The process's CPU time so far (user and system, every thread), in ns
+uint64_t cpu_ns()
+{
+    rusage ru{};
+    getrusage(RUSAGE_SELF, &ru);
+    auto ns = [](const timeval& t) {
+        return static_cast<uint64_t>(t.tv_sec) * 1000000000ull + static_cast<uint64_t>(t.tv_usec) * 1000ull;
+    };
+    return ns(ru.ru_utime) + ns(ru.ru_stime);
+}
+
+van_kernel_host_stats host_stats()
+{
+    van_kernel_host_stats st{};
+    st.size = sizeof(st);
+    van_kernel_host_get_stats(&st);
+    return st;
+}
+
+bool wait_started(uint64_t vcpus)
+{
+    for (int i = 0; i < 5000; i++) {
+        if (host_stats().vcpus_started == vcpus) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+// The pauses of one run of the stop mode (on the controller thread while
+// the run is on the test's), then its stop while paused: a failure's text,
+// or "" with *asked the time of the stop request
+std::string pause_run(uint64_t vcpus, std::atomic<uint64_t>* asked)
+{
+    char error[256] = {};
+    if (!wait_started(vcpus)) return "the run did not start its vCPUs";
+    // vCPU 0 in its guest loop (after its fill of RAM)
+    for (int i = 0; i < 5000 && host_stats().engine_runs < 1000; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (host_stats().engine_runs < 1000) return "no guest loop on the engine";
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // a pause that holds, and a second one that answers at once
+    uint64_t t0 = now_ns();
+    if (van_kernel_host_pause(5000, error, sizeof(error)) != 0) return std::string("pause: ") + error;
+    const uint64_t pause_ms = (now_ns() - t0) / 1000000ull;
+    if (!van_kernel_host_paused()) return "not paused after the pause";
+    t0 = now_ns();
+    if (van_kernel_host_pause(5000, error, sizeof(error)) != 0 || now_ns() - t0 > 50'000'000ull)
+        return "a second pause did not answer 0 at once";
+    // 2 s paused: no engine run, next to no CPU time
+    const van_kernel_host_stats before = host_stats();
+    const uint64_t cpu0 = cpu_ns();
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    const uint64_t paused_cpu_ms = (cpu_ns() - cpu0) / 1000000ull;
+    const van_kernel_host_stats during = host_stats();
+    if (van_kernel_host_resume() != 0) return "the resume failed";
+    const van_kernel_host_stats after = host_stats();
+    if (van_kernel_host_paused()) return "paused after the resume";
+    const uint64_t cpu1 = cpu_ns();
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const uint64_t running_cpu_ms = (cpu_ns() - cpu1) / 1000000ull;
+    const van_kernel_host_stats later = host_stats();
+    std::fprintf(stderr,
+                 "pause on %llu vCPUs: held in %llu ms; 2 s paused: %llu ms of CPU time, engine runs %llu -> %llu; "
+                 "suspended %llu -> %llu ms, pauses %llu -> %llu; 500 ms resumed: %llu ms of CPU time, engine runs "
+                 "%llu -> %llu\n",
+                 static_cast<unsigned long long>(vcpus), static_cast<unsigned long long>(pause_ms),
+                 static_cast<unsigned long long>(paused_cpu_ms), static_cast<unsigned long long>(before.engine_runs),
+                 static_cast<unsigned long long>(during.engine_runs),
+                 static_cast<unsigned long long>(before.suspended_ns / 1000000ull),
+                 static_cast<unsigned long long>(after.suspended_ns / 1000000ull),
+                 static_cast<unsigned long long>(before.pauses), static_cast<unsigned long long>(after.pauses),
+                 static_cast<unsigned long long>(running_cpu_ms), static_cast<unsigned long long>(after.engine_runs),
+                 static_cast<unsigned long long>(later.engine_runs));
+    if (during.engine_runs != before.engine_runs) return "an engine run started while paused";
+    if (paused_cpu_ms > 200) return "the process used CPU time while paused";
+    if (after.pauses != before.pauses + 1 || after.paused_ns < 2'000'000'000ull + before.paused_ns ||
+        after.suspended_ns < before.suspended_ns + 2'000'000'000ull)
+        return "the pause is not in the suspended time";
+    if (later.engine_runs <= after.engine_runs || running_cpu_ms < 100) return "the vCPUs did not run again";
+    // quick pauses and resumes in a row
+    for (int i = 0; i < 20; i++) {
+        if (van_kernel_host_pause(5000, error, sizeof(error)) != 0)
+            return "quick pause " + std::to_string(i) + ": " + error;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        van_kernel_host_resume();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (host_stats().pauses != after.pauses + 20) return "the quick pauses were not counted";
+    // a stop while paused ends the run
+    if (van_kernel_host_pause(5000, error, sizeof(error)) != 0) return std::string("the last pause: ") + error;
+    asked->store(now_ns());
+    if (van_kernel_host_request_stop() != 0) return "the stop request was refused while paused";
+    // a pause while the stop is asked for
+    if (van_kernel_host_pause(1000, error, sizeof(error)) != -1) return "a pause was taken while stopping";
+    std::fprintf(stderr, "pause while stopping: %s\n", error);
+    return "";
+}
+
+int pause_test(van_kernel_host_options o)
+{
+    char error[256] = {};
+    if (van_kernel_host_pause(1000, error, sizeof(error)) != -1 || !std::strstr(error, "no kernel runs") ||
+        van_kernel_host_paused() || van_kernel_host_resume() != 0) {
+        std::fprintf(stderr, "FAIL: a pause with no kernel running was taken (%s)\n", error);
+        return 1;
+    }
+    o.cmdline = "mem=64M stop";
+    for (uint64_t vcpus : {4u, 2u}) {
+        o.vcpus = vcpus;
+        std::atomic<uint64_t> asked{0};
+        std::string failure;
+        std::thread controller([&] {
+            failure = pause_run(vcpus, &asked);
+            // a failure leaves the run running: stop it
+            if (!failure.empty()) {
+                van_kernel_host_resume();
+                van_kernel_host_request_stop();
+            }
+        });
+        char run_error[512] = {};
+        const int64_t got = van_kernel_host_run(&o, run_error, sizeof(run_error));
+        const uint64_t done = now_ns();
+        controller.join();
+        if (!failure.empty()) {
+            std::fprintf(stderr, "FAIL: %s\n", failure.c_str());
+            return 1;
+        }
+        const uint64_t ms = (done - asked.load()) / 1000000ull;
+        std::fprintf(stderr, "pause on %llu vCPUs: the stop while paused: result %lld, ended %llu ms after it\n",
+                     static_cast<unsigned long long>(vcpus), static_cast<long long>(got),
+                     static_cast<unsigned long long>(ms));
+        if (got != VAN_KERNEL_HOST_STOPPED || ms > 5000) {
+            std::fprintf(stderr, "FAIL: the stop while paused did not end the run within 5 s: %s\n", run_error);
+            return 1;
+        }
+        if (van_kernel_host_paused() || van_kernel_host_pause(1000, error, sizeof(error)) != -1) {
+            std::fprintf(stderr, "FAIL: paused, or a pause taken, after the run\n");
+            return 1;
+        }
+    }
+    std::fprintf(stderr, "ok\n");
+    return 0;
+}
+
+// A pause of vCPUs that never reach a stop point (the stuck mode) fails at
+// its timeout and leaves them running; the process ends without its exit
+// handlers (the carriers still spin)
+[[noreturn]] void pause_stuck_test(van_kernel_host_options o)
+{
+    o.cmdline = "mem=4M stuck";
+    o.vcpus = 2;
+    o.stall_ms = UINT64_MAX;
+    int rc = 0;
+    std::thread controller([&] {
+        if (!wait_started(2)) {
+            std::fprintf(stderr, "FAIL: the run did not start 2 vCPUs\n");
+            rc = 1;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            char error[256] = {};
+            const uint64_t t0 = now_ns();
+            const int p = van_kernel_host_pause(500, error, sizeof(error));
+            const uint64_t ms = (now_ns() - t0) / 1000000ull;
+            const uint64_t cpu0 = cpu_ns();
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            const uint64_t cpu_ms = (cpu_ns() - cpu0) / 1000000ull;
+            std::fprintf(stderr, "pause-stuck: %d after %llu ms (%s); then %llu ms of CPU time in 500 ms\n", p,
+                         static_cast<unsigned long long>(ms), error, static_cast<unsigned long long>(cpu_ms));
+            if (p != -1 || !std::strstr(error, "0 of 2 vCPUs parked at once within 500 ms") || ms < 500 ||
+                ms > 1500) {
+                std::fprintf(stderr, "FAIL: the pause did not fail at its timeout with the reason\n");
+                rc = 1;
+            } else if (van_kernel_host_paused() || cpu_ms < 300) {
+                std::fprintf(stderr, "FAIL: the vCPUs do not run on after the failed pause\n");
+                rc = 1;
+            }
+        }
+        if (!rc) std::fprintf(stderr, "ok\n");
+        std::fflush(stderr);
+        _exit(rc);
+    });
+    char error[512] = {};
+    van_kernel_host_run(&o, error, sizeof(error));
+    controller.join();
+    _exit(1);
+}
+
 // Runs of the image's fatal mode (a panic: its log line, then the bridge's
 // fatal()) on 1 vCPU and on 2 (vCPU 1 panics while vCPU 0 idles): each
 // fails within 5 s with the panic's message as its error, nothing runs
@@ -792,9 +1002,11 @@ int VAN_TEST_MAIN(int argc, char** argv)
     const bool stop = argc == 4 && std::strcmp(argv[3], "stop") == 0;
     const bool stuck = argc == 4 && std::strcmp(argv[3], "stuck") == 0;
     const bool fatal = argc == 4 && std::strcmp(argv[3], "fatal") == 0;
-    if (argc != 3 && !stall && !smp && !release && !stop && !stuck && !fatal) {
-        std::fprintf(stderr,
-                     "usage: van-runtime-test-kernel-host <image> <host page> [stall|smp|release|stop|stuck|fatal]\n");
+    const bool pause = argc == 4 && std::strcmp(argv[3], "pause") == 0;
+    const bool pause_stuck = argc == 4 && std::strcmp(argv[3], "pause-stuck") == 0;
+    if (argc != 3 && !stall && !smp && !release && !stop && !stuck && !fatal && !pause && !pause_stuck) {
+        std::fprintf(stderr, "usage: van-runtime-test-kernel-host <image> <host page> "
+                             "[stall|smp|release|stop|stuck|fatal|pause|pause-stuck]\n");
         return 2;
     }
     van_kernel_host_options o{};
@@ -811,6 +1023,8 @@ int VAN_TEST_MAIN(int argc, char** argv)
     if (release) return release_test(o);
     if (stop) return stop_test(o);
     if (stuck) stuck_test(o);
+    if (pause) return pause_test(o);
+    if (pause_stuck) pause_stuck_test(o);
 #ifdef __linux__
     if (!platform_register_kept()) {
         std::fprintf(stderr, "FAIL: fault_write() changed the frame's platform register\n");

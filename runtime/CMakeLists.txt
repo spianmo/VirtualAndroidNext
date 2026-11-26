@@ -435,6 +435,12 @@ if(TARGET van_kernel_host AND VAN_PLATFORM STREQUAL "macos" AND NOT VAN_SANITIZE
         van_add_test(NAME runtime-kernel-host-darwin-image-fatal SUITE integration TIMEOUT 120
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 fatal
             REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-pause SUITE integration TIMEOUT 120
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 pause
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
+        van_add_test(NAME runtime-kernel-host-darwin-image-pause-stuck SUITE integration TIMEOUT 60
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image_package>" 0 pause-stuck
+            REQUIRES "${VAN_KERNEL_TEST_IMAGE}")
         # The in-process guest (van/vm.h) on the same image
         # (tests/vm/test_vm_image.cpp): the boot thread's fault signals, the
         # kernel's log of a vCPU that never left, a panic that fails the run
@@ -507,6 +513,10 @@ if(TARGET van_engine AND VAN_PLATFORM STREQUAL "linux")
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 stuck)
         van_add_test(NAME runtime-kernel-host-fatal SUITE unit
             COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 fatal)
+        van_add_test(NAME runtime-kernel-host-pause SUITE unit
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 pause)
+        van_add_test(NAME runtime-kernel-host-pause-stuck SUITE unit TIMEOUT 60
+            COMMAND van-runtime-test-kernel-host "$<TARGET_FILE:van_kernel_test_image>" 16384 pause-stuck)
     endif()
 endif()
 

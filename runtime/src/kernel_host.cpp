@@ -53,7 +53,10 @@
 // are parked at once, no kernel code runs and each one leaves the kernel (a
 // jump back to its carrier's start). The kernel's fatal end (a panic) on a
 // vCPU outside an engine run ends the run the same way, with the panic as
-// its error; elsewhere it ends the process.
+// its error; elsewhere it ends the process. A pause request parks every
+// vCPU at the same stop points; once all of them are parked at once they
+// stay there (no kernel code runs) until the resume, and the guest's
+// clock, the timer, the heartbeat and the watchdog stand still with them.
 #include "van/kernel_host.h"
 
 #include <dlfcn.h>
@@ -189,6 +192,7 @@ struct alignas(128) Vcpu {
     } synced[kSyncedSpaces];
     uint64_t synced_clock = 0;
     std::atomic<uint64_t> tlb_catchups{0};  // logged ranges it dropped before a run (owner writes)
+    std::atomic<uint64_t> runs{0};          // engine runs of guest code (owner writes)
 
     // the device models' stack (only this vCPU's thread uses it)
     char* device_stack = nullptr;
@@ -328,6 +332,13 @@ struct Host {
     // Stop::lock); a run whose carriers did not all end leaves running set
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
+    // a pause asked for (changed under Stop::lock), and the pause holding:
+    // every vCPU parked, the clock, the timer, the heartbeat and the
+    // watchdog still (van_kernel_host_pause() to van_kernel_host_resume())
+    std::atomic<bool> pause_requested{false};
+    std::atomic<bool> paused{false};
+    // the platform timer stays disarmed while paused (timer_lock)
+    bool timer_held = false;
 };
 
 Host g_host;
@@ -431,6 +442,61 @@ unsigned vcpus_in_kernel()
     return n;
 }
 
+// A pause request (van_kernel_host_pause()): every vCPU parks at its next
+// stop point, as for a stop, and waits there kParkWaitNs for the others;
+// once every vCPU that runs the kernel is parked at once the pause holds
+// and each one stays parked, running no kernel code, until the resume or a
+// stop request (which it then takes at the same stop point). A vCPU that
+// waited in vain goes back to the kernel and parks again at its next stop
+// point. The pause's caller waits at most its timeout for the hold and
+// otherwise takes the request back (the guest runs on). Under Stop::lock.
+struct Pause {
+    unsigned parked = 0;       // vCPUs parked at their stop points now
+    unsigned parked_most = 0;  // the most at once since the request
+    bool held = false;         // every vCPU parked at once: all stay
+    uint64_t asked_at = 0;     // the host's monotonic clock
+    uint64_t held_at = 0;
+};
+
+Pause g_pause;
+
+// Serializes van_kernel_host_pause() and van_kernel_host_resume()
+std::mutex g_pause_calls;
+
+// The pause holds once every vCPU in the kernel is parked (Stop::lock held)
+void hold_if_all_parked()
+{
+    if (g_pause.held || !g_host.pause_requested.load(std::memory_order_relaxed) ||
+        g_host.stop_requested.load(std::memory_order_relaxed))
+        return;
+    const unsigned in_kernel = vcpus_in_kernel();
+    if (!in_kernel || g_pause.parked < in_kernel) return;
+    g_pause.held = true;
+    g_pause.held_at = plat::monotonic_ns();
+    g_stop.cv.notify_all();
+}
+
+// The calling carrier at a stop point while a pause is asked for: parked
+// until the pause holds and ends (resume, stop), or kParkWaitNs in vain
+void pause_point()
+{
+    std::unique_lock<std::mutex> lk(g_stop.lock);
+    if (!g_host.pause_requested.load(std::memory_order_relaxed) ||
+        g_host.stop_requested.load(std::memory_order_relaxed))
+        return;
+    g_pause.parked++;
+    g_pause.parked_most = std::max(g_pause.parked_most, g_pause.parked);
+    hold_if_all_parked();
+    if (!g_pause.held)
+        g_stop.cv.wait_for(lk, std::chrono::nanoseconds(kParkWaitNs), [] {
+            return g_pause.held || !g_host.pause_requested.load(std::memory_order_relaxed) ||
+                   g_host.stop_requested.load(std::memory_order_relaxed);
+        });
+    if (g_pause.held)
+        g_stop.cv.wait(lk, [] { return !g_pause.held || g_host.stop_requested.load(std::memory_order_relaxed); });
+    g_pause.parked--;
+}
+
 // Parks the calling vCPU; true when it is to leave the kernel
 bool park()
 {
@@ -452,14 +518,22 @@ bool park()
 // carrier's start, once the stop request's vCPUs are all parked
 void leave_if_stopping()
 {
-    if (t_vcpu < 0 || !g_host.stop_requested.load(std::memory_order_acquire)) return;
+    if (t_vcpu < 0) return;
+    // a pause parks it here first (a stop asked for meanwhile goes on below)
+    if (g_host.pause_requested.load(std::memory_order_acquire)) pause_point();
+    if (!g_host.stop_requested.load(std::memory_order_acquire)) return;
     Vcpu& v = g_host.vcpus[t_vcpu];
     if (v.can_leave && park()) siglongjmp(v.leave, 1);
 }
 
 // Whether the calling carrier parked in vain at its stop point (it goes
-// back to the kernel at once, to park again at its next one)
-bool parked_in_vain() { return t_vcpu >= 0 && g_host.stop_requested.load(std::memory_order_acquire); }
+// back to the kernel at once, to park again at its next one): a stop, or a
+// pause that does not hold yet
+bool parked_in_vain()
+{
+    return t_vcpu >= 0 && (g_host.stop_requested.load(std::memory_order_acquire) ||
+                           g_host.pause_requested.load(std::memory_order_acquire));
+}
 
 // ---- the guest's clock ----
 
@@ -483,6 +557,7 @@ struct Heartbeat {
     std::mutex lock;
     std::condition_variable cv;
     bool stop = false;
+    bool held = false;  // the guest is paused: no looks (its clock stands still)
     std::thread thread;
 };
 
@@ -495,6 +570,7 @@ void heartbeat_start()
     {
         std::lock_guard<std::mutex> lock(g_heartbeat.lock);
         g_heartbeat.stop = false;
+        g_heartbeat.held = false;
     }
     g_heartbeat.thread = van::runtime::start_host_thread([] {
         // ahead of the guest's work: a late look would be a suspension
@@ -502,9 +578,24 @@ void heartbeat_start()
         std::unique_lock<std::mutex> lock(g_heartbeat.lock);
         while (!g_heartbeat.stop) {
             g_heartbeat.cv.wait_for(lock, std::chrono::nanoseconds(GuestClock::kHeartbeat));
+            if (g_heartbeat.held) {
+                // paused: no wake-up until the resume (the system's sleep
+                // meanwhile is found at the next look)
+                g_heartbeat.cv.wait(lock, [] { return g_heartbeat.stop || !g_heartbeat.held; });
+                continue;
+            }
             g_clock.watch();
         }
     });
+}
+
+void heartbeat_hold(bool held)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_heartbeat.lock);
+        g_heartbeat.held = held;
+    }
+    g_heartbeat.cv.notify_all();
 }
 
 void heartbeat_stop()
@@ -523,6 +614,11 @@ void heartbeat_stop()
 // timer_lock held
 void timer_rearm_locked()
 {
+    // paused: disarmed until the resume arms it again
+    if (g_host.timer_held) {
+        plat::timer_set(0, 0);
+        return;
+    }
     uint64_t next = 0;
     for (unsigned i = 0; i < g_host.ncpus; i++) {
         const uint64_t d = g_host.vcpus[i].timer_deadline;
@@ -1185,6 +1281,7 @@ uint64_t engine_run(uint64_t cpu, void* aspace, void* regs, uint64_t budget, uin
     // the pending word stays the record of what is pending; a stop posted
     // for this run is done with it
     van_cpu_clear(v.cpu, VAN_PENDING_IRQ | VAN_PENDING_STOP);
+    add_to(v.runs, 1);
     if (profile) profile_run_end(v, a.kind, ns);
     *out = van_bridge_exit{a.kind, a.ex.flags, a.ex.pc,     a.ex.fault_addr, a.ex.esr,
                            a.ex.access, a.ex.fault, a.ex.insn, a.ex.imm};
@@ -1836,6 +1933,11 @@ void watchdog_loop()
     while (!g_watch.stop) {
         g_watch.cv.wait_for(lock, interval);
         if (g_watch.stop) break;
+        if (g_host.paused.load(std::memory_order_acquire)) {
+            // paused: no vCPU runs, and the guest's clock stands still
+            g_watch.cv.wait(lock, [] { return g_watch.stop || !g_host.paused.load(std::memory_order_acquire); });
+            continue;
+        }
         const uint64_t now = g_clock.now();
         for (unsigned cpu = 0; cpu < g_host.ncpus; cpu++) {
             Vcpu& v = g_host.vcpus[cpu];
@@ -2149,6 +2251,8 @@ void carrier_end(Vcpu& v, unsigned cpu)
         std::lock_guard<std::mutex> lock(g_stop.lock);
         v.done.store(true, std::memory_order_release);
         if (cpu == 0) g_stop.v0_done = true;
+        // the vCPUs still in the kernel may all be parked for a pause now
+        hold_if_all_parked();
     }
     g_stop.cv.notify_all();
     // the watchdog no longer samples this thread
@@ -2264,6 +2368,7 @@ void reset_run()
         for (Vcpu::Synced& s : v.synced) s = {};
         v.synced_clock = 0;
         v.tlb_catchups.store(0);
+        v.runs.store(0);
         v.on_device_stack = false;
         v.timer_deadline = v.timer_period = 0;
         v.raises.store(0);
@@ -2303,6 +2408,11 @@ void reset_run()
     g_stop.leave = false;
     g_stop.v0_done = false;
     g_stop.ending = false;
+    g_pause = Pause{};
+    g_host.pause_requested.store(false, std::memory_order_release);
+    g_host.paused.store(false, std::memory_order_release);
+    std::lock_guard<std::mutex> timer(g_host.timer_lock);
+    g_host.timer_held = false;
 }
 
 // The calling thread's synchronous fault signals unblocked while it runs
@@ -2403,6 +2513,14 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
     pthread_attr_destroy(&attr);
     platform::timer_stop();
     heartbeat_stop();
+    // a run that ended while paused (a stop): the pause's time is the
+    // guest clock's suspended time as at a resume
+    if (g_clock.paused()) {
+        const uint64_t ns = g_clock.unpause();
+        log_line("van-kernel: the run ended while paused, %llu ms after the pause\n",
+                 static_cast<unsigned long long>(ns / 1000000ull));
+    }
+    g_host.paused.store(false, std::memory_order_release);
     if (!ended) {
         // a carrier may still run kernel code: the window, the engine and
         // the device runtime stay, and no later run starts in the process
@@ -2437,10 +2555,12 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
              vcpus_started(), g_host.ncpus.load(), static_cast<unsigned long long>(g_host.shootdowns.load()),
              static_cast<unsigned long long>(g_host.shootdown_stops.load()),
              static_cast<unsigned long long>(tlb_catchups()));
-    if (g_clock.suspensions() || g_clock.sleeps())
-        log_line("van-kernel: the host was suspended %llu times and its system slept %llu times, %llu ms in all\n",
+    if (g_clock.suspensions() || g_clock.sleeps() || g_clock.pauses())
+        log_line("van-kernel: the host was suspended %llu times, its system slept %llu times and the guest was "
+                 "paused %llu times, %llu ms in all\n",
                  static_cast<unsigned long long>(g_clock.suspensions()),
                  static_cast<unsigned long long>(g_clock.sleeps()),
+                 static_cast<unsigned long long>(g_clock.pauses()),
                  static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
     if (result == VAN_KERNEL_HOST_STOPPED) log_line("van-kernel: the kernel left on a stop request\n");
     if (g_end.fatal_state.load(std::memory_order_acquire))
@@ -2474,6 +2594,102 @@ extern "C" int van_kernel_host_request_stop(void)
 
 extern "C" int van_kernel_host_running(void) { return g_host.running.load(std::memory_order_acquire) ? 1 : 0; }
 
+extern "C" int van_kernel_host_pause(uint64_t timeout_ms, char* error, size_t error_size)
+{
+    std::lock_guard<std::mutex> calls(g_pause_calls);
+    unsigned vcpus = 0;
+    uint64_t parked_ms = 0;
+    {
+        std::unique_lock<std::mutex> lk(g_stop.lock);
+        const char* refused = nullptr;
+        if (!g_host.running.load(std::memory_order_acquire)) refused = "no kernel runs";
+        else if (g_host.stop_requested.load(std::memory_order_acquire) || g_stop.ending)
+            refused = "the kernel is stopping";
+        else if (!g_host.entered.load(std::memory_order_acquire) || !vcpus_in_kernel())
+            refused = "the kernel has not started";
+        if (refused) {
+            set_error(error, error_size, refused);
+            return -1;
+        }
+        if (g_host.paused.load(std::memory_order_acquire)) return 0;
+        g_pause = Pause{};
+        g_pause.asked_at = plat::monotonic_ns();
+        g_host.pause_requested.store(true, std::memory_order_release);
+        // out of idle waits and engine runs, to their stop points
+        for (unsigned i = 0; i < g_host.ncpus; i++) wake_vcpu(i);
+        g_stop.cv.notify_all();
+        const uint64_t deadline = g_pause.asked_at + timeout_ms * 1000000ull;
+        for (;;) {
+            if (g_pause.held || g_host.stop_requested.load(std::memory_order_acquire) || !vcpus_in_kernel()) break;
+            const uint64_t now = plat::monotonic_ns();
+            if (now >= deadline) break;
+            g_stop.cv.wait_for(lk, std::chrono::nanoseconds(std::min<uint64_t>(deadline - now, kParkWaitNs)));
+        }
+        vcpus = vcpus_in_kernel();
+        if (!g_pause.held) {
+            // the request taken back: the guest runs on
+            char why[160];
+            if (g_host.stop_requested.load(std::memory_order_acquire) || !vcpus)
+                std::snprintf(why, sizeof(why), "the kernel is stopping");
+            else
+                std::snprintf(why, sizeof(why), "%u of %u vCPUs parked at once within %llu ms", g_pause.parked_most,
+                              vcpus, static_cast<unsigned long long>(timeout_ms));
+            g_host.pause_requested.store(false, std::memory_order_release);
+            g_stop.cv.notify_all();
+            lk.unlock();
+            set_error(error, error_size, why);
+            log_line("van-kernel: no pause: %s; the kernel runs on\n", why);
+            return -1;
+        }
+        parked_ms = (g_pause.held_at - g_pause.asked_at) / 1000000ull;
+    }
+    // no kernel code runs: the guest's clock, the timer, the heartbeat and
+    // the watchdog stand still too
+    g_clock.pause();
+    {
+        std::lock_guard<std::mutex> lock(g_host.timer_lock);
+        g_host.timer_held = true;
+        timer_rearm_locked();
+    }
+    heartbeat_hold(true);
+    g_host.paused.store(true, std::memory_order_release);
+    log_line("van-kernel: paused: %u vCPUs parked in %llu ms\n", vcpus, static_cast<unsigned long long>(parked_ms));
+    return 0;
+}
+
+extern "C" int van_kernel_host_resume(void)
+{
+    std::lock_guard<std::mutex> calls(g_pause_calls);
+    if (!g_host.paused.load(std::memory_order_acquire)) return 0;
+    // the clock first: the vCPUs' first reads are on after the pause
+    const uint64_t ns = g_clock.unpause();
+    g_host.paused.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(g_host.timer_lock);
+        g_host.timer_held = false;
+        timer_rearm_locked();
+    }
+    heartbeat_hold(false);
+    {
+        std::lock_guard<std::mutex> lock(g_watch.lock);
+    }
+    g_watch.cv.notify_all();
+    log_line("van-kernel: resumed after %llu ms paused (%llu ms suspended in all)\n",
+             static_cast<unsigned long long>(ns / 1000000ull),
+             static_cast<unsigned long long>(g_clock.suspended() / 1000000ull));
+    {
+        std::lock_guard<std::mutex> lock(g_stop.lock);
+        // the kernel adds the pause to its boot and real-time clocks
+        if (!g_stop.ending) raise(0, VAN_BRIDGE_PENDING_RESUMED);
+        g_pause.held = false;
+        g_host.pause_requested.store(false, std::memory_order_release);
+    }
+    g_stop.cv.notify_all();
+    return 0;
+}
+
+extern "C" int van_kernel_host_paused(void) { return g_host.paused.load(std::memory_order_acquire) ? 1 : 0; }
+
 extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
 {
     if (!out || out->size < sizeof(*out)) return -1;
@@ -2494,5 +2710,10 @@ extern "C" int van_kernel_host_get_stats(struct van_kernel_host_stats* out)
     out->vcpus_started = vcpus_started();
     out->shootdowns = g_host.shootdowns.load();
     out->shootdown_stops = g_host.shootdown_stops.load();
+    out->pauses = g_clock.pauses();
+    out->paused_ns = g_clock.paused_ns();
+    uint64_t runs = 0;
+    for (unsigned i = 0; i < g_host.ncpus; i++) runs += g_host.vcpus[i].runs.load(std::memory_order_relaxed);
+    out->engine_runs = runs;
     return 0;
 }

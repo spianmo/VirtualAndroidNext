@@ -1908,6 +1908,30 @@ error (`van-kernel: a vCPU still runs; the kernel cannot run again in this
 process`), and the window, the engine and the device runtime stay
 (`van_kernel_host_running()` stays nonzero). The kernel's state is
 discarded.
+A pause (`van_kernel_host_pause(timeout_ms)`, any thread, one call at a
+time with the resume) parks every vCPU at the same stop points: a vCPU
+parked waits up to 2 ms for the others and otherwise goes back to the
+kernel to park again at its next stop point, as for a stop; once every
+vCPU that runs the kernel is parked at the same time the pause holds and
+each one stays parked, running no kernel code, until
+`van_kernel_host_resume()` (`van-kernel: paused: N vCPUs parked in N
+ms`). Meanwhile the guest's monotonic clock stands still (below), the
+platform timer is disarmed, and the heartbeat and the stall watchdog
+wait without waking up, so the kernel's host takes no CPU time; the
+device runtime is the caller's (the in-process guest pauses its loops:
+The in-process guest). The pause waits at most `timeout_ms` for the hold;
+otherwise it takes the request back, the vCPUs run on and it fails with
+`N of M vCPUs parked at once within T ms` (`van-kernel: no pause: ...;
+the kernel runs on`); it also fails, changing nothing, with no kernel
+running, before the kernel's entry (`the kernel has not started`) and
+once a stop was asked for (`the kernel is stopping`); a second pause
+returns 0. The resume counts the time since the pause as suspended time
+(`van-kernel: resumed after N ms paused (M ms suspended in all)`), arms
+the timer again and raises `VAN_BRIDGE_PENDING_RESUMED`. A stop request
+while paused ends the run as from running: the parked vCPUs take it at
+their stop points (`van-kernel: the run ended while paused, N ms after
+the pause`). `van_kernel_host_get_stats()` counts the pauses, their time
+and the vCPUs' engine runs of guest code.
 The kernel's fatal end (the bridge's `fatal()`, which a panic reaches:
 UML's panic notifier calls `os_dump_core()`) ends the run, not the
 process, when it comes on a vCPU outside an engine run: the host logs
@@ -2058,7 +2082,14 @@ The bridge's errors are Linux errno values on both.
   the system's sleep, logged (`van-kernel: the host's system slept for N
   ms (M ms in all)`), added to `time_suspended` and raised the same way
   (M is `time_suspended`). The time before the heartbeat starts
-  (loading) is not watched. Every vCPU has its own timer (`timer_set`
+  (loading) is not watched. A pause is a suspension the host knows of, as
+  a phone's suspend to RAM: from the pause the guest's monotonic clock
+  reads the time of the pause and no gap is looked for, and the resume
+  adds the host time since the pause to `time_suspended` and raises
+  `VAN_BRIDGE_PENDING_RESUMED` (the kernel's boot and real-time clocks
+  gain it, its monotonic clock does not), once, also when the process was
+  suspended during the pause (an iOS application in the background); the
+  system's sleep during a pause is the continuous clock's, as always. Every vCPU has its own timer (`timer_set`
   takes the vCPU); one platform timer is armed at the earliest deadline
   of them all and, when it fires, raises the timer bit of every vCPU
   whose deadline the guest's clock has reached (a period moves that
