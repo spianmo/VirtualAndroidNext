@@ -948,6 +948,23 @@ TEST(att_database_change_mid_operation)
         REQUIRE(a.out.host.size() == 1);
         CHECK(a.out.host[0].attribute == 4 && a.out.host[0].value == Bytes({3}));
         CHECK(a.answer(0)[0] == Bytes({att::kExecuteWriteRsp}));
+        // a queued Execute Write answered with the change takes the queue
+        // with it: the next long write goes as usual
+        a.send(cat({{att::kPrepareWriteReq}, le16(17), le16(0), {4}}));
+        a.send(cat({{att::kReadReq}, le16(15)}));
+        REQUIRE(a.out.host.size() == 1);
+        a.send({att::kExecuteWriteReq, 1});
+        a.out = {};
+        REQUIRE(a.server.set_database(moved, &a.out));
+        REQUIRE(a.out.pdus.size() == 2);
+        CHECK(a.out.pdus[0] == err(att::kReadReq, 15, att::kUnlikely));
+        CHECK(a.out.pdus[1] == err(att::kExecuteWriteReq, 0, att::kUnlikely));
+        a.send(cat({{att::kPrepareWriteReq}, le16(17), le16(0), {5}}));
+        r = a.send({att::kExecuteWriteReq, 1});
+        CHECK(r.empty());
+        REQUIRE(a.out.host.size() == 1);
+        CHECK(a.out.host[0].attribute == 4 && a.out.host[0].value == Bytes({5}));
+        CHECK(a.answer(0)[0] == Bytes({att::kExecuteWriteRsp}));
         // ... and a cancelled one just ends
         a.send(cat({{att::kPrepareWriteReq}, le16(17), le16(0), {1}}));
         a.out = {};

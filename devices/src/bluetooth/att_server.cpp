@@ -269,9 +269,17 @@ bool AttServer::set_database(const std::vector<GattAttribute>& db, Out* out)
         pending_.reset();
     }
     executing_.clear();
-    for (const Bytes& q : queued_) error(q[0], request_handle(q), att::kUnlikely, out);
+    bool executed = false;  // a queued Execute Write took the Prepare Write queue
+    for (const Bytes& q : queued_) {
+        error(q[0], request_handle(q), att::kUnlikely, out);
+        if (q[0] == att::kExecuteWriteReq) executed = true;
+    }
     queued_.clear();
-    if (!prepared_.empty() && !prepared_lost_) prepared_lost_ = prepared_.front().handle;
+    if (executed) {
+        prepared_lost_ = 0;
+    } else if (!prepared_.empty() && !prepared_lost_) {
+        prepared_lost_ = prepared_.front().handle;
+    }
     table_ = std::move(t);
     cccd_.clear();
     if (sc) cccd_[table_.cccd_handle(table_.service_changed_handle())] = sc;

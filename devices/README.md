@@ -577,8 +577,9 @@ Android extension puts it on the port (`runtime/README.md`, Bluetooth).
   never served against the new one: the request waiting for the host
   (also an Execute Write with writes left) and the requests queued behind
   it get Unlikely Error (0x0e) at once, in order, the host's late answer
-  ignored, and a Prepare Write queue it drops makes the next Execute
-  Write fail with Unlikely Error (a cancel succeeds).
+  ignored, and a Prepare Write queue it drops (that no queued Execute
+  Write took) makes the next Execute Write fail with Unlikely Error (a
+  cancel succeeds).
 - Transport: a byte that cannot start an H4 packet is dropped (counted,
   logged once a stream). The writer takes what it can; the rest waits, up
   to `Options::output_limit` bytes (256 KiB; whole events beyond it are
