@@ -11,6 +11,7 @@
 // wait for the stop; their refusals (too little space, another revision, a
 // damaged snapshot) come before the stop. The low-space warning.
 import Foundation
+import VanImages
 import XCTest
 
 /// A guest session as the snapshots see it: while active it holds the
@@ -259,7 +260,9 @@ final class DeviceSnapshotsTests: XCTestCase {
         snapshots.problem = nil
         try text.write(to: bootJSON, atomically: true, encoding: .utf8)
 
-        XCTAssertEqual(SnapshotFailure(ImagesError(code: 7, message: "full")), .diskFull)
+        XCTAssertEqual(SnapshotFailure(ImagesError(code: Int32(VAN_IMG_ERR_NO_SPACE), message: "full")), .diskFull)
+        XCTAssertEqual(SnapshotFailure(ImagesError(code: Int32(VAN_IMG_ERR_BUSY), message: "in use")), .inUse)
+        XCTAssertEqual(SnapshotFailure(ImagesError(code: Int32(VAN_IMG_ERR_OTHER_IMAGE), message: "other")), .otherImage)
         XCTAssertEqual(SnapshotFailure(ImagesError(code: 2, message: "cancelled")), .cancelled)
         XCTAssertEqual(SnapshotFailure(ImagesError(code: 1, message: "an I/O error")), .other("an I/O error"))
         XCTAssertEqual(DeviceSnapshots.problem(.deleting, .other("an I/O error")).message, "an I/O error")
