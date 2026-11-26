@@ -423,6 +423,9 @@ enum van_vm_notification_kind {
 #define VAN_VM_NOTIFICATION_HISTORY 2u		/* shown already when the channel connected */
 #define VAN_VM_NOTIFICATION_ALERT_ONCE 4u	/* an update of it alerts once only */
 
+/* van_vm_notification.conversation_flags of a POSTED one */
+#define VAN_VM_NOTIFICATION_GROUP 1u		/* a group conversation */
+
 /* van_vm_notification.state of a STATE one */
 enum van_vm_notifications_state {
 	VAN_VM_NOTIFICATIONS_STATE_NONE = 0,		/* no helper (off, or removed) */
@@ -445,7 +448,11 @@ enum van_vm_notification_image {
 };
 
 /* One of the guest's notifications, or the helper's state (strings UTF-8,
- * NUL-terminated, valid during the callback; "" where a kind has none) */
+ * NUL-terminated, valid during the callback; "" where a kind has none).
+ * size is the runtime's sizeof: a host reads a field only where size
+ * covers it (fields are only appended; the conversation's, from sender on,
+ * came with the notification helper's version 6, the ABI version and
+ * van_vm_host's unchanged) */
 typedef struct van_vm_notification {
 	uint64_t size;			/* sizeof(struct van_vm_notification) */
 	int32_t kind;			/* enum van_vm_notification_kind */
@@ -471,6 +478,27 @@ typedef struct van_vm_notification {
 	const char *image_id;
 	uint32_t image_kind;
 	uint32_t reserved2;
+	/* POSTED, a conversation's (Android's MessagingStyle; "", NULL and 0
+	 * for another notification): the name of the sender of its last
+	 * message from another person, the conversation's title, Android's id
+	 * of it (its shortcut's), the other senders' names (one per line, at
+	 * most 8), VAN_VM_NOTIFICATION_GROUP for a group; the sender's avatar
+	 * (its own picture, else one-to-one the notification's large icon) and
+	 * the group's icon (the conversation's, else the large icon), each an
+	 * icon as image's (PNG, at most 144 px a side and 65535 bytes) with its
+	 * id; the same image may be image, avatar and group icon (one id) */
+	const char *sender;
+	const char *conversation;
+	const char *conversation_id;
+	const char *participants;
+	const uint8_t *avatar;
+	uint64_t avatar_size;
+	const char *avatar_id;
+	const uint8_t *group_icon;
+	uint64_t group_icon_size;
+	const char *group_icon_id;
+	uint32_t conversation_flags;
+	uint32_t reserved3;
 } van_vm_notification;
 
 #define VAN_VM_MAX_CAMERAS 2u

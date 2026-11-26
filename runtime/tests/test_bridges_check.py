@@ -530,6 +530,13 @@ def notifications(d: Path) -> None:
         '"reason":0,"count":0,"state":0,"time":1,"size":120,"image_size":4021,'
         '"image_id":"0123456789abcdef0123456789abcdef","image_kind":1,"image_format":"png","image_width":144,'
         '"image_height":72}',
+        'van-run-bridges: notification: {"kind":"posted","key":"0|org.virtualandroidnext.poster|2|null|10123",'
+        '"package":"org.virtualandroidnext.poster","app":"VAN poster","title":"VAN group: Bob","text":"hi",'
+        '"detail":"","flags":0,"reason":0,"count":0,"state":0,"time":1,"size":200,"image_size":0,"image_id":"",'
+        '"image_kind":0,"image_format":"none","image_width":0,"image_height":0,"sender":"Bob",'
+        '"conversation":"VAN group","conversation_id":"","participants":"Cara\\nDan","group":1,'
+        '"avatar_id":"00112233445566778899aabbccddeeff","avatar":"png 64x64 410",'
+        '"group_icon_id":"ffeeddccbbaa99887766554433221100","group_icon":"png 100x100 512"}',
     ])
     log = write(d, "kernel.log", lines + "\n")
     expect("notification posted", 0, ["notification", log, "posted", "--key", "0|com.android.shell|2020|t|2000",
@@ -543,7 +550,12 @@ def notifications(d: Path) -> None:
     expect("notification opened", 0, ["notification", log, "opened", "--field", "detail=sent"])
     expect("notification state", 0, ["notification", log, "state", "--field", "state=2"])
     expect("notification bad field", 2, ["notification", log, "state", "--field", "state"])
-    expect("notification count", 0, ["notification-count", log], "5")
+    expect("notification count", 0, ["notification-count", log], "6")
+    chat = ["notification", log, "posted", "--key", "0|org.virtualandroidnext.poster|2|null|10123"]
+    expect("notification conversation", 0, chat + ["--field", "sender=Bob", "--field", "group=1",
+                                                    "--field", "participants=Cara\nDan", "--field", "avatar^=png 64x64 ",
+                                                    "--field", "group_icon^=png 100x100 "])
+    expect("notification conversation's other avatar", 1, chat + ["--field", "avatar^=png 96x96 "], "avatar^=png")
     image = ["notification", log, "posted", "--key", "0|com.android.shell|2020|i|2000"]
     expect("notification image", 0, image + ["--field", "image_kind=1", "--field", "image_format=png",
                                              "--field", "image_width=144", "--field", "image_height=72",
@@ -552,6 +564,7 @@ def notifications(d: Path) -> None:
     expect("notification image not big enough", 1, image + ["--field", "image_size>=5000"])
     expect("notification image no number", 2, image + ["--field", "image_size<=many"])
     expect("notification range of a text", 1, image + ["--field", "title>=1"])
+    expect("notification prefix of a field it lacks", 1, image + ["--field", "avatar^="])
     expect("notification value", 0, ["notification-value", log, "posted", "--key", "0|com.android.shell|2020|i|2000",
                                       "--name", "image_id"], "0123456789abcdef0123456789abcdef")
     expect("notification value absent", 1, ["notification-value", log, "posted", "--key",

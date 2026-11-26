@@ -16,11 +16,19 @@
 // that many bytes of fields, each a 2-byte big-endian length and its UTF-8
 // bytes (an image's: its bytes); the first field names the message.
 //   helper -> host: hello <protocol> <version>; posted <key> <package>
-//   <app> <title> <text> <post time ms> <flags> [<image id> <image kind>]
-//   (helper version 2 on: the id of its image, "" for none, and where it
-//   comes from: large, sender, app or picture); image <id> <bytes> (a
+//   <app> <title> <text> <post time ms> <flags> [<image id> <image kind>
+//   [<sender> <avatar id> <conversation> <group> <group icon id>
+//   <conversation id> <participants>]] (helper version 2 on: the id of its
+//   image, "" for none, and where it comes from: large, sender, app or
+//   picture; version 6 on, a conversation's (Android's MessagingStyle; ""
+//   each for another notification): the name of the sender of its last
+//   message from another person, the id of that sender's avatar, the
+//   conversation's title, 1 for a group (else 0), the id of the group's
+//   icon, Android's id of the conversation (its shortcut's) and the other
+//   senders' names, one per line, at most 8); image <id> <bytes> (a
 //   PNG or JPEG of at most kMaxImage bytes, before the first post that
-//   names it on the connection; later posts name the id alone: the
+//   names it on the connection, as its image, avatar or group icon; later
+//   posts name the id alone: the
 //   helper remembers the last 16 ids it sent, the host keeps the last
 //   kImageCache it was sent or named, so it has each); removed <key> <reason>;
 //   synced <count> (the notifications Android showed at the connection
@@ -71,7 +79,7 @@ inline constexpr const char* kNotificationSocket = "virtualandroidnext.notificat
 // runtime's when its one APK file is the embedded APK byte for byte (its
 // SHA-256); any other (a newer versionCode, another signer's, other bytes
 // or splits) is replaced by it
-inline constexpr unsigned kNotificationHelperVersion = 5;
+inline constexpr unsigned kNotificationHelperVersion = 6;
 inline constexpr const char* kNotificationProtocol = "1";
 inline constexpr size_t kMaxFrame = 262144;
 inline constexpr size_t kMaxField = 65535;
@@ -79,6 +87,9 @@ inline constexpr size_t kMaxField = 65535;
 // ImageRules: it remembers half as many as sent)
 inline constexpr size_t kMaxImage = kMaxField;
 inline constexpr size_t kImageCache = 32;
+// A conversation's other senders a post names at most (the helper's
+// ConversationRules.MAX_PARTICIPANTS)
+inline constexpr size_t kMaxParticipants = 8;
 // posted's flags
 inline constexpr uint32_t kFlagSilent = 1;     // Android shows it without alerting
 inline constexpr uint32_t kFlagHistory = 2;    // it was there when the host connected
@@ -169,13 +180,22 @@ struct HelperMessage {
     std::string image_id;
     ImageKind image_kind = ImageKind::none;
     std::string data;
+    // Posted (helper version 6 on), a conversation's: its sender's name,
+    // avatar id, title, group flag, group icon id, Android's id of it and
+    // the other senders' names ("" none; an id that is no id: none)
+    std::string sender, avatar_id, conversation, group_icon_id, conversation_id;
+    bool group = false;
+    std::vector<std::string> participants;
 };
 // The frame's message; nullopt (with why) for an unknown one or one whose
 // fields are missing or not numbers where numbers belong, or an image
 // whose id is no hex id (16 to 64 digits) or whose bytes are no PNG or
 // JPEG of 1..kMaxImage bytes (extra trailing fields are a later protocol's
 // and ignored; a post's image fields that are not an id and a kind: the
-// post without an image)
+// post without an image; its conversation's fields are read only when all
+// seven are there, a group flag other than 0 or 1 is not one, and an
+// avatar or group icon id that is no id is none; at most kMaxParticipants
+// names, empty ones dropped)
 std::optional<HelperMessage> parse_helper_message(const std::vector<std::string>& fields, std::string* why);
 
 // ---- the helper in the guest ----
@@ -258,6 +278,12 @@ struct HostNotification {
     // cache resolves the post's id)
     std::string image, image_id;
     ImageKind image_kind = ImageKind::none;
+    // Posted, a conversation's: its sender, title, Android's id of it, the
+    // other senders (one per line), the group flag, and the sender's avatar
+    // and the group's icon with their ids (resolved as the image)
+    std::string sender, conversation, conversation_id, participants;
+    bool group = false;
+    std::string avatar, avatar_id, group_icon, group_icon_id;
 };
 
 // The mode a run applies (van/vm.h, enum van_vm_notifications)
@@ -283,8 +309,9 @@ enum class HelperLink {
 // turn-off in Android's Settings is told and a helper that is no longer
 // the embedded APK is replaced, the mode applied again, before the next
 // connection) and delivers its messages, each
-// post with its image from the channel's ImageCache (one the cache does
-// not have: the post without it, logged once per id; each image received
+// post with its image, avatar and group icon from the channel's
+// ImageCache (one the cache does not have: the post without it, logged
+// once per id; each image received
 // logged with its id, format, sides and size, never its pixels; a tap's
 // outcome logged with notification_key_label(), never the key).
 class GuestNotifications {
@@ -337,7 +364,8 @@ public:
         unsigned opens = 0;      // taps sent to the helper
         unsigned images = 0;     // images received
         unsigned imaged = 0;     // posts delivered with their image
-        unsigned unresolved = 0; // posts whose image the cache did not have
+        unsigned unresolved = 0; // images a post named that the cache did not have
+        unsigned avatars = 0;    // posts delivered with a conversation's avatar
     };
     Counts counts();
 

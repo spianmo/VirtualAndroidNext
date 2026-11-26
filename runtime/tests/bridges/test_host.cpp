@@ -156,6 +156,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1252,6 +1253,17 @@ const char* notification_kind(int32_t kind)
     }
 }
 
+// An icon's bytes as a recorded value: "none", "bad", or "png <w>x<h> <bytes>"
+std::string icon(const uint8_t* bytes, uint64_t size)
+{
+    if (!bytes || !size) return "none";
+    const auto info =
+        android::image_info(std::string_view(reinterpret_cast<const char*>(bytes), static_cast<size_t>(size)));
+    if (!info) return "bad";
+    return std::string(info->format == android::ImageInfo::Format::png ? "png " : "jpeg ") +
+           std::to_string(info->width) + "x" + std::to_string(info->height) + " " + std::to_string(size);
+}
+
 // On the runtime's thread that reads the helper's channel: recorded only
 void notification(void*, const van_vm_notification* n)
 {
@@ -1275,7 +1287,17 @@ void notification(void*, const van_vm_notification* n)
     }
     line += ",\"image_size\":" + std::to_string(n->image ? n->image_size : 0) + ",\"image_id\":" +
             json(n->image_id) + ",\"image_kind\":" + std::to_string(n->image_kind) + ",\"image_format\":\"" +
-            format + "\",\"image_width\":" + std::to_string(w) + ",\"image_height\":" + std::to_string(h) + "}";
+            format + "\",\"image_width\":" + std::to_string(w) + ",\"image_height\":" + std::to_string(h);
+    // a conversation's (the struct's size reaches them)
+    if (n->size >= offsetof(van_vm_notification, reserved3)) {
+        line += ",\"sender\":" + json(n->sender) + ",\"conversation\":" + json(n->conversation) +
+                ",\"conversation_id\":" + json(n->conversation_id) + ",\"participants\":" + json(n->participants) +
+                ",\"group\":" + std::to_string(n->conversation_flags & VAN_VM_NOTIFICATION_GROUP) +
+                ",\"avatar_id\":" + json(n->avatar_id) + ",\"avatar\":\"" + icon(n->avatar, n->avatar_size) +
+                "\",\"group_icon_id\":" + json(n->group_icon_id) + ",\"group_icon\":\"" +
+                icon(n->group_icon, n->group_icon_size) + "\"";
+    }
+    line += "}";
     {
         std::lock_guard lock(state().mu);
         state().lines.push_back(std::move(line));

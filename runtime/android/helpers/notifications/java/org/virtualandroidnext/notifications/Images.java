@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// A notification's image for the host (guest_notifications.h, the
-// protocol's "image"; the sizes and the bound: ImageRules): a big-picture
-// notification's picture (JPEG), else its large icon, else the sender's
-// avatar of a conversation's last message (MessagingStyle, API 30 on),
-// else the posting app's icon (an adaptive one drawn with its mask), each
+// A notification's images for the host (guest_notifications.h, the
+// protocol's "image"; the sizes and the bound: ImageRules). Its image: a
+// big-picture notification's picture (JPEG), else its large icon, else the
+// avatar of the sender of a conversation's last message from another person
+// (Conversation: MessagingStyle, API 30 on), else the posting app's icon (an
+// adaptive one drawn with its mask). A conversation's also: the sender's
+// avatar (its Person's icon, else one-to-one the large icon) and a group's
+// icon (the conversation's icon, else the large icon; ConversationRules),
+// each drawn once (one image can be several of them: one id). Each is
 // drawn into a bitmap of at most ImageRules' size and encoded (PNG for the
 // icons); the small icon (a status bar glyph) never, nor an Icon given as a
 // URI but by the system's provider (ImageRules.draws: the next source
@@ -12,11 +16,10 @@
 // ApplicationInfo Android puts into each notification's extras (so it needs
 // no visibility of the app), else from the package; it is kept per package
 // until the configuration changes. Anything that cannot be drawn or does
-// not fit gives none: the notification goes without an image.
+// not fit gives none: the notification goes without that image.
 package org.virtualandroidnext.notifications;
 
 import android.app.Notification;
-import android.app.Person;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
@@ -36,7 +39,6 @@ import android.service.notification.StatusBarNotification;
 
 import java.io.ByteArrayOutputStream;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 final class Images {
@@ -88,15 +90,55 @@ final class Images {
         appIcons.clear();
     }
 
-    /** The notification's image, or null */
-    Image of(StatusBarNotification sbn) {
+    /** A post's images: its image, a conversation's sender's avatar and
+     *  group's icon (each null: none) */
+    static final class Found {
+        Image image;
+        Image avatar;
+        Image groupIcon;
+    }
+
+    /** The notification's images (c: its conversation, null for none) */
+    Found of(StatusBarNotification sbn, Conversation c) {
         Notification n = sbn.getNotification();
         Bundle x = n.extras;
-        Image i = draw(picture(x), ImageRules.PICTURE);
-        if (i == null) i = draw(large(n), ImageRules.LARGE);
-        if (i == null) i = draw(sender(x), ImageRules.SENDER);
-        if (i == null) i = app(sbn.getPackageName(), x);
-        return i;
+        Found out = new Found();
+        // each source drawn once
+        Image large = null;
+        boolean largeDrawn = false;
+        Image person = null;
+        boolean personDrawn = false;
+        out.image = draw(picture(x), ImageRules.PICTURE);
+        if (out.image == null) {
+            large = draw(large(n), ImageRules.LARGE);
+            largeDrawn = true;
+            out.image = large;
+        }
+        if (out.image == null && c != null) {
+            person = draw(icon(c.senderIcon), ImageRules.SENDER);
+            personDrawn = true;
+            out.image = person;
+        }
+        if (out.image == null) out.image = app(sbn.getPackageName(), x);
+        if (c == null) return out;
+        if (!personDrawn) person = draw(icon(c.senderIcon), ImageRules.SENDER);
+        boolean hasLarge = largeDrawn ? large != null : hasLarge(n);
+        int a = ConversationRules.avatar(person != null, hasLarge, c.group);
+        Image conversationIcon = c.group ? draw(icon(c.icon), ImageRules.LARGE) : null;
+        int g = ConversationRules.groupIcon(conversationIcon != null, hasLarge, c.group);
+        if ((a == ConversationRules.LARGE || g == ConversationRules.LARGE) && !largeDrawn) {
+            large = draw(large(n), ImageRules.LARGE);
+        }
+        out.avatar = a == ConversationRules.PERSON ? person : a == ConversationRules.LARGE ? large : null;
+        out.groupIcon = g == ConversationRules.CONVERSATION ? conversationIcon
+                : g == ConversationRules.LARGE ? large : null;
+        return out;
+    }
+
+    /** The notification has a large icon (drawn or not) */
+    @SuppressWarnings("deprecation")
+    private static boolean hasLarge(Notification n) {
+        return n.getLargeIcon() != null || n.largeIcon != null;
     }
 
     // ---- the sources ----
@@ -113,19 +155,6 @@ final class Images {
         Source s = icon(n.getLargeIcon());
         if (s == null && n.largeIcon != null) s = bitmap(n.largeIcon);
         return s;
-    }
-
-    /** The avatar of the last message's sender (null for the user's own;
-     *  none before API 30, which has no public reader of the messages) */
-    private Source sender(Bundle x) {
-        if (x == null || Build.VERSION.SDK_INT < 30) return null;
-        Parcelable[] messages = parcelables(x, Notification.EXTRA_MESSAGES);
-        if (messages == null || messages.length == 0) return null;
-        List<Notification.MessagingStyle.Message> list =
-                Notification.MessagingStyle.Message.getMessagesFromBundleArray(messages);
-        if (list.isEmpty()) return null;
-        Person p = list.get(list.size() - 1).getSenderPerson();
-        return p == null ? null : icon(p.getIcon());
     }
 
     private Image app(String pkg, Bundle x) {
@@ -249,7 +278,7 @@ final class Images {
     // ---- the extras ----
 
     @SuppressWarnings("deprecation")
-    private static <T> T parcelable(Bundle x, String key, Class<T> type) {
+    static <T> T parcelable(Bundle x, String key, Class<T> type) {
         try {
             if (Build.VERSION.SDK_INT >= 33) return x.getParcelable(key, type);
             Object o = x.getParcelable(key);
@@ -261,7 +290,7 @@ final class Images {
     }
 
     @SuppressWarnings("deprecation")
-    private static Parcelable[] parcelables(Bundle x, String key) {
+    static Parcelable[] parcelables(Bundle x, String key) {
         try {
             if (Build.VERSION.SDK_INT >= 33) return x.getParcelableArray(key, Parcelable.class);
             return x.getParcelableArray(key);

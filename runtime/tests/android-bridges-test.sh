@@ -200,7 +200,17 @@
 #            the system's bitmap offload provider on API 37) as a JPEG of
 #            480 x 240,
 #            a conversation whose sender has no avatar with the app's
-#            icon; the first post's removal
+#            icon and its sender's name, without an avatar; the test's
+#            conversation poster (tests/bridges/poster, installed with its
+#            notification permission and uninstalled at the stage's end)
+#            through Android's MessagingStyle: one-to-one, its sender's name,
+#            its title empty, not a group, its shortcut id, the sender's
+#            bitmap icon as the avatar (a PNG) beside the large icon as the
+#            image (another id); a group, the last sender's name and avatar,
+#            the title, the group flag, the other sender, the large icon as
+#            the group's icon (the image's id), the user's own message not
+#            a participant; no sender's name in the runtime log or the
+#            helper's logcat; the first post's removal
 #            (snoozed: reason 18) too; a tap of the keyboard notification
 #            (van_vm_notification_open(), the host's open file) fires its
 #            content intent: Settings' physical keyboard page in front
@@ -2190,13 +2200,75 @@ notifications_logged() {
 		sed 's/^van-rt: /android-bridges-test: /'
 }
 
+# The test's conversation poster (tests/bridges/poster): its receiver's
+# broadcast with the mode (32: to a stopped package), its result checked
+poster() {
+	adb "am broadcast -n org.virtualandroidnext.poster/.Poster -f 32 --es mode $1" >"$out/poster-$1.txt"
+	grep -q "data=\"ok $1\"" "$out/poster-$1.txt" ||
+		fail "notifications: the poster's $1: $(tr '\n' ' ' <"$out/poster-$1.txt" | head -c 300)"
+}
+
+# Conversations (MessagingStyle) of an app's own: the sender's name and
+# avatar, the title, the group flag and icon, the other senders
+notification_conversations() {
+	local n0 uid one group image avatar icon
+	base64 -d "$here/bridges/poster/poster.apk.b64" >"$out/poster.apk"
+	timeout 150 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 120 \
+		push "$out/poster.apk" /data/local/tmp/poster.apk </dev/null >/dev/null 2>"$scratch/adb.err" ||
+		fail "the poster's push: $(tr '\n' ' ' <"$scratch/adb.err")"
+	adb 'pm install -g -r /data/local/tmp/poster.apk' >"$out/poster-install.txt"
+	grep -q '^Success' "$out/poster-install.txt" || fail "the poster's install: $(tr '\n' ' ' <"$out/poster-install.txt")"
+	uid=$(adb 'pm list packages -U org.virtualandroidnext.poster' | sed -n 's/^package:org\.virtualandroidnext\.poster uid:\([0-9]*\).*/\1/p')
+	[ -n "$uid" ] || fail "notifications: no uid of the poster"
+	one="0|org.virtualandroidnext.poster|1|null|$uid"
+	group="0|org.virtualandroidnext.poster|2|null|$uid"
+	# one-to-one: the sender's own picture the avatar, the large icon the image
+	n0=$(notification_calls)
+	poster one
+	await_notification "$n0" 30 posted --key "$one" --field package=org.virtualandroidnext.poster \
+		--field sender=VanAnn --field conversation= --field group=0 --field conversation_id=van-ann \
+		--field participants= --field 'avatar^=png ' --field image_kind=1 --field image_format=png \
+		--field group_icon=none
+	image=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted --key "$one" --name image_id)
+	avatar=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted --key "$one" --name avatar_id)
+	[ -n "$avatar" ] && [ "$avatar" != "$image" ] ||
+		fail "notifications: one-to-one: the avatar ($avatar) is not apart from the image ($image)"
+	grep -q "^van-rt: android: notifications: image $avatar: PNG " "$logs/runtime.log" ||
+		fail "notifications: the avatar's image line"
+	# a group: the last sender's avatar, the large icon the group's icon
+	n0=$(notification_calls)
+	poster group
+	await_notification "$n0" 30 posted --key "$group" --field sender=VanBob --field 'conversation=VAN group' \
+		--field group=1 --field participants=VanCara --field 'avatar^=png ' --field 'group_icon^=png ' \
+		--field image_kind=1
+	image=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted --key "$group" --name image_id)
+	avatar=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted --key "$group" --name avatar_id)
+	icon=$(python3 -I -B "$check" notification-value "$logs/kernel.log" posted --key "$group" --name group_icon_id)
+	[ "$icon" = "$image" ] && [ -n "$avatar" ] && [ "$avatar" != "$icon" ] ||
+		fail "notifications: a group: avatar $avatar, group icon $icon, image $image"
+	say "notifications: conversations: $(python3 -I -B "$check" notification "$logs/kernel.log" posted --key "$group" |
+		grep -o '"avatar": "[^"]*", "group_icon_id": "[^"]*", "group_icon": "[^"]*"')"
+	# no name in the logs (the logs name a key's package and hash)
+	grep -a -q -E 'VanAnn|VanBob|VanCara|VanMe' "$logs/runtime.log" &&
+		fail "notifications: a sender's name in the runtime log"
+	grep -a 'VanNotifications' "$logs/logcat.log" | grep -a -q -E 'VanAnn|VanBob|VanCara|VanMe' &&
+		fail "notifications: a sender's name in the helper's log"
+	# uninstalled: its notifications go with it
+	n0=$(notification_calls)
+	adb 'pm uninstall org.virtualandroidnext.poster; rm -f /data/local/tmp/poster.apk' >/dev/null
+	await_notification "$n0" 30 removed --key "$one"
+	await_notification "$n0" 30 removed --key "$group"
+	adb 'pm list packages org.virtualandroidnext.poster' | grep -q 'poster' && fail "notifications: the poster stayed"
+	return 0
+}
+
 stage_notifications() {
 	local n0 r0 i top
 	# installed and allowed once the boot completed
 	notifications_logged 'helper installed and allowed \(the guest.s data had none\)' 0 240
 	await_notification 0 120 state --field state=1
 	adb "pm list packages --show-versioncode $helper" >"$out/notification-helper-pm.txt"
-	grep -q "^package:$helper versionCode:5" "$out/notification-helper-pm.txt" ||
+	grep -q "^package:$helper versionCode:6" "$out/notification-helper-pm.txt" ||
 		fail "notifications: the helper is not installed ($(tr '\n' ' ' <"$out/notification-helper-pm.txt"))"
 	listener_lines on
 	python3 -I -B "$check" listener "$out/notification-listeners.txt" --allowed yes --user-set yes ||
@@ -2272,6 +2344,10 @@ stage_notifications() {
 	adb "cmd notification post -S messaging --conversation 'VAN chat' --message 'Ann:VAN hello' van_chat 'VAN chat'" >/dev/null
 	await_notification "$n0" 30 posted --key '0|com.android.shell|2020|van_chat|2000' --field image_kind=3 \
 		--field "image_id=$app_icon"
+	python3 -I -B "$check" notification "$logs/kernel.log" posted --key '0|com.android.shell|2020|van_chat|2000' \
+		--field 'sender=Ann' --field avatar=none --field avatar_id= --field 'conversation=VAN chat' --field group=0 \
+		>/dev/null || fail "notifications: the shell's conversation without its sender's name"
+	notification_conversations
 	for i in van_again van_icon van_uri van_picture van_chat; do
 		adb "cmd notification snooze --for 3600000 '0|com.android.shell|2020|$i|2000'" >/dev/null
 	done
@@ -2358,7 +2434,7 @@ stage_notifications() {
 	n0=$(notification_calls)
 	r0=$(wc -l <"$logs/runtime.log")
 	echo off >"$notifications_file"
-	notifications_logged 'helper version 5 uninstalled \(Android.s record of its access with it\)' "$r0" 120
+	notifications_logged 'helper version 6 uninstalled \(Android.s record of its access with it\)' "$r0" 120
 	await_notification "$n0" 30 state --field state=0
 	adb "pm list packages $helper" | grep -q "^package:$helper\$" && fail "notifications: off left the helper installed"
 	listener_lines off

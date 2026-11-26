@@ -271,7 +271,8 @@ the check passes, 1 when it fails, 2 on usage or an unreadable input.
         notification: <json>"), from the call after the first N on: one of
         that kind (posted, removed, synced, opened, state) with that key
         and each field at that value (NAME<=N and NAME>=N: a number at
-        most or at least N); prints it
+        most or at least N; NAME^=PREFIX: a value that begins so, such as
+        an avatar's "png 96x96"); prints it
     bridges-check.py notification-value <kernel.log> <kind> --key K --name NAME
         the field NAME of the host's last call of that kind and key
         (nothing printed, and a failure, without one)
@@ -2173,12 +2174,14 @@ def host_notifications(path: str) -> list[dict]:
     return out
 
 
-FIELD = re.compile(r"^(\w+)(<=|>=|=)(.*)$", re.S)
+FIELD = re.compile(r"^(\w+)(<=|>=|\^=|=)(.*)$", re.S)
 
 
 def field_matches(n: dict, name: str, op: str, value: str) -> bool:
     if op == "=":
         return str(n.get(name)) == value
+    if op == "^=":
+        return name in n and str(n.get(name)).startswith(value)
     got = n.get(name)
     if not isinstance(got, (int, float)) or isinstance(got, bool):
         return False
@@ -2190,8 +2193,8 @@ def check_notification(path: str, kind: str, key: str | None, fields: list[str],
     for f in fields:
         m = FIELD.match(f)
         if not m:
-            raise Usage(f"--field {f}: not NAME=VALUE, NAME<=N or NAME>=N")
-        if m.group(2) != "=":
+            raise Usage(f"--field {f}: not NAME=VALUE, NAME^=PREFIX, NAME<=N or NAME>=N")
+        if m.group(2) in ("<=", ">="):
             try:
                 float(m.group(3))
             except ValueError as e:

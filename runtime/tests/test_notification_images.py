@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """runtime-notification-images: the notification helper's image rules
 (runtime/android/helpers/notifications/.../ImageRules.java; the protocol's
-image, guest_notifications.h) and its writer's queue (Outbox.java) on a
-host's JVM: the helper's Wire.java, ImageRules.java and Outbox.java (no
-Android class in them) compiled with a JDK's javac (JAVA_HOME or PATH)
+image, guest_notifications.h), its writer's queue (Outbox.java) and a
+conversation's rules (ConversationRules.java) on a host's JVM: the
+helper's Wire.java, ImageRules.java, Outbox.java and ConversationRules.java
+(no Android class in them) compiled with a JDK's javac (JAVA_HOME or PATH)
 with notification_images/ImageRulesCheck.java and run (its checks: the
 sizes, the fit, the bound, the id, the ids sent against the host's cache,
-an image's frame, the icons drawn, the queue's bounds, a key's log label);
+one to three a post, an image's frame, the icons drawn, the queue's
+bounds, a key's log label, a conversation's sender, participants, group
+and images' sources);
 the id's oracle is
 hashlib's SHA-256 here. Skipped (77) without a JDK. Its limits agree with
 guest_notifications.h's (kMaxImage, kImageCache, the sizes).
@@ -56,9 +59,13 @@ def main() -> int:
     if re.search(r"\bkMaxImage = kMaxField;", header):
         max_image = number(r"\bkMaxField = (\d+);", header)
     cache = number(r"\bkImageCache = (\d+);", header)
+    participants = number(r"\bkMaxParticipants = (\d+);", header)
+    conversation = (JAVA / "ConversationRules.java").read_text(encoding="utf-8")
     sent = number(r"\bSENT = (\d+);", rules)
     for ok, what in ((max_image == 65535, f"kMaxImage {max_image} is one field (ImageRules.MAX_BYTES)"),
-                     (sent > 0 and cache >= 2 * sent, f"the host keeps {cache}, at least twice the helper's {sent}")):
+                     (sent > 0 and cache >= 2 * sent, f"the host keeps {cache}, at least twice the helper's {sent}"),
+                     (participants > 0 and number(r"\bMAX_PARTICIPANTS = (\d+);", conversation) == participants,
+                      f"kMaxParticipants {participants} is ConversationRules.MAX_PARTICIPANTS")):
         print(("ok   " if ok else "FAIL ") + what)
         if not ok:
             failures.append(what)
@@ -73,7 +80,7 @@ def main() -> int:
         try:
             c = subprocess.run([javac, "--release", "11", "-encoding", "UTF-8", "-Xlint:all,-options", "-Werror",
                                 "-d", str(out), str(JAVA / "Wire.java"), str(JAVA / "ImageRules.java"),
-                                str(JAVA / "Outbox.java"), str(CHECK)],
+                                str(JAVA / "Outbox.java"), str(JAVA / "ConversationRules.java"), str(CHECK)],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             print(f"FAIL javac did not finish within {TIMEOUT} s")

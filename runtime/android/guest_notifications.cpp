@@ -7,6 +7,7 @@
 #include <cstring>
 #include <random>
 #include <set>
+#include <tuple>
 #include <utility>
 
 namespace van::runtime::android {
@@ -358,6 +359,22 @@ std::optional<HelperMessage> parse_helper_message(const std::vector<std::string>
             if (const auto kind = image_kind_from(f[9])) {
                 m.image_id = f[8];
                 m.image_kind = *kind;
+            }
+        }
+        // a conversation's (helper version 6 on): all seven fields, or none
+        if (need(17) && (f[13] == "0" || f[13] == "1")) {
+            m.sender = f[10];
+            if (hex_id(f[11])) m.avatar_id = f[11];
+            m.conversation = f[12];
+            m.group = f[13] == "1";
+            if (hex_id(f[14])) m.group_icon_id = f[14];
+            m.conversation_id = f[15];
+            size_t at = 0;
+            while (at <= f[16].size() && m.participants.size() < kMaxParticipants) {
+                size_t end = f[16].find('\n', at);
+                if (end == std::string::npos) end = f[16].size();
+                if (end > at) m.participants.push_back(f[16].substr(at, end - at));
+                at = end + 1;
             }
         }
     } else if (t == "removed") {
@@ -944,6 +961,33 @@ bool GuestNotifications::channel(uint64_t generation)
             }
             if (!m->image_id.empty() && n.image.empty() && unresolved.insert(m->image_id).second) {
                 log("image " + m->image_id + " of a post not received: the post without it");
+            }
+            n.sender = m->sender;
+            n.conversation = m->conversation;
+            n.conversation_id = m->conversation_id;
+            for (const auto& name : m->participants) n.participants += (n.participants.empty() ? "" : "\n") + name;
+            n.group = m->group;
+            // the avatar and the group's icon from the cache as the image
+            for (auto [id, bytes, out_id] : {std::tuple{&m->avatar_id, &n.avatar, &n.avatar_id},
+                                             std::tuple{&m->group_icon_id, &n.group_icon, &n.group_icon_id}}) {
+                if (id->empty()) continue;
+                const std::string* got = images.get(*id);
+                if (got) {
+                    *bytes = *got;
+                    *out_id = *id;
+                } else {
+                    {
+                        std::lock_guard lock(mu_);
+                        counts_.unresolved++;
+                    }
+                    if (unresolved.insert(*id).second) {
+                        log("image " + *id + " of a post not received: the post without it");
+                    }
+                }
+            }
+            if (!n.avatar.empty()) {
+                std::lock_guard lock(mu_);
+                counts_.avatars++;
             }
             deliver(n);
             break;

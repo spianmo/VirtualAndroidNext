@@ -704,6 +704,45 @@ TEST(helper_messages_with_images)
 
 // ---- the guest's state ----
 
+TEST(helper_messages_with_a_conversation)
+{
+    std::string why;
+    const std::string a = "0123456789abcdef0123456789abcdef", g = "fedcba9876543210fedcba9876543210";
+    auto posted = [&](std::vector<std::string> extra) {
+        std::vector<std::string> f = {"posted", "k", "p", "A", "VAN group: Bob", "hi", "1", "0", a, "sender"};
+        f.insert(f.end(), extra.begin(), extra.end());
+        return parse_helper_message(f, &why);
+    };
+    // a group's (helper version 6): every field
+    auto m = posted({"Bob", a, "VAN group", "1", g, "shortcut-7", "Cara\nDan"});
+    REQUIRE(m);
+    CHECK(m->sender == "Bob" && m->avatar_id == a && m->conversation == "VAN group" && m->group &&
+          m->group_icon_id == g && m->conversation_id == "shortcut-7");
+    CHECK((m->participants == std::vector<std::string>{"Cara", "Dan"}));
+    CHECK(m->image_id == a && m->image_kind == ImageKind::sender);
+    // one-to-one, no avatar: none of its ids
+    m = posted({"Ann", "", "", "0", "", "", ""});
+    REQUIRE(m);
+    CHECK(m->sender == "Ann" && m->avatar_id.empty() && !m->group && m->group_icon_id.empty() &&
+          m->participants.empty());
+    // another notification's: empty fields
+    m = posted({"", "", "", "0", "", "", ""});
+    CHECK(m && m->sender.empty() && !m->group);
+    // an id that is no id: none; the post and the rest kept
+    m = posted({"Ann", "not-an-id", "", "0", "XYZ", "", ""});
+    CHECK(m && m->sender == "Ann" && m->avatar_id.empty() && m->group_icon_id.empty());
+    // a group flag other than 0 or 1, or fields missing: no conversation
+    m = posted({"Ann", a, "", "yes", "", "", ""});
+    CHECK(m && m->sender.empty() && m->avatar_id.empty() && !m->group);
+    m = posted({"Ann", a, "VAN group", "1", g, ""});
+    CHECK(m && m->sender.empty() && !m->group);
+    // empty names dropped, at most kMaxParticipants, later fields ignored
+    m = posted({"Bob", a, "T", "1", "", "", "\nC1\n\nC2\nC3\nC4\nC5\nC6\nC7\nC8\nC9\n", "a later field"});
+    REQUIRE(m);
+    CHECK(m->participants.size() == kMaxParticipants && m->participants.front() == "C1" &&
+          m->participants.back() == "C8");
+}
+
 TEST(helper_state_from_the_dump)
 {
     HelperState st;
@@ -866,8 +905,18 @@ TEST(helper_versions_and_signers)
         g.allowed = {kFull};
         g.user_set = {kFull};
         const auto r = g.boot(true);
-        CHECK(kNotificationHelperVersion == 5u);
+        CHECK(kNotificationHelperVersion == 6u);
         CHECK(r.outcome == Outcome::Installed && r.detail == "1" && g.ours());
+        CHECK(!allows(g.commands));
+    }
+    {
+        // version 5 (no conversation's fields), allowed: updated, still allowed
+        Guest g;
+        g.version = 5;
+        g.allowed = {kFull};
+        g.user_set = {kFull};
+        const auto r = g.boot(true);
+        CHECK(r.outcome == Outcome::Installed && r.detail == "5" && g.ours());
         CHECK(!allows(g.commands));
     }
     {
@@ -1367,6 +1416,64 @@ TEST(worker_posts_with_their_images)
         std::lock_guard lock(rig.mu);
         CHECK(posts(rig.got).back().image.empty());
     }
+    w.stop();
+}
+
+TEST(worker_posts_a_conversation_with_its_avatar)
+{
+    WorkerRig rig;
+    GuestNotifications w(rig.options(), NotificationMode::on);
+    w.ready();
+    REQUIRE(rig.wait([](const auto& g) { return WorkerRig::has_state(g, HelperLink::connected); }));
+    const std::string a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      g = "dddddddddddddddddddddddddddddddd";
+    const std::string avatar = png_head(96, 96, 500), large = png_head(144, 144, 700),
+                      group = png_head(100, 100, 600);
+    auto posts = [](const std::vector<HostNotification>& got) {
+        std::vector<HostNotification> out;
+        for (const auto& n : got) {
+            if (n.kind == HostNotification::Kind::Posted && n.package == "com.example.chat") out.push_back(n);
+        }
+        return out;
+    };
+    {
+        std::lock_guard lock(rig.helper.mu);
+        // one-to-one: the large icon the image, the sender's picture the avatar
+        rig.helper.to_host.push_back(encode_frame({"image", b, large}));
+        rig.helper.to_host.push_back(encode_frame({"image", a, avatar}));
+        rig.helper.to_host.push_back(encode_frame({"posted", "k1", "com.example.chat", "Chat", "Ann", "Hi",
+                                                   "1795663562562", "0", b, "large", "Ann", a, "", "0", "", "c-1",
+                                                   ""}));
+        // a group: its icon, the avatar named again (the cache has it)
+        rig.helper.to_host.push_back(encode_frame({"image", g, group}));
+        rig.helper.to_host.push_back(encode_frame({"posted", "k2", "com.example.chat", "Chat", "Team: Bob", "Yo",
+                                                   "1795663562563", "0", a, "sender", "Bob", a, "Team", "1", g, "",
+                                                   "Cara\nDan"}));
+        // an avatar never sent: the post without it
+        rig.helper.to_host.push_back(encode_frame({"posted", "k3", "com.example.chat", "Chat", "Eve", "Hey",
+                                                   "1795663562564", "0", "", "", "Eve",
+                                                   "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "", "0", "", "", ""}));
+    }
+    REQUIRE(rig.wait([&](const auto& got) { return posts(got).size() == 3; }));
+    {
+        std::lock_guard lock(rig.mu);
+        const auto p = posts(rig.got);
+        CHECK(p[0].image == large && p[0].image_kind == ImageKind::large && p[0].sender == "Ann" &&
+              p[0].avatar == avatar && p[0].avatar_id == a && !p[0].group && p[0].group_icon.empty() &&
+              p[0].conversation_id == "c-1" && p[0].participants.empty());
+        CHECK(p[1].image == avatar && p[1].avatar == avatar && p[1].group && p[1].conversation == "Team" &&
+              p[1].group_icon == group && p[1].group_icon_id == g && p[1].participants == "Cara\nDan");
+        CHECK(p[2].sender == "Eve" && p[2].avatar.empty() && p[2].avatar_id.empty());
+        CHECK(std::count_if(rig.logs.begin(), rig.logs.end(), [](const std::string& l) {
+                  return l.find("image eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee of a post not received") != std::string::npos;
+              }) == 1);
+        // no name in the log
+        CHECK(std::none_of(rig.logs.begin(), rig.logs.end(), [](const std::string& l) {
+            return l.find("Ann") != std::string::npos || l.find("Cara") != std::string::npos;
+        }));
+    }
+    const auto c = w.counts();
+    CHECK(c.images == 3 && c.avatars == 2 && c.unresolved == 1);
     w.stop();
 }
 

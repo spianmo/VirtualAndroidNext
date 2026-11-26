@@ -2,7 +2,8 @@
 //
 // runtime-notification-images' checks on a host's JVM
 // (test_notification_images.py compiles this with the helper's Wire.java,
-// ImageRules.java and Outbox.java, which use no Android class): the sizes
+// ImageRules.java, Outbox.java and ConversationRules.java, which use no
+// Android class): the sizes
 // tried and the fit (shape kept, never enlarged, a drawable without a size
 // square), the one-field bound, the image's id (the SHA-256 prefix the
 // script computes too: argument 1 its bytes' hex, argument 2 the id), the
@@ -13,11 +14,18 @@
 // provider) and the writer's queue (its bounds of count and bytes: 8 MiB
 // of image frames at most, the frames in order, the end after them); and
 // a notification key's log label (Wire.keyLabel: FNV-1a's test vector,
-// its package, never its tag).
+// its package, never its tag); a conversation's rules (the sender: the last
+// message from another person, the user's own told by key or name; the
+// other senders, each once, at most 8; a group, also by an old app's title;
+// the avatar and the group's icon from the person's icon, the large icon or
+// the conversation's icon; a name on one line, cut) and up to three ids a
+// post names against the host's cache.
 package org.virtualandroidnext.notifications;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 
@@ -38,6 +46,61 @@ public final class ImageRulesCheck {
         byte[] b = new byte[s.length() / 2];
         for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
         return b;
+    }
+
+    private static List<String> list(String... names) {
+        return new ArrayList<>(Arrays.asList(names));
+    }
+
+    /** ConversationRules: the sender, the participants, a group, the images' sources */
+    private static void conversations() {
+        // the sender: the last message from another person ("" the user's own)
+        check(ConversationRules.sender(list("Ann", "", "Bob", "")) == 2, "the sender: the last from another person");
+        check(ConversationRules.sender(list("", "")) == -1 && ConversationRules.sender(list()) == -1,
+                "only the user's own messages: no sender");
+        check(ConversationRules.isUser("", "k", "Me", "k") && ConversationRules.isUser(null, null, "Me", null),
+                "a message without a sender's name is the user's");
+        check(ConversationRules.isUser("Me", "u1", "Me", "u1") && !ConversationRules.isUser("Me", "u2", "Me", "u1"),
+                "the user told by the key where both have one");
+        check(ConversationRules.isUser("Me", null, "Me", "u1") && !ConversationRules.isUser("Ann", null, "Me", null),
+                "else by the name");
+        check(!ConversationRules.isUser("Ann", null, "", null), "a user without a name: nobody is the user");
+        // the other senders
+        check(ConversationRules.participants(list("Cara", "Bob", "", "Dan", "Cara", "Bob"), "Bob")
+                .equals(list("Cara", "Dan")), "the other senders: each once, the most recent first");
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 20; i++) many.add("P" + i);
+        List<String> eight = ConversationRules.participants(many, "P19");
+        check(eight.size() == ConversationRules.MAX_PARTICIPANTS && eight.get(0).equals("P18")
+                && eight.get(7).equals("P11"), "at most 8 other senders");
+        check(ConversationRules.joined(list("Cara", "Dan")).equals("Cara\nDan")
+                && ConversationRules.joined(list()).isEmpty(), "one name per line");
+        // a name: one line, cut
+        check(ConversationRules.name(" Ann\nB ").equals("Ann B") && ConversationRules.name(null).isEmpty(),
+                "a name on one line, trimmed");
+        StringBuilder longName = new StringBuilder();
+        for (int i = 0; i < 300; i++) longName.append('n');
+        check(ConversationRules.name(longName).length() == ConversationRules.MAX_NAME, "a name cut to 128");
+        // a group
+        check(ConversationRules.group(true, "", 36) && !ConversationRules.group(false, "T", 36),
+                "a group: Android's flag (API 28 on)");
+        check(ConversationRules.group(false, "T", 27) && !ConversationRules.group(true, "", 27),
+                "an app targeting API 27: a title of its own makes a group");
+        check(ConversationRules.group(true, "", 0), "no target known: Android's flag");
+        // the avatar and the group's icon
+        check(ConversationRules.avatar(true, true, false) == ConversationRules.PERSON
+                && ConversationRules.avatar(true, true, true) == ConversationRules.PERSON,
+                "the avatar: the sender's own picture first");
+        check(ConversationRules.avatar(false, true, false) == ConversationRules.LARGE,
+                "one-to-one without it: the large icon (the other person's)");
+        check(ConversationRules.avatar(false, true, true) == ConversationRules.NONE
+                && ConversationRules.avatar(false, false, false) == ConversationRules.NONE,
+                "a group's large icon is not the sender's; none without");
+        check(ConversationRules.groupIcon(true, true, true) == ConversationRules.CONVERSATION
+                && ConversationRules.groupIcon(false, true, true) == ConversationRules.LARGE
+                && ConversationRules.groupIcon(false, false, true) == ConversationRules.NONE,
+                "the group's icon: the conversation's, else the large icon");
+        check(ConversationRules.groupIcon(true, true, false) == ConversationRules.NONE, "one-to-one: no group icon");
     }
 
     public static void main(String[] args) {
@@ -110,6 +173,35 @@ public final class ImageRulesCheck {
         }
         check(named > 1000 && missing == 0, "every id a post names is in the host's cache of 32 (" + named
                 + " named, " + missing + " missing)");
+        // a post names up to three ids (its image, the avatar, the group's
+        // icon): their frames first, then the post, which the host resolves
+        host.clear();
+        ImageRules.Sent helper3 = new ImageRules.Sent(ImageRules.SENT);
+        named = 0;
+        missing = 0;
+        for (int i = 0; i < 20000; i++) {
+            List<String> ids = new ArrayList<>();
+            for (int k = 0; k < 3; k++) {
+                ids.add("j" + (r.nextInt(4) == 0 ? r.nextInt(300) : r.nextInt(30)));
+            }
+            List<String> known = new ArrayList<>();
+            for (String id : ids) {
+                if (helper3.use(id)) {
+                    known.add(id);
+                } else {
+                    host.put(id, Boolean.TRUE);  // its image frame
+                }
+            }
+            for (String id : ids) {
+                if (host.get(id) == null) {   // the post resolves each
+                    missing++;
+                } else if (known.contains(id)) {
+                    named++;
+                }
+            }
+        }
+        check(named > 1000 && missing == 0, "three ids a post: each in the host's cache of 32 (" + named
+                + " named, " + missing + " missing)");
         // the image's frame
         byte[] png = new byte[65535];
         png[0] = (byte) 0x89;
@@ -170,6 +262,7 @@ public final class ImageRulesCheck {
         } catch (InterruptedException e) {
             check(false, "interrupted");
         }
+        conversations();
         System.out.println(failures + " failures");
         System.exit(failures == 0 ? 0 : 1);
     }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- The bridges boot test's conversation poster (runtime/README.md, Host
+     bridges: notifications): a receiver that the test's am broadcast starts
+     and that posts MessagingStyle notifications through Android's own API,
+     one-to-one and a group, whose senders have bitmap icons (they stay
+     until the uninstall). Test-only: the bridges test installs it on its
+     fresh instance and uninstalls it after. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.virtualandroidnext.poster">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:label="VAN poster" android:hasCode="true">
+        <receiver android:name=".Poster" android:exported="true" />
+    </application>
+</manifest>

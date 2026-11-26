@@ -1449,9 +1449,12 @@ battery).
     is not read: the state unavailable), every notification Android shows
     at the connection (`posted` with the history flag), `synced <count>`,
     then each `posted <key> <package> <app> <title> <text> <post time>
-    <flags> <image id> <image kind>` (flags: silent, Android shows it
-    without alerting; history; alert once; helper version 1 sends no
-    image fields, which a post may lack) and `removed <key> <reason>`
+    <flags> <image id> <image kind> <sender> <avatar id> <conversation>
+    <group> <group icon id> <conversation id> <participants>` (flags:
+    silent, Android shows it without alerting; history; alert once; helper
+    version 1 sends no image fields and versions before 6 no
+    conversation's, which a post may lack: the seven are read together,
+    or none) and `removed <key> <reason>`
     (Android's `REASON_*`); `image <id> <bytes>` (one field of the image's
     bytes, at most 65535, `kMaxImage`; its id the first 16 bytes of its
     SHA-256 in hex) before the first post that names the id on the
@@ -1463,7 +1466,8 @@ battery).
     notification has of: a big-picture notification's picture (a JPEG of
     at most 480 px a side, else 320, quality 85; kind `picture`), its
     large icon (`large`), the avatar of the sender of a conversation's last
-    message (MessagingStyle, API 30 on; `sender`), the posting app's icon (`app`:
+    message from another person (MessagingStyle, API 30 on: Android's
+    public reader of its messages; `sender`), the posting app's icon (`app`:
     from the ApplicationInfo Android puts into the notification's
     extras, so no visibility of the app is needed, an adaptive icon drawn
     with its mask; kept per app until the configuration changes), each an
@@ -1475,7 +1479,25 @@ battery).
     `android` package's), never another app's provider or a `file:`
     (Android's `Icon` reads a URI on the listener's thread, with no
     deadline: the next source instead); none where it cannot be drawn or
-    does not fit. The helper
+    does not fit. A MessagingStyle notification's conversation fields
+    (API 30 on; empty for another notification, and for one with only the
+    user's own messages): the sender, the name of the last message's
+    sender that is not the user (a message without a sender, or the
+    user's Person, told by its key where both have one, else by its name,
+    is the user's own), on one line, at most 128 characters; its avatar,
+    the sender's Person's icon, else in a one-to-one conversation the
+    notification's large icon (Android's conversation layout shows it as
+    the conversation's picture); the conversation's title; the group flag
+    (`EXTRA_IS_GROUP_CONVERSATION`, or for an app that targets an API
+    before 28 a title of its own, `MessagingStyle.isGroupConversation()`'s
+    rule); a group's icon, the conversation's icon where the extras have
+    one (`android.conversationIcon`), else the large icon; the
+    notification's shortcut id; and the other senders of its current and
+    historic messages, each once, the most recent first, at most 8
+    (`kMaxParticipants`), one per line; the images drawn as icons with
+    the same rules (an image that is several of them is drawn and sent
+    once: one id). CallStyle's person and the people list
+    (`EXTRA_PEOPLE_LIST`) are not read. The helper
     queues at most 4096 frames or 8 MiB for the host (its writer thread
     started before the history goes): past that a host that stopped
     reading loses the connection. The worker checks an image's bytes (a PNG's
@@ -1516,7 +1538,13 @@ battery).
     van_vm_notification)` on the worker's thread (strings and the image
     valid during the call): kind `POSTED` (with its `image`, `image_size`,
     `image_id` and `image_kind`, enum `van_vm_notification_image`; NULL,
-    0, "" and none without one), `REMOVED`, `SYNCED` (a host's copy of another
+    0, "" and none without one; a conversation's `sender`,
+    `conversation`, `conversation_id`, `participants`, `avatar`,
+    `avatar_size`, `avatar_id`, `group_icon`, `group_icon_size`,
+    `group_icon_id` and `VAN_VM_NOTIFICATION_GROUP` in
+    `conversation_flags`, each from the channel's cache as the image, "",
+    NULL and 0 without; appended to the struct, whose `size` says which
+    fields a host may read, the ABI version unchanged), `REMOVED`, `SYNCED` (a host's copy of another
     key is gone), `OPENED` (`van_vm_notification_open()`'s outcome) or
     `STATE` (`van_vm_notifications_state`: none, connected, connecting,
     revoked, unavailable, with a detail). `van_vm_notification_open(key)`
@@ -1527,8 +1555,8 @@ battery).
     notifications: on|off|untouched` at each init and `android:
     notifications: ...` lines (the helper's outcome, `state <state>`,
     `channel up (<n> shown)`, `channel ended (...)`, `open <package>
-    #<hash>: <result>`, `image <id>: ...`); no notification's content and
-    no key (a key's tag is the posting app's own string, so the helper's
+    #<hash>: <result>`, `image <id>: ...`); no notification's content, no
+    name of a conversation and no key (a key's tag is the posting app's own string, so the helper's
     logcat, the runtime's and the app's logs name a key by its package and
     the 8 hex digits of its FNV-1a, `notification_key_label()`).
 - Threads: the callbacks run on the pipe services' thread with the pipe
@@ -1821,7 +1849,20 @@ multiplier) and SELinux enforcing, and checks with the guest's tools
   (`-S bigpicture`, 800 x 400, which Android 17 hands over as a URI of
   its bitmap offload provider) as a
   JPEG of 480 x 240, a conversation (`-S messaging`, its sender without an
-  avatar) with the app's icon; the first post's removal (`cmd
+  avatar) with the app's icon, its sender's name and no avatar; the test's
+  conversation poster (`tests/bridges/poster`, a receiver that `am
+  broadcast` starts, built by its `build-poster.py` with the helper's
+  pinned toolchain, installed with `pm install -g` and uninstalled at the
+  end, its notifications removed with it) through Android's
+  `MessagingStyle`: one-to-one (its sender's
+  Person with a bitmap icon, a large icon, a shortcut id): the sender's
+  name, no title, not a group, the shortcut id, the avatar a PNG apart
+  from the image (the large icon, another id); a group (a sender without
+  an icon, one of the user's own, then a sender with a bitmap icon, a
+  large icon): the last sender's name and avatar, the title, the group
+  flag, the other sender alone as a participant, the large icon as the
+  group's icon (the image's id); no sender's name in the runtime log or
+  the helper's logcat; the first post's removal (`cmd
   notification snooze`: reason 18); a tap of the keyboard notification
   (the synthetic host's open file, as `van_vm_notification_open()`
   asks): `opened ... sent`, its removal with reason 10 (the auto-cancel),
@@ -1945,7 +1986,10 @@ written out by hand; split byte by byte and joined; a length of 0 or
 past 256 KiB, a field past its frame refused; a field cut at a UTF-8
 character's start), the helper's messages (each kind; missing fields
 and numbers refused, a later protocol's extra fields ignored; a post's
-image id and kind, those that are not one ignored; an image refused
+image id and kind, those that are not one ignored; a conversation's
+fields, a group's and one-to-one, read only all together with a group
+flag of 0 or 1, an id that is no id none, empty names dropped and at
+most 8 kept; an image refused
 without a hex id or with bytes that are no PNG or JPEG of at most 65535
 bytes), images' formats and sides (a PNG's IHDR; a JPEG's frame header
 past other segments, a DHT and fill bytes; truncated, zero, oversized and
@@ -1978,7 +2022,9 @@ once and on installing it again,
 untouched doing nothing, failed reads giving up, another protocol not
 read, a stop within 1 s and nothing delivered after it, posts with their
 images: sent once and named, one never sent going without and logged
-once, each image's log line, a new connection's cache empty) and the adb
+once, each image's log line, a new connection's cache empty; a
+conversation's avatar and group icon from the cache, one never sent
+going without, no name in the log) and the adb
 service stream (`ServiceSession`'s messages; `guest_service_stream()`
 both ways over a guest's vsock driver with a scripted adbd and helper,
 refused at once where nothing listens, cancelled within its slice);
@@ -2010,7 +2056,9 @@ plan line, the radio HAL restarted, a line it could not parse, an ANR
 or a tombstone); `runtime-bleprobe` (tooling) the probe's generated APK:
 the APK its digests name, of the sources they name, a zip with its
 manifest (package, Bluetooth permissions, instrumentation) and its dex,
-signed; `runtime-vm-host` (unit) checks `copy_host()` (version
+signed; `runtime-poster` (tooling) the conversation poster's generated
+APK the same way (its manifest's package, POST_NOTIFICATIONS and
+receiver; every entry stored); `runtime-vm-host` (unit) checks `copy_host()` (version
 1's struct without `vibrate`, version 2's without `fingerprint_request`,
 version 3's without `keyboard`, a keyboard past the guest's refused,
 version 4's without `bluetooth`, a `bluetooth` of 2 or of 1 without its
@@ -2227,13 +2275,19 @@ sources or the generator is followed by the generator and, so that guests with t
 helper get the new one, by a higher versionCode and
 `kNotificationHelperVersion` (the Java side's `VERSION`).
 `runtime-notification-images` (tooling) compiles the helper's `Wire.java`,
-`ImageRules.java` and `Outbox.java` (they use no Android class) with a
+`ImageRules.java`, `Outbox.java` and `ConversationRules.java` (they use
+no Android class) with a
 JDK's javac and runs `tests/notification_images/ImageRulesCheck.java` on
 the host's JVM: the sizes tried and the fit, the one-field bound, the id
 against Python's SHA-256, the ids sent against a model of the worker's
-cache of 32 (each id a post names is there), an image's frame, the icons
-drawn (one given as a URI only as `content:` of the system's provider)
-and the writer's queue (8 MiB or 4096 frames at most, in order); and that `kMaxImage` and `kImageCache` agree with the
+cache of 32 (each id a post names is there, also with three ids a post),
+an image's frame, the icons
+drawn (one given as a URI only as `content:` of the system's provider),
+the writer's queue (8 MiB or 4096 frames at most, in order) and a
+conversation's rules (the sender, the user's own messages, the other
+senders, a group, the avatar's and the group icon's sources, a name's
+line and length); and that `kMaxImage`, `kImageCache` and
+`kMaxParticipants` agree with the
 Java side; skipped without a JDK (the build server has none).
 `runtime-notification-helper-api` (tooling) compiles the helper's sources
 against the SDK's platform 36 (the pinned one, else the newest from 36 on) and runs `api_problems()` on

@@ -6,9 +6,11 @@
 // is connected the channel listens, and to the host connected there it
 // sends a hello, every notification Android shows (with the history flag),
 // "synced", then each one posted and removed, each post with its image
-// (Images: the picture, large icon, sender's avatar or app's icon, an
-// "image" frame before the first post that names it on the connection,
-// later ones naming its id alone). It passes on only what
+// (Images: the picture, large icon, sender's avatar or app's icon) and a
+// conversation's fields (Conversation: the sender's name and avatar, the
+// conversation's title, a group's flag and icon, its id and the other
+// senders), each image an "image" frame before the first post that names
+// it on the connection, later ones naming its id alone. It passes on only what
 // Android gives a listener (an app or channel the user blocked posts
 // nothing; Android may redact what it keeps from untrusted listeners), and
 // skips what is no message: ongoing and foreground-service notifications,
@@ -45,7 +47,7 @@ public final class NotificationsListener extends NotificationListenerService imp
     /** The protocol's version (guest_notifications.h, kNotificationProtocol) */
     static final String PROTOCOL = "1";
     /** The manifest's versionCode (guest_notifications.h, kNotificationHelperVersion) */
-    static final int VERSION = 5;
+    static final int VERSION = 6;
     static final int MAX_TITLE = 256;
     static final int MAX_TEXT = 2048;
     static final int MAX_LABEL = 128;
@@ -102,14 +104,14 @@ public final class NotificationsListener extends NotificationListenerService imp
     // the images the connected client was sent (a new client: none)
     private ImageRules.Sent sent = new ImageRules.Sent(ImageRules.SENT);
 
-    /** posted's fields and its image (null: none) */
+    /** posted's fields and its images (null: none) */
     private static final class Post {
         final String[] fields;
-        final Images.Image image;
+        final Images.Image[] images;
 
-        Post(String[] fields, Images.Image image) {
+        Post(String[] fields, Images.Image... images) {
             this.fields = fields;
-            this.image = image;
+            this.images = images;
         }
     }
 
@@ -296,22 +298,38 @@ public final class NotificationsListener extends NotificationListenerService imp
         return o.toBundle();
     }
 
-    /** A post to the client: its image first where the client was not sent it */
+    /** A post to the client: its images first where the client was not sent them */
     private void send(Channel.Client c, Post p) {
-        if (p.image != null && !sent.use(p.image.id)) {
-            c.send(Wire.frame(ImageRules.ascii("image"), ImageRules.ascii(p.image.id), p.image.bytes));
+        for (Images.Image i : p.images) {
+            if (i != null && !sent.use(i.id)) {
+                c.send(Wire.frame(ImageRules.ascii("image"), ImageRules.ascii(i.id), i.bytes));
+            }
         }
         c.send(Wire.frame(p.fields));
     }
 
-    /** The notification's image; none where it fails */
-    private Images.Image image(StatusBarNotification sbn) {
+    /** The notification's images; none where it fails */
+    private Images.Found images(StatusBarNotification sbn, Conversation conversation) {
         try {
-            return images.of(sbn);
+            return images.of(sbn, conversation);
         } catch (RuntimeException | OutOfMemoryError e) {
             Log.w(Channel.TAG, "an image of " + sbn.getPackageName() + ": " + e);
+            return new Images.Found();
+        }
+    }
+
+    /** The notification's conversation (Conversation); none where it fails */
+    private static Conversation conversation(StatusBarNotification sbn) {
+        try {
+            return Conversation.of(sbn.getNotification());
+        } catch (RuntimeException e) {
+            Log.w(Channel.TAG, "a conversation of " + sbn.getPackageName() + ": " + e);
             return null;
         }
+    }
+
+    private static String id(Images.Image i) {
+        return i == null ? "" : i.id;
     }
 
     /** posted's fields and image, or null for one not to pass on (its entry kept for a tap) */
@@ -337,10 +355,15 @@ public final class NotificationsListener extends NotificationListenerService imp
         }
         if ((n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0) flags |= ALERT_ONCE;
         entries.put(sbn.getKey(), new Entry(n.contentIntent, (n.flags & Notification.FLAG_AUTO_CANCEL) != 0));
-        Images.Image image = image(sbn);
+        Conversation c = conversation(sbn);
+        Images.Found found = images(sbn, c);
+        Images.Image image = found.image;
         return new Post(new String[] {"posted", sbn.getKey(), pkg, label(pkg), title, body,
-                Long.toString(sbn.getPostTime()), Integer.toString(flags), image == null ? "" : image.id,
-                image == null ? "" : image.kind}, image);
+                Long.toString(sbn.getPostTime()), Integer.toString(flags), id(image), image == null ? "" : image.kind,
+                c == null ? "" : c.sender, id(found.avatar), c == null ? "" : c.title,
+                c != null && c.group ? "1" : "0", id(found.groupIcon), c == null ? "" : c.id,
+                c == null ? "" : ConversationRules.joined(c.participants)},
+                image, found.avatar, found.groupIcon);
     }
 
     private static String text(Bundle x, String key, int max) {

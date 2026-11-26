@@ -834,6 +834,10 @@ van_add_python_test(NAME runtime-bridges-check SUITE tooling TIMEOUT 120
 # APK of its sources, whole and signed
 van_add_python_test(NAME runtime-bleprobe SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bleprobe.py")
+# The bridges boot test's conversation poster (tests/bridges/poster): the
+# generated APK of its sources, whole, stored and signed
+van_add_python_test(NAME runtime-poster SUITE tooling TIMEOUT 60
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_poster.py")
 
 # The board boot test (kernel/tests/run-boot-test.sh --suite board): the
 # kernel drives the runtime's devices through stock drivers, with userspace

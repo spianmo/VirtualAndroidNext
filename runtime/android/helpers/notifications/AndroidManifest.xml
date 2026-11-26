@@ -14,8 +14,8 @@
      launcher shows (no permission). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.virtualandroidnext.notifications"
-    android:versionCode="5"
-    android:versionName="5">
+    android:versionCode="6"
+    android:versionName="6">
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

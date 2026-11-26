@@ -1278,6 +1278,17 @@ void deliver_notification(const van::runtime::android::HostNotification& n)
     v.image_size = n.image.size();
     v.image_id = n.image_id.c_str();
     v.image_kind = static_cast<uint32_t>(n.image_kind);
+    v.sender = n.sender.c_str();
+    v.conversation = n.conversation.c_str();
+    v.conversation_id = n.conversation_id.c_str();
+    v.participants = n.participants.c_str();
+    v.avatar = n.avatar.empty() ? nullptr : reinterpret_cast<const uint8_t*>(n.avatar.data());
+    v.avatar_size = n.avatar.size();
+    v.avatar_id = n.avatar_id.c_str();
+    v.group_icon = n.group_icon.empty() ? nullptr : reinterpret_cast<const uint8_t*>(n.group_icon.data());
+    v.group_icon_size = n.group_icon.size();
+    v.group_icon_id = n.group_icon_id.c_str();
+    v.conversation_flags = n.group ? VAN_VM_NOTIFICATION_GROUP : 0u;
     p.notif_fn(p.notif_opaque, &v);
 }
 
