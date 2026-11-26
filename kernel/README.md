@@ -15,8 +15,9 @@ references. It boots a static busybox `/init` and runs the Android 37
 image's toybox and mksh. With `android.fragment` it has the Android kernel
 features that need no device bus: binder (binderfs, and the misc devices of
 `binder.misc_devices=1`), ashmem, the BPF JIT facade, the module sink, the
-tagged-address ABI, dm-default-key, dm-bow, dm-user, xt_quota2 and the
-compat mmap randomization sysctl of Android 9 to 13's init. With
+tagged-address ABI, dm-default-key, dm-bow, dm-user, xt_quota2, the
+compat mmap randomization sysctl of Android 9 to 13's init and the
+fs-verity keyring of Android 13's odsign. With
 `board.fragment` it links the device runtime (`runtime/`),
 boots from the device tree of the runtime's ranchu board (`vanrt=`) and
 drives its devices through stock drivers. With `freestanding.fragment` it
@@ -650,8 +651,8 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   (`--android`, implied by `--android-sysroot` and the android suite) also
   `android-toybox-uname android-toybox-ls android-toybox-sha256sum
   android-mksh`, in the android suite then `mount-cgroup2 mount-binderfs
-  config binder ashmem bpf bpf-android module tagged dm misc
-  android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
+  config binder ashmem bpf bpf-android module tagged dm misc mmap-rnd
+  quota2 fsverity-keyring android-bionic`, in the board suite `board k4-peripherals k4-cmdline k4-pipe
   k4-sync k4-aspace k4-aspace-shared k4-aspace-renderer k4-vsock k4-input
   k4-battery k4-rtc k4-ports k4-adb k4-dmesg`, then `all-passed
   poweroff`. The board suite's kernel log ends after the board's console
@@ -775,7 +776,9 @@ python3 -I -B kernel/scripts/check-cpu-profile.py      # any host
   (cpuset, cpu, io, memory, pids) and `cgroup.freeze`), `mmap-rnd`
   (`vm.mmap_rnd_compat_bits` beside `vm.mmap_rnd_bits`, 16 taken and read
   back, 10 and 17 refused), `quota2` (the `quota2` match of the IPv4 and
-  IPv6 tables, `/proc/net/xt_quota`), then toybox and mksh of `/android` in a chroot on
+  IPv6 tables, `/proc/net/xt_quota`), `fsverity-keyring` (the `.fs-verity`
+  keyring of `FS_VERITY_BUILTIN_SIGNATURES` in `/proc/keys`,
+  `fs.verity.require_signatures` 0), then toybox and mksh of `/android` in a chroot on
   binderfs and ashmem; linker64's missing-configuration warning is the only
   stderr output allowed. `k3tagged` passes unchanged on a native arm64
   Linux host; `k3dm`'s oracle is dm-crypt; `k3bpf` checks
@@ -1146,6 +1149,21 @@ them is `arch/um/include/shared/um_engine.h`.
   quotas, its counters in `/proc/net/xt_quota/<name>`; Android 13's netd
   sets its global alert with it, which fails without it and ends
   system_server.
+- fs-verity built-in signatures (`FS_VERITY_BUILTIN_SIGNATURES`, which
+  selects the system data verification: asymmetric keys, X.509, PKCS#7,
+  RSA): the `.fs-verity` keyring, where Android 13's odsign adds its key
+  with `fsverity_init` (without it odsign ends at once and odrefresh does
+  not check the boot artifacts); `fs.verity.require_signatures` stays 0,
+  so files without a signature open as before.
+- The release: `uname -r` is the version (`6.18.64`); the early parameter
+  `uts_release_suffix=<suffix>` appends `<suffix>` to the release that
+  `uname()` and `/proc/sys/kernel/osrelease` report (the banner and the
+  modules' version magic keep it plain). The images library's profiles of
+  Android 13 and 14 pass `-mainline`: their libvintf skips the kernel
+  requirements of a mainline kernel, which list no 6.18 (without it
+  system_server shows its "internal problem with your device" dialog at
+  every boot). The common steps' `uname` check requires the suffix of the
+  command line, or none.
 - Device mapper (android.fragment): `default-key` (blk-crypto with the
   crypto API fallback, `aes-xts-plain64` and Adiantum, 512 or 4096-byte
   sectors with `iv_large_sectors`), `bow` (`/sys/block/dm-N/bow/state`

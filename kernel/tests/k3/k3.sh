@@ -17,7 +17,7 @@ k3_config_ok() {
 	for o in ANDROID_BINDER_IPC ANDROID_BINDERFS ASHMEM BPF_JIT BPF_JIT_FACADE MODULES \
 		 VAN_MODULE_SINK UML_ARM64_TAGGED_ADDR_ABI DM_DEFAULT_KEY DM_BOW DM_USER \
 		 BT BT_BREDR BT_LE BT_HCIVHCI MAC80211_HWSIM \
-		 NETFILTER_XT_MATCH_QUOTA2 NETFILTER_XT_MATCH_QUOTA2_LOG; do
+		 NETFILTER_XT_MATCH_QUOTA2 NETFILTER_XT_MATCH_QUOTA2_LOG FS_VERITY_BUILTIN_SIGNATURES; do
 		zcat /proc/config.gz | grep -qx "CONFIG_$o=y" ||
 			{ echo "config: CONFIG_$o is not y"; return 1; }
 	done
@@ -66,6 +66,17 @@ k3_quota2_ok() {
 	return $r
 }
 check quota2 k3_quota2_ok
+
+# the .fs-verity keyring (FS_VERITY_BUILTIN_SIGNATURES), where Android 13's
+# odsign adds its key, and fs.verity.require_signatures off
+k3_fsverity_ok() {
+	r=0
+	grep -q ' keyring *\.fs-verity: ' /proc/keys || { echo "fsverity: no .fs-verity keyring"; cat /proc/keys; r=1; }
+	[ "$(cat /proc/sys/fs/verity/require_signatures 2>/dev/null)" = 0 ] ||
+		{ echo "fsverity: require_signatures is not 0"; r=1; }
+	return $r
+}
+check fsverity-keyring k3_fsverity_ok
 
 # The image's toybox and mksh (bionic, through its linker64) in a chroot to
 # /android, on binderfs, ashmem and the rest of the Android kernel

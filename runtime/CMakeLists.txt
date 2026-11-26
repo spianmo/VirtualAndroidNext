@@ -860,11 +860,13 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
         RESOURCE_LOCK van-kernel-work)
     # on 4 vCPUs (SMP), with spaces in the path of every file of a run (the
     # option file on the kernel's command line, the disk, the console file),
-    # and the goldfish pipe's misc device under the name API 28-33 open
+    # the goldfish pipe's misc device under the name API 28-33 open and the
+    # release suffix of API 33 and 34 (kernel/README.md)
     van_add_test(NAME runtime-board-boot-freestanding-smp SUITE integration TIMEOUT 1800
         COMMAND bash "${PROJECT_SOURCE_DIR}/kernel/tests/run-boot-test.sh"
             --work "${VAN_KERNEL_WORK}" --refresh --runs 3 --suite board --freestanding
-            --host-page 16384 --vcpus 4 --append goldfish_pipe_dprctd.device_name=goldfish_pipe
+            --host-page 16384 --vcpus 4
+            --append "goldfish_pipe_dprctd.device_name=goldfish_pipe uts_release_suffix=-mainline"
             --scratch "${CMAKE_BINARY_DIR}/test-scratch/runtime-board-boot-freestanding-smp/with spaces"
         REQUIRES "${VAN_KERNEL_WORK}"
         RESOURCE_LOCK van-kernel-work)
