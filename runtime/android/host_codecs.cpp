@@ -160,12 +160,7 @@ HostCodecs::~HostCodecs()
 {
     // no request runs any more (finish_host_codecs() keeps the object else)
     service_->close_all();
-    if (stop_uploads(kUploadWaitMs)) {
-        if (thread_.joinable()) thread_.join();
-    } else if (thread_.joinable()) {
-        // in the renderer: it ends on its own, with the state it shares
-        thread_.detach();
-    }
+    stop_uploads(kUploadWaitMs);
 }
 
 bool HostCodecs::stop_uploads(uint32_t wait_ms)
@@ -186,6 +181,14 @@ bool HostCodecs::stop_uploads(uint32_t wait_ms)
         exited = up_->cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] { return up_->exited; });
     }
     log_->close();
+    if (thread_.joinable()) {
+        if (exited) {
+            thread_.join();
+        } else {
+            // in the renderer: it ends on its own, with the state it shares
+            thread_.detach();
+        }
+    }
     return exited;
 }
 
@@ -333,7 +336,7 @@ void finish_host_codecs(std::unique_ptr<HostCodecs> codecs, bool detached, const
         codecs.reset();
         return;
     }
-    codecs->stop_uploads(0);
+    codecs->stop_uploads(HostCodecs::kUploadWaitMs);
     if (log) {
         log("android: host video decoding: a request still runs after the device's 2 s; the decoders stay until "
             "the process ends");

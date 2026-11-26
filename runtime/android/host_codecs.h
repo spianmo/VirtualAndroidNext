@@ -55,10 +55,7 @@ public:
 
     HostCodecs(const HostCodecsPlan& plan, UpdateLookup update, LogFn log);
     // Only once no request of the service runs (finish_host_codecs()):
-    // the decoders go, then the uploads end (stop_uploads()); the upload
-    // thread is joined if it ends within kUploadWaitMs, else it is left
-    // to end on its own (then it uses only state it shares, and logs and
-    // renders nothing more)
+    // the decoders go, then the uploads end (stop_uploads(kUploadWaitMs))
     ~HostCodecs();
     HostCodecs(const HostCodecs&) = delete;
     HostCodecs& operator=(const HostCodecs&) = delete;
@@ -71,8 +68,10 @@ public:
     std::string report() const;
     // The uploads end: pictures queued are dropped (never written), later
     // ones refused, and nothing more is logged (the service's lines
-    // neither). Waits at most wait_ms for the upload thread to end; false
-    // if it still runs then (in the renderer). Any thread, more than once.
+    // neither). Waits at most wait_ms for the upload thread to end, then
+    // joins it; false if it still runs then (in the renderer: it is left
+    // to end on its own, with only the state it shares). One thread at a
+    // time; a later call waits for nothing.
     bool stop_uploads(uint32_t wait_ms);
 
     uint64_t uploads() const;
@@ -97,7 +96,7 @@ private:
 // go. If a request still runs in the service (not detached), the object
 // stays for the process's life instead, on purpose (the request uses it;
 // destroying it would wait for that request without bound): its uploads
-// end and it logs nothing more.
+// end (at most kUploadWaitMs) and it logs nothing more.
 void finish_host_codecs(std::unique_ptr<HostCodecs> codecs, bool detached, const HostCodecs::LogFn& log);
 // Objects finish_host_codecs() kept (tests)
 size_t host_codecs_kept();
