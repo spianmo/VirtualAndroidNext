@@ -124,7 +124,10 @@ Save uses, the sheet's sentences for the library's errors, and the grow
 through the model on a prepared synthetic instance: refused while a run's
 lock holds the disk, rounded up to a whole MiB and measured with its
 pending grow, kept by a prepare, retry and cancel busy under the lock,
-then retried and cancelled, a Play Store image refused),
+grow, retry and cancel busy while another holder has the instance's lock
+(a snapshot operation, a prepare, a start), then retried and cancelled, a
+Play Store image refused; the sheet's words for a busy refusal while a
+snapshot of the device is taken or restored),
 `CatalogModelTests`' support reasons (each kind of the fixture's said in
 the app's words), `DeviceSnapshotsTests` (a device's snapshots through
 `DeviceSnapshots` on the synthetic image: taken with the date as the
@@ -141,7 +144,10 @@ instance's lock as the runtime does: take and restore stop it once and
 wait for the stop, a guest of another device is left alone, one that does
 not stop fails the take in the app's words, and too little free space,
 another revision and a damaged snapshot are refused before the stop, with
-Android still running; the listing's free space and the low-space
+Android still running; a pending storage resize refusing take and restore
+in the app's words before the stop, with Android running and stopped, the
+device, its grow and its snapshots unchanged, both working again once the
+resize is cancelled; the listing's free space and the low-space
 warning), `InstallPipelineTests`' device tests (a device's RAM in
 boot.json, its vCPUs over `-VANVcpus`, its backup flag on the instance,
 Erase, the opening tab's image before a silent repository's fetch ends;
@@ -1592,7 +1598,11 @@ the grow while no resize ran, and the copy from before the grow is
 deleted); the sheet says that the copy is kept until the resize applies
 or is cancelled and takes more space as Android changes its data. Retry
 and cancel are off while Android runs; the library's errors show in the
-sheet in the app's language (`StorageResize.message`).
+sheet in the app's language (`StorageResize.message`): a grow, retry or
+cancel it refuses as busy while a snapshot of the device is taken or
+restored (the instance's lock) says "A snapshot of this device is being
+taken or restored. Try again once it has finished." While a resize is
+pending, snapshots are neither taken nor restored (below).
 
 The Snapshots sheet (`SnapshotsSheet`, `Model/DeviceSnapshots.swift`)
 holds cold snapshots of the device's storage (images/README.md,
@@ -1600,15 +1610,17 @@ Snapshots: its userdata, cache and metadata disks and its serial number,
 as Android left them at a stop; restored, Android starts from them as
 after a stop):
 
-- Take asks for a name, the date and time by default. First the free
-  space is checked: a volume that clones (APFS, every iPhone) needs 512
+- Take asks for a name, the date and time by default. First no resize of
+  the device's storage may be pending (`DeviceSnapshots.growPending`, the
+  images library's record of the grow; images/README.md, Snapshots), then
+  the free space is checked: a volume that clones (APFS, every iPhone) needs 512
   MiB free beside the snapshot, which takes no space when taken; one that
   copies needs the device's data besides. Then, while Android runs this
   device, Take stops it and waits for it, up to 60 s: Stop's power cut,
   which the question says (what apps have not saved yet is lost, from the
   device and from the snapshot; to keep it, power Android off from its own
-  power menu first, Hold the power key). A refusal of the space leaves
-  Android running. Its progress shows in the sheet.
+  power menu first, Hold the power key). A refusal (a pending resize, the
+  space) leaves Android running. Its progress shows in the sheet.
 - The list, newest first: each snapshot's name, date and size, the size
   of its files with the part only it holds (`van_img_snapshot_usage`:
   shares its space with the device while that part is none; it grows as
@@ -1617,8 +1629,9 @@ after a stop):
 - Restore asks first (the device's current storage is replaced by the
   snapshot's, its apps and data as they are now are lost; Android is
   stopped first when it runs; take a snapshot first to keep them), checks
-  the snapshot (of this image and revision, not damaged:
-  `van_img_snapshot_check`; a refusal leaves Android running), then
+  the device and the snapshot (no storage resize pending, of this image
+  and revision, not damaged: `van_img_snapshot_check`; a refusal leaves
+  Android running), then
   stops Android if it runs and restores (progress in the sheet); the
   next Start prepares and boots the restored storage. Rename takes a new
   name (not blank); Delete asks first. Rename and Delete work while
@@ -1628,8 +1641,12 @@ after a stop):
   restore, rename or delete the snapshot) and the reason in plain words:
   Android using the device's storage (the instance's lock: a running or
   preparing guest), a snapshot of another revision of the image, not
-  enough free space (the space needed and free), a cancel; anything else
-  with the images library's message.
+  enough free space (the space needed and free), a resize of the storage
+  that waits for the next start ("A resize of the device's storage is
+  pending. Start Android to finish it, or cancel the resize (Storage,
+  Resize), then try again.": a snapshot of the grown disk without its
+  pending grow, or a restore under it, would lose data), a cancel;
+  anything else with the images library's message.
 - The footnotes say what a snapshot holds (the storage at a stop, not
   what was running: open apps and memory), that it shares its space with
   the device (on a volume that clones), what the snapshots hold of their

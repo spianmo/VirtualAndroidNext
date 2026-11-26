@@ -9,7 +9,8 @@
 // launch arguments. With Android running (a stand-in session that holds
 // the instance's lock as the runtime does): take and restore stop it and
 // wait for the stop; their refusals (too little space, another revision, a
-// damaged snapshot) come before the stop. The low-space warning.
+// damaged snapshot, a storage resize pending) come before the stop. The
+// low-space warning.
 import Foundation
 import VanImages
 import XCTest
@@ -433,6 +434,96 @@ final class DeviceSnapshotsTests: XCTestCase {
         XCTAssertTrue(guest.isActive)
         guest.end()
         XCTAssertEqual(try read(userdata, at: 16 << 20, count: 12), "current data", "the device unchanged")
+    }
+
+    /// A storage resize waits for the next start (the Storage sheet grew the
+    /// disk): take and restore are refused in plain words before Android is
+    /// stopped, the device, its pending grow and its snapshots unchanged;
+    /// once the resize is cancelled both work again
+    func testRefusedWhileAStorageResizeIsPending() async throws {
+        let s = try await prepared()
+        let snapshots = s.model.snapshots
+        let userdata = s.instance.appendingPathComponent("userdata.img")
+        do {
+            let done = await snapshots.take(s.image, name: "Before the resize", session: nil)
+            XCTAssertTrue(done)
+        }
+        let before = try XCTUnwrap(snapshots.listing(for: s.image)?.latest)
+        try await s.model.growStorage(s.image, to: 128 << 20)
+        try write("grown device", to: userdata, at: 16 << 20)
+        XCTAssertNotNil(try Images.userdataInfo(instance: s.instance).grow)
+        let fileBefore = DeviceSnapshots.fileNumber(userdata)
+        let pending = """
+            A resize of the device's storage is pending. Start Android to finish it, or cancel the resize \
+            (Storage, Resize), then try again.
+            """
+        XCTAssertEqual(DeviceSnapshots.problem(.taking, .growPending).message, pending)
+
+        // Android runs the device: not stopped
+        let guest = StandInGuest(device: s.image.dir.lastPathComponent, instance: s.instance)
+        XCTAssertTrue(guest.start())
+        do {
+            let done = await snapshots.take(s.image, name: "During the resize", session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(snapshots.problem?.title, "Cannot take the snapshot")
+        XCTAssertEqual(snapshots.problem?.message, pending)
+        snapshots.problem = nil
+        do {
+            let done = await snapshots.restore(s.image, id: before.id, session: guest)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(snapshots.problem?.title, "Cannot restore the snapshot")
+        XCTAssertEqual(snapshots.problem?.message, pending)
+        snapshots.problem = nil
+        XCTAssertEqual(guest.stops, 0, "refused before the stop")
+        XCTAssertTrue(guest.isActive)
+        guest.end()
+
+        // Android stopped: the same
+        do {
+            let done = await snapshots.take(s.image, name: "During the resize", session: nil)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(snapshots.problem?.message, pending)
+        snapshots.problem = nil
+        do {
+            let done = await snapshots.restore(s.image, id: before.id, session: nil)
+            XCTAssertFalse(done)
+        }
+        XCTAssertEqual(snapshots.problem?.message, pending)
+        snapshots.problem = nil
+        // nothing changed
+        XCTAssertEqual(snapshots.listing(for: s.image)?.snapshots.map(\.name), ["Before the resize"])
+        XCTAssertEqual(DeviceSnapshots.fileNumber(userdata), fileBefore)
+        XCTAssertEqual(try read(userdata, at: 16 << 20, count: 12), "grown device")
+        let info = try Images.userdataInfo(instance: s.instance)
+        XCTAssertEqual(info.size, 128 << 20)
+        XCTAssertEqual(info.grow?.to, 128 << 20)
+        let log = try String(contentsOf: s.model.paths.logs(for: s.image).appendingPathComponent("snapshots.log"),
+                             encoding: .utf8)
+        XCTAssertTrue(log.contains("take failed: growPending"), log)
+        XCTAssertTrue(log.contains("restore failed: growPending"), log)
+
+        // the library's refusal by its words; another refusal stays the library's
+        XCTAssertEqual(SnapshotFailure(ImagesError(code: Int32(VAN_IMG_ERR_ARGUMENT),
+                                                   message: "cannot take a snapshot: a storage resize is pending: x")),
+                       .growPending)
+        XCTAssertEqual(SnapshotFailure(ImagesError(code: Int32(VAN_IMG_ERR_ARGUMENT), message: "no snapshot x")),
+                       .other("no snapshot x"))
+
+        // cancelled: take and restore work again
+        try await s.model.cancelStorageGrow(s.image)
+        XCTAssertNil(try Images.userdataInfo(instance: s.instance).grow)
+        do {
+            let done = await snapshots.take(s.image, name: "After the cancel", session: nil)
+            XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
+        }
+        do {
+            let done = await snapshots.restore(s.image, id: before.id, session: nil)
+            XCTAssertTrue(done, "\(String(describing: snapshots.problem))")
+        }
+        XCTAssertEqual(try Images.userdataInfo(instance: s.instance).size, 64 << 20)
     }
 
     /// The listing's free space, and the warning when little is left while

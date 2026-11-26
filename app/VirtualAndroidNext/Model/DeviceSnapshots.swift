@@ -2,11 +2,12 @@
 //
 // The snapshots of the virtual devices (images/README.md, Snapshots; the
 // Device tab's Snapshots row and sheet): each device's list, and the
-// operations on them, one at a time, off the main actor: take (the free
-// space checked first, then Android, when it runs the device, stopped: a
-// power cut, as Stop is), restore (the snapshot checked first, then Android
-// stopped), rename and delete. A refusal comes before the stop: it leaves
-// Android running. Every operation and its failure is a line of the
+// operations on them, one at a time, off the main actor: take (no storage
+// resize pending and the free space checked first, then Android, when it
+// runs the device, stopped: a power cut, as Stop is), restore (the snapshot
+// checked first, a pending resize among the library's refusals, then
+// Android stopped), rename and delete. A refusal comes before the stop: it
+// leaves Android running. Every operation and its failure is a line of the
 // device's logs/<image>/snapshots.log. Failures reach the sheet in plain
 // words (`problem`). The listing also says how much space is free: a
 // clone's blocks the device changes afterwards need new space, and a full
@@ -225,6 +226,9 @@ final class DeviceSnapshots: ObservableObject {
             message = String(localized: "There is not enough free space. Delete a snapshot or other data and try again.")
         case .cancelled:
             message = String(localized: "It was cancelled. The device's storage is unchanged.")
+        case .growPending:
+            message = String(localized: "A resize of the device's storage is pending. Start Android to finish it, or cancel the resize (Storage, Resize), then try again.",
+                             comment: "Snapshots: refused while the storage's grow waits for the next start")
         case .other(let reason):
             message = reason
         }
@@ -234,9 +238,9 @@ final class DeviceSnapshots: ObservableObject {
     // MARK: Operations
 
     /// Takes a snapshot of the image's device named `name` (blank: the
-    /// date). The free space is checked first; then Android, when it runs
-    /// this device, is stopped (a power cut, as Stop is). True when it was
-    /// taken.
+    /// date). No storage resize may be pending and the free space is
+    /// checked first; then Android, when it runs this device, is stopped (a
+    /// power cut, as Stop is). True when it was taken.
     @discardableResult
     func take(_ image: InstalledImage, name: String, session: (any SnapshotGuest)?) async -> Bool {
         guard running == nil else { return false }
@@ -246,6 +250,10 @@ final class DeviceSnapshots: ObservableObject {
         running = Running(instance: device, kind: .taking)
         defer { running = nil }
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultName() : name
+        if await Task.detached(priority: .userInitiated, operation: { Self.growPending(instance) }).value {
+            fail(.taking, .growPending, logs: logs)
+            return false
+        }
         let measure = measureSpace
         let space = await Task.detached(priority: .userInitiated) { measure(instance) }.value
         let needed = Self.spaceNeeded(deviceAllocated: space.deviceAllocated, canClone: space.canClone)
@@ -473,6 +481,18 @@ final class DeviceSnapshots: ObservableObject {
         var canClone: Bool
         /// The device's own files (its directory without its snapshots)
         var deviceAllocated: UInt64
+    }
+
+    /// A grow of the device's storage waits for the next start (its record
+    /// exists; images/README.md, Snapshots): the library refuses a take and
+    /// a restore until a start finishes it or the Storage sheet cancels it.
+    /// A record the library cannot read counts too.
+    nonisolated static func growPending(_ instance: URL) -> Bool {
+        do {
+            return try Images.userdataInfo(instance: instance).grow != nil
+        } catch {
+            return FileManager.default.fileExists(atPath: instance.appendingPathComponent("userdata-grow.json").path)
+        }
     }
 
     nonisolated static func space(_ instance: URL) -> Space {

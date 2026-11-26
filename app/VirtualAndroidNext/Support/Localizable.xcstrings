@@ -841,6 +841,17 @@
         }
       }
     },
+    "A resize of the device's storage is pending. Start Android to finish it, or cancel the resize (Storage, Resize), then try again." : {
+      "comment" : "Snapshots: refused while the storage's grow waits for the next start",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备存储空间的调整尚未完成。请启动 Android 以完成调整，或取消调整（“存储空间”中的“调整大小”），然后再试。"
+          }
+        }
+      }
+    },
     "A setting does not suit this image." : {
       "comment" : "Images library error (prepare); its own words follow",
       "localizations" : {
@@ -879,6 +890,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在处理设备的快照…"
+          }
+        }
+      }
+    },
+    "A snapshot of this device is being taken or restored. Try again once it has finished." : {
+      "comment" : "Storage sheet: a snapshot operation holds the instance's lock",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在拍摄或恢复此设备的快照。请等它完成后再试。"
           }
         }
       }
