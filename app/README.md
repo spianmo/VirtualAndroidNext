@@ -1545,8 +1545,10 @@ back.
   one install at a time on a background queue. A failed verification
   deletes the archive; a failed install keeps it for "Retry install". The
   archive is deleted after a successful install. Unsupported images
-  (16 KiB pages, API below 28, other form factors) are listed but cannot be
-  downloaded.
+  (16 KiB pages, API below 28, other form factors, and API 28 to 32, which
+  their profiles mark unsupported; images/README.md, Support) are listed
+  with the reason but cannot be downloaded: the library offers API 33 to
+  37.
 - Cancel deletes the job's files at once, in every phase; an install still
   running stops at its next progress call and its result is dropped (an
   image it finished installing stays installed), so the same image can be
@@ -1949,8 +1951,11 @@ the app's components with a literal, `String(localized:)` and
 variations. The images library's reasons why an image is not supported
 are said in the app's words (`Model/SupportReason.swift`, by the start of
 the library's text: ABI, page size, API level, no profile, form factor,
-a profile that marks its API unsupported; another reason, a profile's
-own note, as the library has it). The library's warning on a licence
+a profile that marks its API unsupported, and the notes of the profiles
+of API 28 to 32: Android 12 and 12L crash on more than one vCPU, Android
+11 needs ION and adb over the goldfish pipe, Android 9 and 10's SELinux
+policy cannot run enforcing; another reason, a profile's own note, as the
+library has it). The library's warning on a licence
 (`van_img_license_warning`: the SDK licence with its Arm
 dynamic-binary-translation clause, a preview's licence, another licence
 than the plain SDK licence) is said in the app's words too
