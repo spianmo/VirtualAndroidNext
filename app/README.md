@@ -933,6 +933,8 @@ to the run in progress.
   the runtime makes neither of the Wi-Fi's guest changes, the captive
   portal mode and the rejoin: runtime/README.md, Guest settings; the
   virtual SIM's mobile data stays while `cellular` is on),
+  `cellular` the guest's modem has no SIM card (`van_vm_host.cellular` 0:
+  "No service", the runtime's modem without a SIM),
   `vibration` none of the guest's vibrations plays (`GuestHaptics` drops
   them; `van_vm_host.vibrate` stays, so the runtime still makes the
   guest's haptics changes, `vibrate_input_devices` and the keyboard
@@ -940,9 +942,7 @@ to the run in progress.
   `autoFingerprint` no Face ID automatically (below: the guest's
   requests are not read; the panel's key still touches the sensor),
   `bluetooth` no host Bluetooth (`van_vm_host.bluetooth` 0: Android's
-  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth),
-  `cellular` the guest's modem has no SIM card (`van_vm_host.cellular` 0:
-  "No service", the runtime's modem without a SIM). The card
+  Bluetooth is on and finds nothing, and iOS does not ask for Bluetooth). The card
   shows for each whether the running guest has it (the start's plan) and
   whether iOS refused its permission.
 - Camera (`CameraBridge`): an iPhone's back camera and front camera,
