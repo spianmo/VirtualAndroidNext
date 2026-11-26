@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The option file, boot.json (both formats, and as van_images writes it)
-// and the JSON reader under them; an instance's boot planned from them.
+// and the JSON reader under them; an instance's boot planned from them; the
+// instance's lock.
 #include <unistd.h>
 
 #include <cstdlib>
@@ -18,6 +19,7 @@
 
 #if VAN_RUNTIME_TEST_IMAGES
 #include "van/images/prepare.hpp"
+#include "van/images/snapshot.hpp"
 #endif
 
 using namespace van::runtime;
@@ -496,4 +498,36 @@ TEST(instance_plan_and_paths_with_spaces)
     CHECK(!plan_instance(o, &plan, &err));
     CHECK(err.find("cannot carry") != std::string::npos);
     REQUIRE(std::system(("rm -rf '" + base + "'").c_str()) == 0);
+}
+
+// The instance's lock (src/instance.h): one holder at a time, also within a
+// process, and the same lock as the images library's (its snapshots refuse
+// while the runtime holds it, and the runtime refuses a start meanwhile)
+TEST(instance_lock)
+{
+    char tmpl[] = "/tmp/van-instance-lock-XXXXXX";
+    REQUIRE(mkdtemp(tmpl) != nullptr);
+    const std::string vm = tmpl;
+    std::string err;
+    const int fd = lock_instance(vm, &err);
+    REQUIRE(fd >= 0);
+    CHECK_EQ(lock_instance(vm, &err), -1);
+    CHECK(err.find("is in use") != std::string::npos);
+#if VAN_RUNTIME_TEST_IMAGES
+    CHECK(!van::images::InstanceLock::try_lock(vm).has_value());
+#endif
+    close(fd);
+#if VAN_RUNTIME_TEST_IMAGES
+    {
+        auto images_lock = van::images::InstanceLock::try_lock(vm);
+        CHECK(images_lock.has_value());
+        CHECK_EQ(lock_instance(vm, &err), -1);
+    }
+#endif
+    const int again = lock_instance(vm, &err);
+    CHECK(again >= 0);
+    close(again);
+    CHECK_EQ(lock_instance(vm + "/missing", &err), -1);
+    CHECK(err.find("cannot open") != std::string::npos);
+    REQUIRE(std::system(("rm -rf '" + vm + "'").c_str()) == 0);
 }

@@ -3,8 +3,10 @@
 // An instance's boot (instance.h).
 #include "instance.h"
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -49,6 +51,33 @@ std::string absolute_path(const std::string& path)
 {
     char buf[PATH_MAX];
     return realpath(path.c_str(), buf) ? std::string(buf) : path;
+}
+
+int lock_instance(const std::string& vm, std::string* error)
+{
+    const std::string path = vm + "/instance.lock";
+    int fd;
+    do {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        fail(error, "cannot open " + path + ": " + std::strerror(errno));
+        return -1;
+    }
+    int rc;
+    do {
+        rc = ::flock(fd, LOCK_EX | LOCK_NB);
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0) {
+        const int e = errno;
+        ::close(fd);
+        fail(error, e == EWOULDBLOCK ? "the instance " + vm +
+                                           " is in use (its snapshot is being taken or restored, or another guest "
+                                           "runs it)"
+                                     : "cannot lock " + path + ": " + std::strerror(e));
+        return -1;
+    }
+    return fd;
 }
 
 std::string InstancePlan::cmdline() const

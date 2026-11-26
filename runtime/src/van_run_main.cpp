@@ -268,6 +268,12 @@ int main(int argc, char** argv)
     std::string why;
     if (!van::runtime::plan_instance(io, &plan, &why)) return usage(why.c_str());
     logs = plan.logs;
+    // the instance's lock, held while van-run runs (images/README.md,
+    // Snapshots); the kernel process does not inherit it
+    if (van::runtime::lock_instance(plan.vm, &why) < 0) {
+        std::fprintf(stderr, "van-run: %s\n", why.c_str());
+        return 1;
+    }
 
     // the kernel's command line
     const std::string self = van::runtime::kernel::platform::self_executable();

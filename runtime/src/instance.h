@@ -50,6 +50,13 @@ bool plan_instance(const InstanceOptions& options, InstancePlan* plan, std::stri
 inline constexpr unsigned long long kGuestRamMarginMiB = 1536, kMinGuestRamMiB = 1024;
 unsigned long long fit_guest_ram(unsigned long long requested_mib, unsigned long long available_mib);
 
+// The instance's lock (images/README.md, Snapshots): flock(2) of
+// <vm>/instance.lock, exclusive and without waiting, held for as long as a
+// start's runs use the instance's disks (the snapshots of the images
+// library refuse while it is held). The descriptor (closing it lets go), or
+// -1 with the reason ("... is in use ..." when another holder has it)
+int lock_instance(const std::string& vm, std::string* error);
+
 // The logs of a boot, emptied: console.log, logcat.log, runtime.log,
 // kernel.log (the runtime and the host append to them across reboots)
 void empty_logs(const std::string& logs);

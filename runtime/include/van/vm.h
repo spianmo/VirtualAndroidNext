@@ -182,7 +182,10 @@ typedef struct van_vm van_vm;
 /* 0 with *out, or -1 with a reason (also: a guest exists in this process) */
 int van_vm_create(const van_vm_options *options, const van_vm_callbacks *callbacks, van_vm **out,
 		  char *error, size_t error_size);
-/* Boots on a thread of its own and returns at once; -1 when it runs already */
+/* Boots on a thread of its own and returns at once; -1 when it runs already
+ * or the instance is in use (its lock, <instance>/instance.lock, held
+ * elsewhere: a snapshot taken or restored; runtime/README.md). The start's
+ * runs hold the lock until the boot thread ends. */
 int van_vm_start(van_vm *vm, char *error, size_t error_size);
 /* Stops the guest (see above), waiting up to timeout_ms: 0 when it is
  * stopped, -1 when it still runs (it stops later) */
