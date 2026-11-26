@@ -603,14 +603,22 @@ warning in the log), limited to the families switched on. Requests run
 on the pinging vCPU; a picture for a host colour buffer (the guest's
 surface playback) goes to the renderer's `van_gfx_update_color_buffer()`
 (gfx/README.md) on the extension's upload thread, a host thread, and the
-request waits for it at most 1 s (then the colour buffer keeps its
-content; the picture stays with the thread until it is done). A pause
+request waits for it at most 1 s (the stock guest driver writes `PING`
+under its device-wide lock, so the guest's other users of
+goldfish_address_space wait as long). A picture still queued then is
+never written (the colour buffer keeps its content); one the renderer
+already has may still land, and until it has, later pictures are dropped
+at once (as are pictures past 4 queued). A pause
 (`van_vm_pause()`; iOS also takes the hardware sessions of an
 application in the background) releases the decoders' sessions; their
 pictures are black until the stream's next key frame. The stop detaches
 the service from the device (at most 2 s for the requests in progress)
-before the renderer goes, and the guest's reboot or a codec process's
-end drops its decoders with its handle. `androidboot.qemu.hwcodec.vpxdec`
+before the renderer goes, drops the queued pictures and waits at most 1 s
+for the one the renderer has (then leaves the upload thread to end on its
+own); a request still running after the 2 s keeps the service and its
+decoders for the process's life (logged; they log nothing more). The
+guest's reboot or a codec process's end drops its decoders with its
+handle. `androidboot.qemu.hwcodec.vpxdec`
 at `2` (host VP8/VP9, not served) fails `init`, as do the properties on a
 board without goldfish_address_space or an unknown `host_codecs`: the
 guest's decoders would find no host and its codec service would fault.
@@ -624,12 +632,18 @@ gone (`media: H.264 decoder N WxH, VideoToolbox, to colour buffers`;
 ...`), `android: host video decoding: the decoders' sessions released for
 the pause` at each pause and at the stop `android: host video decoding
 (<decoder>): N decoders (R refused), P pictures, B black, E errors, S
-session resets, Z pauses; C to colour buffers (L late, F failed), G to
-guest memory; Q requests, X bad`. `runtime-android-host-codecs` (unit)
-checks the plan, a run's service on the board's device (a picture into a
-colour buffer through the renderer on a host thread, the pause, the
-handle's close, the report), a run without the properties (the media
-sub-device refused) and host VP8/VP9 refused.
+session resets, Z pauses (U decoder suspends); C to colour buffers (L
+late, D dropped, F failed), G to guest memory; Q requests, X bad`, and
+`media: a picture for colour buffer N dropped: the renderer has not
+finished an earlier one` (the first four). `runtime-android-host-codecs`
+(unit) checks the plan, a run's service on the board's device (a picture
+into a colour buffer through the renderer on a host thread, a version 100
+decoder's picture in the block's guest memory, the pause's suspend of
+each decoder, the handle's close, the report), a run without the
+properties (the media sub-device refused), host VP8/VP9 refused, the
+uploads with a renderer that is behind (late, dropped, a queued picture
+never written, the end bounded) and a run's end with a request still
+running (the service kept, silent).
 
 ### Bluetooth
 

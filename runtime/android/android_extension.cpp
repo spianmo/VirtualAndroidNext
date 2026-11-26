@@ -2223,13 +2223,16 @@ void start_host_codecs(Runtime& rt, VanGfxUpdateColorBufferFn update)
 }
 
 // Before the renderer goes: the device calls the service no more (at most
-// 2 s for the requests in progress), every decoder goes, the uploads end
+// 2 s for the requests in progress), every decoder goes, the uploads end;
+// a request still running keeps the service (finish_host_codecs())
 void stop_host_codecs(Runtime& rt)
 {
     if (!g->codecs) return;
-    if (auto* as = rt.board().address_space()) as->set_media_host(nullptr);
-    rt.log("%s", g->codecs->report().c_str());
-    g->codecs.reset();
+    auto* as = rt.board().address_space();
+    const bool detached = !as || as->set_media_host(nullptr);
+    Runtime* r = &rt;
+    van::runtime::android::finish_host_codecs(std::move(g->codecs), detached,
+                                              [r](const std::string& line) { r->log("%s", line.c_str()); });
 }
 
 // ---- extension ----

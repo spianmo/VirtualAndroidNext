@@ -10,9 +10,7 @@
 // of its own, never on a vCPU.
 #pragma once
 
-#include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -48,10 +46,19 @@ public:
     using LogFn = std::function<void(const std::string& line)>;
 
     // A colour buffer's picture waits at most this long for the renderer
+    // (the request waits with it, and the stock guest driver's PING holds
+    // its device-wide lock meanwhile); the destructor waits as long for
+    // the picture the renderer is writing
     static constexpr uint32_t kUploadWaitMs = 1000;
+    // Pictures queued for the renderer at most (one per pinging thread)
+    static constexpr size_t kMaxQueued = 4;
 
     HostCodecs(const HostCodecsPlan& plan, UpdateLookup update, LogFn log);
-    // Stops the upload thread (after the picture it renders)
+    // Only once no request of the service runs (finish_host_codecs()):
+    // the decoders go, then the uploads end (stop_uploads()); the upload
+    // thread is joined if it ends within kUploadWaitMs, else it is left
+    // to end on its own (then it uses only state it shares, and logs and
+    // renders nothing more)
     ~HostCodecs();
     HostCodecs(const HostCodecs&) = delete;
     HostCodecs& operator=(const HostCodecs&) = delete;
@@ -62,33 +69,37 @@ public:
     void suspend();
     // One line of counts for the run's log
     std::string report() const;
+    // The uploads end: pictures queued are dropped (never written), later
+    // ones refused, and nothing more is logged (the service's lines
+    // neither). Waits at most wait_ms for the upload thread to end; false
+    // if it still runs then (in the renderer). Any thread, more than once.
+    bool stop_uploads(uint32_t wait_ms);
 
     uint64_t uploads() const;
     uint64_t upload_timeouts() const;
+    // Pictures refused while the renderer was behind (one of them late,
+    // or kMaxQueued queued)
+    uint64_t uploads_dropped() const;
 
 private:
-    struct Job {
-        uint32_t handle = 0, width = 0, height = 0;
-        std::shared_ptr<const services::media::Picture> picture;
-        bool done = false;
-        bool ok = false;
-    };
-
-    bool upload(uint32_t handle, uint32_t width, uint32_t height,
-                std::shared_ptr<const services::media::Picture> picture);
-    void run();
+    struct Uploads;  // shared with the upload thread
+    class LogGate;
 
     HostCodecsPlan plan_;
-    UpdateLookup update_;
-    LogFn log_;
+    std::shared_ptr<LogGate> log_;
+    std::shared_ptr<Uploads> up_;
     std::unique_ptr<services::media::MediaCodecService> service_;
-
-    mutable std::mutex mu_;
-    std::condition_variable cv_;
-    std::deque<std::shared_ptr<Job>> jobs_;
-    bool stopping_ = false;
-    uint64_t uploads_ = 0, timeouts_ = 0, failures_ = 0;
     std::thread thread_;
 };
+
+// A run's end, after the device's set_media_host(nullptr) answered
+// `detached`: the report goes to `log`, then the decoders and the object
+// go. If a request still runs in the service (not detached), the object
+// stays for the process's life instead, on purpose (the request uses it;
+// destroying it would wait for that request without bound): its uploads
+// end and it logs nothing more.
+void finish_host_codecs(std::unique_ptr<HostCodecs> codecs, bool detached, const HostCodecs::LogFn& log);
+// Objects finish_host_codecs() kept (tests)
+size_t host_codecs_kept();
 
 }  // namespace van::runtime::android
