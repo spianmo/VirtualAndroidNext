@@ -10,12 +10,12 @@
 // shows there; on an iPhone the first start asks. The guest screen's
 // elements are found by identifier (the app is localized), the states
 // before the boot too (the state shown over the display,
-// guest.state.<GuestStatus.id>). The Device features card's
-// Keyboard row (README.md, Keyboard) is found on the Device tab's page
-// scrolled until it is clear of the floating bar, its choices by their
-// order (iOS, then Android), each tapped once the page stopped scrolling
-// and again while a tap did not select it. Shared by the guest's UI
-// tests.
+// guest.state.<GuestStatus.id>, which a start must show once). The Device
+// features card's Keyboard row (README.md, Keyboard) is found on the
+// Device tab's page scrolled until it is clear of the floating bar, its
+// choices by their order (iOS, then Android), each tapped once the page
+// stopped scrolling and again while a tap did not select it. Shared by
+// the guest's UI tests.
 import Foundation
 import XCTest
 
@@ -23,6 +23,8 @@ enum GuestStart {
     /// The guest's states before the boot (the identifiers of the state
     /// shown over the display: guest.state.<GuestStatus.id>)
     static let beforeBoot = ["guest.state.preparing", "guest.state.settlingPeripherals"]
+    /// Every state shown over the display until the guest's first frame
+    static let shownStates = beforeBoot + ["guest.state.loadingKernel", "guest.state.booting"]
 
     /// A permission prompt's button that allows, in the languages of the
     /// devices the tests run on (English; Simplified Chinese: the prompts
@@ -49,13 +51,18 @@ enum GuestStart {
     }
 
     /// Allows the system's permission prompts until the start is past them
-    /// (no state before the boot over the display; up to `timeout`). Reads
-    /// only, no touch on the app: XCTest's own handler of an interrupting
-    /// prompt would deny it.
+    /// (a state of the start seen over the display, then no state before
+    /// the boot; up to `timeout`). A state over the display that is none of
+    /// shownStates, none seen at all (identifiers the app no longer sets) or
+    /// the start's failure fails the test. Reads only, no touch on the app:
+    /// XCTest's own handler of an interrupting prompt would deny it.
     @MainActor
     static func allowPrompts(_ app: XCUIApplication, timeout: TimeInterval) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let state = app.staticTexts.matching(NSPredicate(format: "identifier IN %@", beforeBoot)).firstMatch
+        let shown = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "guest.state.")).firstMatch
+        let failed = element(app, "guest.error")
+        var seen = false
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             let alert = springboard.alerts.firstMatch
@@ -66,9 +73,19 @@ enum GuestStart {
                 Thread.sleep(forTimeInterval: 1)
                 continue
             }
-            if !state.exists { return }
+            if failed.exists {
+                XCTFail("the start failed: \(failed.label)")
+                return
+            }
+            if !seen, shown.exists {
+                let id = shown.identifier
+                XCTAssertTrue(shownStates.contains(id), "a state of the start over the display: \(id)")
+                seen = true
+            }
+            if seen, !state.exists { return }
             Thread.sleep(forTimeInterval: 0.5)
         }
+        XCTAssertTrue(seen, "a state of the start (\(shownStates.joined(separator: ", "))) over the display")
     }
 
     /// The guest runs: the panel's Back key is enabled (the panel opened

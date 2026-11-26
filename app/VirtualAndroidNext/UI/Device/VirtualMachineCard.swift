@@ -165,7 +165,9 @@ enum DeviceStatus {
 
     static func text(_ guest: GuestSession) -> Text {
         switch guest.phase {
-        case .stopped: Text("Stopped")
+        case .stopped:
+            // the kernel's exit status when it was not a power-off's
+            if case .halted = guest.status { Text(verbatim: guest.status.text()) } else { Text("Stopped") }
         case .starting: Text("Starting…")
         case .booting(let run): run > 1 ? Text("Booting (run \(run))…") : Text("Booting…")
         case .running:

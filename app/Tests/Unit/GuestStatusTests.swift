@@ -4,8 +4,9 @@
 // and of the images library's errors (Core/ImagesErrorKind.swift) in
 // English and in Simplified Chinese, from the String Catalog the test
 // bundle carries (Support/Localizable.xcstrings, compiled into its en and
-// zh-Hans .lproj): each state's text, the boot's number and an exit status
-// in the locale's numbers, the runtime's reasons sorted into their kinds
+// zh-Hans .lproj): each state's text, the boot's number in the locale's
+// numbers and an exit status's digits as they are, the runtime's reasons
+// (in the shapes runtime/src gives them) sorted into their kinds
 // (each kind's title in both languages, the reason as the detail line, a
 // reason of no known kind under the general title), the app's own kinds
 // without a detail, the session log's English; the images library's
@@ -48,10 +49,11 @@ final class GuestStatusTests: XCTestCase {
             XCTAssertEqual(status.text(bundle: enB, locale: en), english, "\(status)")
             XCTAssertEqual(status.text(bundle: zhB, locale: zh), chinese, "\(status)")
         }
-        // the locale's numbers
-        XCTAssertEqual(GuestStatus.halted(status: 1234).text(bundle: enB, locale: en), "Android stopped (status 1,234)")
+        // an exit status is a code: its digits without the locale's grouping
+        XCTAssertEqual(GuestStatus.halted(status: 1234).text(bundle: enB, locale: en), "Android stopped (status 1234)")
         XCTAssertEqual(GuestStatus.halted(status: 1234).text(bundle: enB, locale: Locale(identifier: "de_DE")),
-                       "Android stopped (status 1.234)")
+                       "Android stopped (status 1234)")
+        XCTAssertEqual(GuestStatus.halted(status: 1234).text(bundle: zhB, locale: zh), "Android 已停止（状态 1234）")
         // the UI tests' names of the states, and the session log's English
         XCTAssertEqual(GuestStatus.preparing.id, "preparing")
         XCTAssertEqual(GuestStatus.settlingPeripherals.id, "settlingPeripherals")
@@ -60,11 +62,17 @@ final class GuestStatusTests: XCTestCase {
                        "failed: the kernel panicked: Oops")
         XCTAssertEqual(GuestStatus.failed(GuestFailure(.peripherals, "bad sensors")).logText,
                        "failed: the host's peripherals: bad sensors")
+        // a build without a guest: its own reason in the log when it has one (the viewer's)
+        XCTAssertEqual(GuestFailure(.noGuest).logText, "this build has no guest (a core without the guest's frameworks)")
+        XCTAssertEqual(GuestFailure(.noGuest, "the kernel package is not in the application").logText,
+                       "this build has no guest: the kernel package is not in the application")
     }
 
     /// The runtime's reasons as runtime/src words them, each in its kind
     func testTheRuntimesReasonsInTheirKinds() throws {
         let enB = try lproj("en"), zhB = try lproj("zh-Hans")
+        // the kernel package's path, as the kernel host puts it before its image's words
+        let kernel = "/app/Frameworks/VanKernel.framework/VanKernel"
         let reasons: [(String, GuestFailure.Kind)] = [
             ("the process may use 900 MiB: too little for a guest (1024 MiB and 600 MiB for the renderer, the engine "
              + "and the host)", .memory),
@@ -72,18 +80,30 @@ final class GuestStatusTests: XCTestCase {
             ("the display 1440x3120 cannot start: the renderer's surface is too large", .display),
             ("a guest exists in this process", .busy),
             ("the guest runs", .busy),
-            ("a kernel runs in this process", .busy),
             ("too many vCPUs", .vcpus),
             ("at most 8 vCPUs", .vcpus),
             ("no boot.json in /data/instance (run vanimg prepare)", .instance),
             ("boot.json: format 2 with ram_mib and kernel_cmdline expected", .instance),
-            ("not an aarch64 image", .kernelLoad),
-            ("the image has no bridge ABI note (not a freestanding kernel)", .kernelLoad),
+            (kernel + ": not an aarch64 image", .kernelLoad),
+            (kernel + ": not a position-independent image (ET_DYN)", .kernelLoad),
+            (kernel + ": the image has no bridge ABI note (not a freestanding kernel)", .kernelLoad),
+            (kernel + ": bridge ABI 3, this host's is 4", .kernelLoad),
+            (kernel + ": not a kernel package (no van_kernel_package_anchor)", .kernelLoad),
+            (kernel + ": no section __TEXT,__van_kernel", .kernelLoad),
+            (kernel + ": the kernel section is not host-page aligned", .kernelLoad),
+            ("loading the kernel package: dlopen(" + kernel + ", 0x0002): image not found", .kernelLoad),
+            ("the runtime's device ABI does not match", .kernelLoad),
+            ("the kernel refused the bridge table", .kernelLoad),
             ("the kernel panicked: VFS: Unable to mount root fs", .kernelPanic),
             ("the kernel's fatal end: out of memory", .kernelEnded),
-            ("the kernel's fatal end: x; a vCPU did not leave the kernel on the stop request", .kernelEnded),
+            // a vCPU that did not stop, alone or after a panic's or a fatal
+            // end's words, and the next start in the process
             ("a vCPU did not leave the kernel on the stop request", .stuck),
+            ("the kernel panicked: Oops; a vCPU did not leave the kernel on the stop request", .stuck),
+            ("the kernel's fatal end: x; a vCPU did not leave the kernel on the stop request", .stuck),
+            ("a kernel runs in this process", .stuck),
             ("network: this build has no network (libslirp)", .network),
+            ("/data/instance/options: the kernel's command line cannot carry this path", .other),
             ("console port x has an endpoint", .other),
             ("", .other),
         ]
@@ -105,6 +125,16 @@ final class GuestStatusTests: XCTestCase {
                        "Android 出错了。", "a reason of no known kind: the general title")
         XCTAssertEqual(GuestFailure(runtime: "the display 1440x3120 cannot start: x").title(bundle: zhB, locale: zh),
                        "Android 无法以此分辨率启动。请在“分辨率”中选择其他分辨率。")
+        // a start after a vCPU that did not stop: the advice to reopen the app
+        XCTAssertEqual(GuestFailure(runtime: "a kernel runs in this process").title(bundle: enB, locale: en),
+                       "Android did not stop. Close the app and open it again before the next start.")
+        XCTAssertEqual(GuestFailure(runtime: kernel + ": bridge ABI 3, this host's is 4").title(bundle: zhB, locale: zh),
+                       GuestFailure(.kernelLoad).title(bundle: zhB, locale: zh))
+        // van_vm_set_host's refusals: a build without a network is its own kind
+        XCTAssertEqual(GuestFailure(peripherals: "network: this build has no network (libslirp)").kind, .network)
+        XCTAssertEqual(GuestFailure(peripherals: "camera 0: facing is 0 (back) or 1 (front)").kind, .peripherals)
+        XCTAssertEqual(GuestFailure(peripherals: "camera 0: facing is 0 (back) or 1 (front)").logText,
+                       "the host's peripherals: camera 0: facing is 0 (back) or 1 (front)")
     }
 
     /// The app's own failures: its words alone, none of the runtime's

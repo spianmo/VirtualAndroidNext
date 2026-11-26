@@ -212,6 +212,10 @@ final class GuestSession: ObservableObject {
     /// the user's language, the session log in English)
     @Published private(set) var status: GuestStatus = .notStarted
     @Published private(set) var frames: UInt64 = 0
+    /// A frame of the last start's runs was shown (the guest screen shows
+    /// the state over the display until then; `frames` counts on over the
+    /// starts of a guest)
+    @Published private(set) var presentedSinceStart = false
     @Published private(set) var renderer = ""
     /// vCPUs of the guest's runs (van_vm_info), 0 before the first
     @Published private(set) var vcpus = 0
@@ -329,6 +333,7 @@ final class GuestSession: ObservableObject {
         configuration = config
         keyboard = config.keyboard
         bootSeconds = nil
+        presentedSinceStart = false
         vibrations = 0
         soundBase = bridges.audio.soundSeconds
         soundSeconds = 0
@@ -441,7 +446,7 @@ final class GuestSession: ObservableObject {
         // prepared included)
         var host = bridges.makeHost(plan, keyboard: keyboard)
         if van_vm_set_host(vm.pointer, &host, &error, error.count) != 0 {
-            fail(GuestFailure(.peripherals, Self.text(error)))
+            fail(GuestFailure(peripherals: Self.text(error)))
             return
         }
         if sink == nil {
@@ -826,6 +831,7 @@ final class GuestSession: ObservableObject {
 
     fileprivate func show(_ s: SendableSurface) {
         frames = s.number
+        if !presentedSinceStart { presentedSinceStart = true }
         displaySize = CGSize(width: s.width, height: s.height)
         keep(s)
         guard foreground, let display else {

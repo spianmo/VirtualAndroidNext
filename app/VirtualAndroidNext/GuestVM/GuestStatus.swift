@@ -51,7 +51,8 @@ enum GuestStatus: Equatable, Sendable {
     }
 
     /// The state in the user's language (`bundle`'s catalog, `locale`'s
-    /// language and numbers), as the guest screen shows it
+    /// language and numbers; an exit status's digits as they are), as the
+    /// guest screen shows it
     func text(bundle: Bundle = .main, locale: Locale = .current) -> String {
         switch self {
         case .notStarted:
@@ -78,7 +79,8 @@ enum GuestStatus: Equatable, Sendable {
         case .stopped:
             String(localized: "Stopped", bundle: bundle, locale: locale)
         case .halted(let status):
-            String(localized: "Android stopped (status \(status))", bundle: bundle, locale: locale,
+            // a code, not a count: its digits without the locale's grouping
+            String(localized: "Android stopped (status \(String(status)))", bundle: bundle, locale: locale,
                    comment: "Android's state; the kernel's exit status")
         case .failed(let failure):
             failure.title(bundle: bundle, locale: locale)
@@ -129,7 +131,7 @@ struct GuestFailure: Error, Equatable, Sendable {
         case memory
         /// the renderer cannot serve the display
         case display
-        /// a guest (or a kernel) runs in this process already
+        /// a guest runs in this process already
         case busy
         /// more vCPUs than the runtime runs
         case vcpus
@@ -141,7 +143,8 @@ struct GuestFailure: Error, Equatable, Sendable {
         case kernelPanic
         /// the kernel's fatal end
         case kernelEnded
-        /// a vCPU did not leave the kernel on the stop request
+        /// a vCPU did not leave the kernel on the stop request (and no
+        /// kernel runs again in this process)
         case stuck
         /// the runtime has no network (a build without libslirp)
         case network
@@ -168,35 +171,50 @@ struct GuestFailure: Error, Equatable, Sendable {
         self.init(Self.kind(ofRuntime: reason), reason)
     }
 
+    /// van_vm_set_host's reason (English): a build without a network is
+    /// its own kind, any other refusal the host's peripherals'
+    init(peripherals reason: String) {
+        self.init(reason.hasPrefix("network: ") ? .network : .peripherals, reason)
+    }
+
     /// The kind of a reason the runtime gave (runtime/src: vm.cpp,
     /// instance.cpp, kernel_host*.cpp, kernel_image.cpp)
     static func kind(ofRuntime reason: String) -> Kind {
         func starts(_ prefixes: String...) -> Bool { prefixes.contains { reason.hasPrefix($0) } }
-        // i18n-verbatim: the runtime's words, matched
+        // a vCPU that did not stop (its reason also joined to a panic's or
+        // a fatal end's), and every later start in the process, which the
+        // kernel host refuses while that vCPU runs: the app reopened helps
+        if reason.contains("a vCPU did not leave the kernel") || starts("a kernel runs in this process") {
+            return .stuck
+        }
         if reason.contains("too little for a guest") || starts("cannot reserve the window", "mapping RAM failed",
                                                              "mem= leaves no RAM") { return .memory }
-        // i18n-verbatim: the runtime's words, matched
         if starts("the display "), reason.contains(" cannot start") { return .display }
-        // i18n-verbatim: the runtime's words, matched
-        if starts("a guest exists in this process", "a kernel runs in this process", "the guest runs") { return .busy }
-        // i18n-verbatim: the runtime's words, matched
+        if starts("a guest exists in this process", "the guest runs") { return .busy }
         if starts("too many vCPUs") || (starts("at most ") && reason.hasSuffix(" vCPUs")) { return .vcpus }
-        // i18n-verbatim: the runtime's words, matched
         if starts("no boot.json in ", "boot.json: ") { return .instance }
-        // i18n-verbatim: the runtime's words, matched
         if starts("the kernel panicked") { return .kernelPanic }
-        // i18n-verbatim: the runtime's words, matched
         if starts("the kernel's fatal end") { return .kernelEnded }
-        // i18n-verbatim: the runtime's words, matched
-        if reason.contains("a vCPU did not leave the kernel") { return .stuck }
-        // i18n-verbatim: the runtime's words, matched
         if starts("network: ") { return .network }
-        // i18n-verbatim: the runtime's words, matched
-        if starts("not an ELF", "not an aarch64 image", "not a position-independent image", "the image has no bridge",
-                  "the runtime's device ABI does not match", "the kernel section", "the kernel refused") {
+        // the kernel package's: dlopen's, and the image's own words after
+        // its path ("<path>: not an aarch64 image", "<path>: bridge ABI 3,
+        // this host's is 4"); a path the instance's options cannot carry
+        // on the kernel's command line is not the kernel's
+        if starts("loading the kernel package: ", "the runtime's device ABI does not match", "the kernel refused",
+                  "the host page size ") {
+            return .kernelLoad
+        }
+        if let words = afterPath(reason), !words.hasPrefix("the kernel's command line cannot carry") {
             return .kernelLoad
         }
         return .other
+    }
+
+    /// A reason's words after its leading absolute path ("<path>: <words>"),
+    /// nil for a reason without one
+    private static func afterPath(_ reason: String) -> String? {
+        guard reason.hasPrefix("/"), let colon = reason.range(of: ": ") else { return nil }
+        return String(reason[colon.upperBound...])
     }
 
     /// What went wrong, in the user's language
@@ -266,7 +284,10 @@ struct GuestFailure: Error, Equatable, Sendable {
     /// The failure in the session log (English)
     var logText: String {
         switch kind {
-        case .noGuest: "this build has no guest (a core without the guest's frameworks)"  // i18n-verbatim: the session log
+        case .noGuest:
+            reason.isEmpty
+                ? "this build has no guest (a core without the guest's frameworks)"  // i18n-verbatim: the session log
+                : "this build has no guest: " + reason  // i18n-verbatim: the session log
         case .closing: "the application is closing"  // i18n-verbatim: the session log
         case .imageRemoved: "the image of the last start is no longer installed"  // i18n-verbatim: the session log
         case .prepare: "prepare: " + reason

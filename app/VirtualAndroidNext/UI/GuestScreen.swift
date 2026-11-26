@@ -234,11 +234,18 @@ struct GuestScreen: View {
             .padding(.trailing, GuestPanelMetrics.width)
             .foregroundStyle(.white)
         case .stopped:
-            Text(Self.phaseTitle(session.phase))
-                .foregroundStyle(.secondary)
-                .allowsHitTesting(false)
+            Group {
+                // the kernel's exit status when it was not a power-off's
+                if case .halted = session.status {
+                    Text(verbatim: session.status.text())
+                } else {
+                    Text(Self.phaseTitle(session.phase))
+                }
+            }
+            .foregroundStyle(.secondary)
+            .allowsHitTesting(false)
         default:
-            if session.frames == 0 {
+            if !session.presentedSinceStart {
                 VStack(spacing: 12) {
                     ProgressView().tint(.white)
                     Text(verbatim: session.status.text()).font(.callout)

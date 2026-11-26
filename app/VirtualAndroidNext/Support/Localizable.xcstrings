@@ -1287,13 +1287,13 @@
         }
       }
     },
-    "Android stopped (status %lld)" : {
+    "Android stopped (status %@)" : {
       "comment" : "Android's state; the kernel's exit status",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Android 已停止（状态 %lld）"
+            "value" : "Android 已停止（状态 %@）"
           }
         }
       }

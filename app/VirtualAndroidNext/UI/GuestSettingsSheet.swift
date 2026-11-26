@@ -124,7 +124,7 @@ struct GuestSettingsSheet: View {
             HStack {
                 Label("Frames", systemImage: "photo.stack")
                 Spacer()
-                Text(verbatim: "\(session.frames)")
+                Text(session.frames, format: .number)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .accessibilityIdentifier("guest.settings.frames")
@@ -220,7 +220,7 @@ struct GuestSettingsSheet: View {
             HStack {
                 Label("Vibrations", systemImage: "iphone.radiowaves.left.and.right")
                 Spacer()
-                Text(verbatim: "\(session.vibrations)")
+                Text(session.vibrations, format: .number)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                     .accessibilityIdentifier("guest.settings.vibrations")
