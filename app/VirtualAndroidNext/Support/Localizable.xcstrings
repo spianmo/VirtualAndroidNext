@@ -4571,7 +4571,7 @@
       }
     },
     "On Android %@, Android's own keyboard also shows with the iOS keyboard: this Android turns it on beside a hardware keyboard, and the app leaves Android's setting as it is." : {
-      "comment" : "The keyboard choice on Android 13 and 14; the Android version",
+      "comment" : "The keyboard choice on Android 13 to 15; the Android version",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

@@ -61,7 +61,7 @@
 # The webview stage then (once no bug report runs) requires
 # ro.boot.hardware.vulkan empty (the renderer has no Vulkan, so the
 # instance names no guest Vulkan driver) and ro.hardware.vulkan empty or,
-# where the image's vendor names its driver itself (API 34: ranchu), the
+# where the image's vendor names its driver itself (API 33, 34: ranchu), the
 # probe below given, opens Settings' third-party licences
 # (`am start -a android.settings.LICENSE`: HTML Viewer, a WebView), and
 # requires its "Displayed com.android.htmlviewer" within 20 s, no ANR of
@@ -512,7 +512,7 @@ vk=$(adb 'getprop ro.hardware.vulkan' | tr -d '\r\n')
 bootvk=$(adb 'getprop ro.boot.hardware.vulkan' | tr -d '\r\n')
 responsive
 # the instance names no driver; one the image's vendor names itself (API
-# 34's build.prop: ranchu) must answer the probe
+# 33 and 34's build.prop: ranchu) must answer the probe
 [ -z "$bootvk" ] || webview+=("the instance names a Vulkan driver: ro.boot.hardware.vulkan is '$bootvk'")
 [ -z "$vk" ] || [ -n "$vkprobe" ] ||
 	webview+=("ro.hardware.vulkan is the image's '$vk': its driver needs the probe (--vkprobe)")

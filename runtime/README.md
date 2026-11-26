@@ -831,8 +831,12 @@ go on the kernel's command line quoted, as van-run's.
   gfx/README.md, Frames; only after guest posts), the guest's clipboard.
 - Input: touches in display pixels to the virtio touchscreen's units
   (`vm_input.h`: the nearest unit whose pixel in Android's mapping is the
-  point), Linux key codes of the stock qwerty2.kl to the virtio keyboard.
-  Committed text (`van_vm_text()`, an input method's): ASCII characters of
+  point), Linux key codes of the stock qwerty2.kl to the virtio keyboard;
+  on API 33 and 34, whose images lay that keyboard out with their own
+  `qwerty.kl` (no COPY, PASTE, CUT, MOVE_HOME, MOVE_END), those five as
+  the shortcuts of the same actions in a TextView: Ctrl+C, Ctrl+V,
+  Ctrl+X, Alt+Left and Alt+Right (`vm_input.h`, `layout_events`; the
+  paste key below too). Committed text (`van_vm_text()`, an input method's): ASCII characters of
   the US layout as key presses (Shift around the shifted ones; one stroke
   at a time, the next once the guest's driver passed the last one's events
   on to evdev and 16 ms later: a burst overruns evdev's buffer of 64
@@ -2480,6 +2484,15 @@ changing the setting. The keyboard (`van/vm.h`, `enum van_vm_keyboard`):
 - `VAN_VM_KEYBOARD_HOST` (1): the setting is read and set back to 0 only
   when it is 1 written by the runtime; any other value or writer is left.
 
+On API 33 to 35 the image's own value on fresh data is 1 (its default,
+`pkg:android`; `dumpsys settings` `default:1`): the guest's keyboard finds it set
+(`1 already (... set by android, left as it is)`), and the host's leaves
+it (`untouched (the host's keyboard; its 1 was set by android, not the
+runtime)`), so Android's keyboard shows beside the host's there; the app
+says so at its keyboard choice for those levels (app/README.md,
+Keyboard). Turning the image's own 1 to 0 would be a guest change of its
+own, not in Guest settings.
+
 The runtime keeps no record of its own for it: the guest's
 SettingsProvider names each value's last writer (`dumpsys settings`,
 `pkg:`, kept across reboots), the runtime's writes go through the guest's
@@ -3297,7 +3310,7 @@ logcat must have no failed check of the vendor interface
 (once no bug report runs) requires `ro.boot.hardware.vulkan` empty (the
 instance names no guest Vulkan driver) and `ro.hardware.vulkan` empty,
 or the probe below given where the image's vendor names a driver itself
-(API 34's `build.prop`: `ranchu`, which answers it), opens
+(API 33 and 34's `build.prop`: `ranchu`, which answers it), opens
 Settings' third-party licences (`am start -a android.settings.LICENSE`,
 HTML Viewer's WebView), requires `Displayed com.android.htmlviewer` within
 20 s and no `am_anr` of HTML Viewer or WebView in the 15 s after, and with
@@ -3364,5 +3377,5 @@ installed images of the older supported levels, 33 to 36;
 images/README.md, Support) registers the same test of each:
 `runtime-android-boot-api<level>` (the freestanding kernel of
 `VAN_KERNEL_WORK`, aarch64 Linux) and `runtime-android-boot-darwin-api<level>`
-(macOS), on 4 vCPUs with SELinux enforcing; API 34 needs
-`-DVAN_TEST_VKPROBE` (its vendor's Vulkan driver).
+(macOS), on 4 vCPUs with SELinux enforcing; API 33 and 34 need
+`-DVAN_TEST_VKPROBE` (their vendor's Vulkan driver).

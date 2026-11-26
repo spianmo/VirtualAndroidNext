@@ -1395,12 +1395,16 @@ runtime's.
   key, every input method iOS has: Chinese, Japanese, dictation, a
   hardware keyboard). Android's own input method stays hidden, as it does
   with a hardware keyboard (the board's virtio keyboard is one), except on
-  Android 13 and 14 (API 33, 34), whose images show it beside a hardware
+  Android 13 to 15 (API 33 to 35), whose images show it beside a hardware
   keyboard by their own default, which the runtime leaves
   (runtime/README.md, `show_ime_with_hard_keyboard`): both keyboard
   choices of a device of those levels carry a note that says so
   (`GuestKeyboardChoice.levelNote`, `device.keyboard.note`,
-  `guest.settings.keyboard.note`).
+  `guest.settings.keyboard.note`). On API 33 and 34 the virtio keyboard's
+  key layout has no copy, paste, cut and caret keys: the runtime sends the
+  shortcuts of the same actions instead (runtime/README.md, The in-process
+  guest), so the iOS keyboard's Chinese text (a paste) and the clipboard
+  keys work there as on the later levels.
 - Android keyboard (the default): the image's input method (LatinIME on
   the stock images: Latin layouts, no Chinese input) opens inside the guest's
   display when a text field takes the focus, and its keys are touches

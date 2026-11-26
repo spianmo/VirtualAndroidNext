@@ -733,9 +733,9 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(GuestKeyboardChoice.android.vmValue, VAN_VM_KEYBOARD_GUEST.rawValue)
         XCTAssertEqual(GuestKeyboardChoice.vmValue(nil), VAN_VM_KEYBOARD_DEFAULT.rawValue)
         XCTAssertEqual(GuestKeyboardChoice.allCases, [.ios, .android], "the pickers' order")
-        // Android 13 and 14 show their own keyboard beside a hardware keyboard
-        // (their vendor's default, which the runtime keeps): a note there only
-        for api in [28, 32, 35, 36, 37] {
+        // Android 13 to 15 show their own keyboard beside a hardware keyboard
+        // (their images' default, which the runtime keeps): a note there only
+        for api in [28, 32, 36, 37] {
             XCTAssertFalse(GuestKeyboardChoice.imageShowsAndroidKeyboard(apiMajor: api), "API \(api)")
             XCTAssertNil(GuestKeyboardChoice.levelNote(apiMajor: api, android: "x"), "API \(api)")
         }
@@ -744,6 +744,7 @@ final class GuestBridgesTests: XCTestCase {
                        + "keyboard: this Android turns it on beside a hardware keyboard, and the app leaves "
                        + "Android's setting as it is.")
         XCTAssertNotNil(GuestKeyboardChoice.levelNote(apiMajor: 33, android: "13"))
+        XCTAssertNotNil(GuestKeyboardChoice.levelNote(apiMajor: 35, android: "15"))
     }
 
     /// The switches' offs in the van_vm_host: no speaker in `audio`, no

@@ -17,8 +17,8 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
   - a tap on an empty spot of the home screen reaches the touchscreen with
     the units of the mapping (getevent) and the dispatcher at the tap's
     pixels from the virtio device (dumpsys input); a tap on the launcher's
-    Phone icon opens an activity; KEY_HOME from the keyboard returns to
-    the launcher;
+    Phone icon (its place from the window hierarchy) opens an activity;
+    KEY_HOME from the keyboard returns to the launcher;
   - text typed into the Settings search field (key presses: every
     character the US layout has, at once, with no input buffer overrun in
     the guest's log; MOVE_HOME and MOVE_END move the caret), CJK text (the clipboard and the paste key), the host
@@ -43,7 +43,10 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     VAN_VM_KEYBOARD_GUEST (-1) and, with the host's, sets the shell's 1
     back to 0 within 60 s; the in-process reboot's run keeps the host's
     (the 0 read and left); the start after the stop takes
-    van_vm_host.keyboard again (1 again);
+    van_vm_host.keyboard again (1 again). An image whose own default is 1
+    (API 33 to 35; the writer "android") keeps it
+    throughout: the runtime leaves another writer's 1 (runtime/README.md,
+    Guest settings);
   - a guest reboot runs the kernel again in the same process and the guest
     boots again; a stop ends the run within its bound and gives the guest's
     RAM back (the footprint falls by at least FREED_MIB within SETTLE_S,
@@ -148,7 +151,7 @@ import adb  # noqa: E402  (runtime/scripts/adb.py)
 TOUCH_MAX = 0x7FFF
 KEY_LEFTCTRL, KEY_A, KEY_HOME, KEY_COPY, KEY_PASTE = 29, 30, 102, 133, 135
 MOVE_HOME, MOVE_END = 452, 453  # qwerty2.kl's caret keys (the host's Home and End)
-PHONE = (102.0, 1019.0)  # the launcher's hotseat Phone icon, 720x1280
+PHONE = (102.0, 1019.0)  # API 37's hotseat Phone icon, 720x1280, where the hierarchy has none
 EMPTY = (360.0, 300.0)   # an empty spot of its home screen
 # every character the text path types as keys of the US layout (vm_input.h)
 KEY_TEXT = "".join(chr(c) for c in range(0x20, 0x7F) if chr(c) not in "`~")
@@ -406,6 +409,27 @@ class Guest:
                 return node.get("text", "")
         return "(no search field)"
 
+    def launcher_icon(self, label: str) -> tuple[float, float] | None:
+        """The centre of the launcher's icon of that label (its content-desc
+        or text) in the window's hierarchy, in display pixels; None when
+        the hierarchy has none (the hotseat sits elsewhere on each
+        launcher: API 37's at y 1019, 33 and 34's lower)"""
+        out = self.sh("uiautomator dump /data/local/tmp/vm-ui.xml >/dev/null 2>&1; cat /data/local/tmp/vm-ui.xml",
+                      timeout=120)
+        try:
+            root = ElementTree.fromstring(out[out.find("<?xml"):] if "<?xml" in out else out)
+        except ElementTree.ParseError:
+            return None
+        for node in root.iter("node"):
+            if node.get("package") != "com.android.launcher3" or label not in (node.get("content-desc"),
+                                                                                node.get("text")):
+                continue
+            m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if m:
+                x0, y0, x1, y1 = (int(v) for v in m.groups())
+                return ((x0 + x1) / 2, (y0 + y1) / 2)
+        return None
+
 
 def getevent(guest: Guest, device: str, seconds: int, count: int, out: list[str]) -> threading.Thread:
     """getevent of count events on device (it exits after them, which
@@ -536,8 +560,10 @@ def check_input(probe: Probe, guest: Guest) -> None:
     # the launcher's Phone icon opens the dialer (its window focused, so
     # that the tap has a window to touch)
     guest.wait("the launcher focused", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
+    phone = guest.launcher_icon("Phone") or PHONE
+    log(f"the launcher's Phone icon at {phone}")
     frames0, _ = probe.frames()
-    probe.call(f"tap {PHONE[0]} {PHONE[1]}")
+    probe.call(f"tap {phone[0]} {phone[1]}")
     guest.wait("an activity over the launcher after the tap",
                lambda: (r := guest.resumed()) and "com.android.launcher3/" not in r and r, 180, 3)
     log(f"the tap opened {guest.resumed()}")
@@ -637,7 +663,8 @@ def text_and_clipboard_once(probe: Probe, guest: Guest, logs: str) -> None:
     probe.call(f"key {KEY_A}")
     probe.call(f"keyup {KEY_LEFTCTRL}")
     time.sleep(2)
-    # with the caret keys: "an", to the start, "V", to the end, "1"
+    # with the caret keys: "an", to the start, "V", to the end, "1" (on API
+    # 33 and 34 the runtime sends Alt+Left and Alt+Right for them)
     probe.text("an")
     probe.call(f"key {MOVE_HOME}")
     probe.text("V")
@@ -832,9 +859,35 @@ def guest_setting(guest: Guest) -> tuple[str, str]:
     return lines[0].strip(), m.group(1) if m else ""
 
 
-def check_keyboard(probe: Probe, guest: Guest, logs: str) -> None:
+def check_keyboard(probe: Probe, guest: Guest, logs: str) -> bool:
     """The start's guest keyboard (1 by the shell), a bad value refused,
-    the host's live (the shell's 1 back to 0)"""
+    the host's live (the shell's 1 back to 0). On an image whose own
+    default is 1 (Android 13 to 15's images: the system's "android" its
+    writer) the guest keyboard leaves it, and so does the
+    host's (another writer's 1 is kept: runtime/README.md, Guest settings);
+    true on such an image"""
+    wait_setting_line(guest, logs, "", 0, 180)
+    image_default = any(line.startswith(f"van-rt: android: guest setting {IME}: 1 already (the guest's keyboard; "
+                                        "set by android, left as it is)") for line in runtime_log_lines(logs))
+    if image_default:
+        got = guest_setting(guest)
+        if got != ("1", "android"):
+            raise Failure(f"the image's own default: {IME} is {got[0]!r} by {got[1]!r}, not 1 by android")
+        log(f"keyboard: the image's own {IME} 1 (by android) left as it is")
+        try:
+            probe.call("keyboard 3")
+            raise Failure("van_vm_set_keyboard(vm, 3) did not return -1")
+        except Failure as e:
+            if "err keyboard" not in str(e):
+                raise
+        after = len(runtime_log_lines(logs))
+        probe.call("keyboard 1")
+        wait_setting_line(guest, logs, ": untouched (the host's keyboard; its 1 was set by android, not the runtime)",
+                          after, 60)
+        if guest_setting(guest) != ("1", "android"):
+            raise Failure(f"the host's keyboard changed the image's own {IME}")
+        log(f"keyboard: van_vm_set_keyboard(vm, VAN_VM_KEYBOARD_HOST) left the image's own {IME} 1")
+        return True
     wait_setting_line(guest, logs, " = 1 (the guest's keyboard", 0, 180)
     got = guest_setting(guest)
     if got != ("1", "com.android.shell"):
@@ -855,6 +908,7 @@ def check_keyboard(probe: Probe, guest: Guest, logs: str) -> None:
     if got[0] != "0":
         raise Failure(f"the host's keyboard live: {IME} is {got[0]!r}, not 0")
     log(f"keyboard: van_vm_set_keyboard(vm, VAN_VM_KEYBOARD_HOST) set {IME} to 0 in {time.monotonic() - t:.1f} s")
+    return False
 
 
 def stop_and_check_footprint(probe: Probe) -> None:
@@ -1801,7 +1855,9 @@ def main() -> int:
         log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
         guest.boot(600)
         check_vcpus("first boot")
-        check_keyboard(probe, guest, logs)
+        image_default = check_keyboard(probe, guest, logs)
+        # the value the host's keyboard leaves: 0, or the image's own 1
+        host_left = ("1", "android") if image_default else ("0", "com.android.shell")
         info = probe.info()
         log(f"renderer {bytes.fromhex(info['renderer']).decode()}, display {info['display']}")
         n, number = probe.frames()
@@ -1836,10 +1892,11 @@ def main() -> int:
         if probe.frames()[0] <= frames_before:
             raise Failure("no frame after the reboot")
         check_vcpus("in-process reboot")
-        wait_setting_line(guest, logs, ": untouched (the host's keyboard; it is 0)", log_before_reboot, 180)
-        if guest_setting(guest)[0] != "0":
-            raise Failure(f"in-process reboot: {IME} is {guest_setting(guest)[0]!r}, not 0")
-        log(f"in-process reboot: the host's keyboard kept, {IME} 0 read and left")
+        wait_setting_line(guest, logs, ": untouched (the host's keyboard; its 1 was set by android, not the runtime)"
+                          if image_default else ": untouched (the host's keyboard; it is 0)", log_before_reboot, 180)
+        if guest_setting(guest)[0] != host_left[0]:
+            raise Failure(f"in-process reboot: {IME} is {guest_setting(guest)[0]!r}, not {host_left[0]}")
+        log(f"in-process reboot: the host's keyboard kept, {IME} {host_left[0]} read and left")
         info = probe.info()
         log(f"in-process reboot: run {info['boots']} booted {time.monotonic() - t1:.0f} s after the reboot")
         check_surface(probe)
@@ -1854,9 +1911,11 @@ def main() -> int:
         guest.boot(600)
         check_vcpus("start after the stop")
         # van_vm_start() takes van_vm_host.keyboard again (the logs are new)
-        wait_setting_line(guest, logs, " = 1 (the guest's keyboard", 0, 180)
-        if guest_setting(guest) != ("1", "com.android.shell"):
-            raise Failure(f"start after the stop: {IME} is {guest_setting(guest)!r}, not 1 by the shell")
+        wait_setting_line(guest, logs, ": 1 already (the guest's keyboard; set by android"
+                          if image_default else " = 1 (the guest's keyboard", 0, 180)
+        want = ("1", "android") if image_default else ("1", "com.android.shell")
+        if guest_setting(guest) != want:
+            raise Failure(f"start after the stop: {IME} is {guest_setting(guest)!r}, not 1 by {want[1]}")
         log(f"start after the stop: van_vm_host.keyboard again, {IME} 1")
         frames_before, _ = probe.frames()
         probe.call(f"tap {PHONE[0]} {PHONE[1]}")
