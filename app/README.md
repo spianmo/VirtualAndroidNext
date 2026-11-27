@@ -1040,7 +1040,9 @@ to the run in progress.
   altitude, speed, bearing and accuracy as NaN).
 - Battery (`BatteryBridge`): `UIDevice`'s level and state (charging,
   full) at the start and at each change (`van_vm_battery_set()`, which
-  later runs keep); unknown (the Simulator) shows as 100 % on AC.
+  later runs keep); unknown (the Simulator) shows as 100 % on AC. On
+  macOS the power sources' (IOKit) change notification stands in for
+  `UIDevice`'s, its run loop source invalidated with the bridge.
 - Audio (`AudioBridge`): each of the guest's streams (`audio_stream`)
   that the plan takes (the speaker with Speaker on, the microphone with
   its switch and permission) starts its own `AVAudioEngine`: the speaker pulls the guest's S16

@@ -813,6 +813,22 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertEqual(sink.batteries.last, bridges.battery.current)
     }
 
+#if os(macOS)
+    /// The power sources' notification ends with its bridge: a change of
+    /// the Mac's power after a session's bridges went never reaches them
+    @MainActor
+    func testBatterySourceEndsWithItsBridge() throws {
+        var bridges: GuestBridges? = GuestBridges()
+        bridges?.battery.start()
+        guard let source = bridges?.battery.source else {
+            throw XCTSkip("no power sources' notification on this Mac")
+        }
+        XCTAssertTrue(CFRunLoopSourceIsValid(source))
+        bridges = nil
+        XCTAssertFalse(CFRunLoopSourceIsValid(source), "the source still calls a freed bridge")
+    }
+#endif
+
     func testLocationFix() {
         let l = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 51.477928, longitude: -0.001545), altitude: 46,
                            horizontalAccuracy: 5, verticalAccuracy: 3, course: 90, speed: 1.5, timestamp: Date())

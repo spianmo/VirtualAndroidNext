@@ -27,12 +27,20 @@ final class BatteryBridge: @unchecked Sendable {
     private var started = false
     private var observers: [NSObjectProtocol] = []
 #if os(macOS)
-    private var source: CFRunLoopSource?
+    /// The power sources' notification on the main run loop; its callback
+    /// holds this bridge unretained, so it ends with the bridge (deinit)
+    private(set) var source: CFRunLoopSource?
 #endif
 
     init(output: GuestSinkBox) {
         self.output = output
     }
+
+#if os(macOS)
+    deinit {
+        if let source { CFRunLoopSourceInvalidate(source) }
+    }
+#endif
 
     /// The state as the guest takes it, from a level (0..1, nil or below 0:
     /// unknown) and whether the device charges or is full on power
