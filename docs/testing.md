@@ -33,7 +33,12 @@ install's `.dm`), an app built by the Android Gradle plugin whose licence
 allows the use, e.g. K-9 Mail (Apache-2.0) as F-Droid ships it; without it
 the configure says `runtime-vm-darwin-files-profile: skipped,
 VAN_TEST_PROFILE_APK is not set` and a run of `check-integration` does not
-check the `.dm` against a guest.
+check the `.dm` against a guest. Likewise the kernel's Android boots
+(`kernel-k1-boot-engine-android`, `kernel-android-boot-*`) need an Android
+root (`-DVAN_HARNESS_ANDROID_SYSROOT=<dir>`, below) besides
+`VAN_KERNEL_WORK`; without it the configure says `kernel android boot tests:
+skipped, VAN_HARNESS_ANDROID_SYSROOT is not set`. A change to `kernel/` or
+`engine/` runs them on the build server.
 
 ## Oracles
 
