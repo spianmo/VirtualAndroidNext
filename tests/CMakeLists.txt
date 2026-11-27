@@ -53,8 +53,9 @@ van_add_python_test(NAME kernel-cpu-profile SUITE tooling
 # kernel (run by the runtime's launcher with 16 KiB host pages); with an
 # Android root (VAN_HARNESS_ANDROID_SYSROOT) also the common suite with the
 # image's toybox and mksh, and the android suite (the Android kernel
-# features) in every mode, with the binder misc devices and of the
-# freestanding kernel
+# features) in every mode, with the binder misc devices, with
+# binder.pending_frozen=0 (Android 13's profile) and of the freestanding
+# kernel
 set(VAN_KERNEL_WORK "" CACHE PATH "Work directory of the kernel boot test")
 set(VAN_HARNESS_ANDROID_SYSROOT "" CACHE PATH "Android root for harness-android-toybox")
 if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
@@ -99,6 +100,14 @@ if(VAN_KERNEL_WORK AND VAN_PLATFORM STREQUAL "linux"
             COMMAND ${kernel_boot} --suite android --mode engine ${android_root}
                 --append binder.misc_devices=1
                 --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-android-boot-engine-binder-misc"
+            REQUIRES ${android_inputs}
+            RESOURCE_LOCK van-kernel-work)
+        # a oneway call to a frozen process completes as before Linux 6.7
+        # (k3binder --no-pending-frozen)
+        van_add_test(NAME kernel-android-boot-engine-pending-frozen0 SUITE integration TIMEOUT 1800
+            COMMAND ${kernel_boot} --suite android --mode engine ${android_root}
+                --append binder.pending_frozen=0
+                --scratch "${CMAKE_BINARY_DIR}/test-scratch/kernel-android-boot-engine-pending-frozen0"
             REQUIRES ${android_inputs}
             RESOURCE_LOCK van-kernel-work)
         van_add_test(NAME kernel-android-boot-freestanding SUITE integration TIMEOUT 1800
