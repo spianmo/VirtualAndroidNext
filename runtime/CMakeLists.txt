@@ -855,7 +855,8 @@ van_add_test(NAME runtime-tier-images SUITE tooling TIMEOUT 60
 # runtime-vm-darwin's checks (tests/vm/vm-test.py) on a stand-in probe and
 # guest: the frame windows (a static screen, the display off), the search
 # field's text from the window hierarchy, the retry after a recreated
-# search activity, the waits' end when the probe ended.
+# search activity, the waits' end when the probe ended, the WebView page's
+# verdict (runtime-vm-darwin-webview).
 van_add_python_test(NAME runtime-vm-test-script SUITE tooling TIMEOUT 60
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vm_test_script.py")
 
@@ -1059,6 +1060,17 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --snapshots
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # WebGPU in the guest's web views on ANGLE Metal's ES 3.0: a page's
+    # adapter answered with the runtime's WebView command-line file
+    # (ext.android.webview_webgpu=off), the file kept at the next start,
+    # removed with =on (and the page ends the app again: WebView's abort,
+    # its process gone), the user's hand-written line kept with either value
+    van_add_python_test(NAME runtime-vm-darwin-webview SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --webview
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx

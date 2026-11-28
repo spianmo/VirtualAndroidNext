@@ -860,6 +860,273 @@ GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing)
     return r;
 }
 
+// ---- WebGPU in the guest's web views ----
+
+namespace {
+
+// The file's name for the shell, and the head that reads it: one byte more
+// than kWebViewCommandLineMax, so a longer file shows as such
+std::string webview_file_var()
+{
+    return std::string("f=") + kWebViewCommandLine + "; ";
+}
+
+std::string webview_head()
+{
+    return "head -c " + std::to_string(kWebViewCommandLineMax + 1) + " $f";
+}
+
+// The line as the write leaves it in the file
+std::string webview_runtimes_content()
+{
+    return std::string(kWebViewNoWebGpu) + "\n";
+}
+
+// The output's first `count` sections, each ended by a line "~", and the
+// rest after them as it is (bytes of a file); false where it has fewer
+bool split_sections(const std::string& s, size_t count, std::vector<std::string>& sections, std::string& rest)
+{
+    sections.clear();
+    size_t at = 0;
+    size_t start = 0;
+    while (sections.size() < count) {
+        if (at >= s.size()) return false;
+        size_t end = s.find('\n', at);
+        if (end == std::string::npos) return false;
+        if (end - at == 1 && s[at] == '~') {
+            sections.push_back(s.substr(start, at - start));
+            start = end + 1;
+        }
+        at = end + 1;
+    }
+    rest = s.substr(start);
+    return true;
+}
+
+// The file section's description: "none", "other", or "file" and the
+// bytes read
+GuestWebViewState::File webview_file(const std::string& section, std::string* other, bool* known)
+{
+    using File = GuestWebViewState::File;
+    *known = true;
+    const size_t nl = section.find('\n');
+    const std::string head = nl == std::string::npos ? section : section.substr(0, nl);
+    if (head == "none" && (nl == std::string::npos || nl + 1 == section.size())) return File::None;
+    if (head == "other") {
+        *other = "not a regular file";
+        return File::Other;
+    }
+    if (head != "file" || nl == std::string::npos) {
+        *known = false;
+        return File::None;
+    }
+    const std::string content = section.substr(nl + 1);
+    if (content == webview_runtimes_content()) return File::Runtimes;
+    if (content.size() > kWebViewCommandLineMax) {
+        *other = "more than " + std::to_string(kWebViewCommandLineMax) + " bytes";
+    } else {
+        std::string line = content.substr(0, content.find('\n'));
+        if (line.size() > 80) line = line.substr(0, 80) + "...";
+        *other = std::to_string(content.size()) + " bytes: '" + line + "'";
+    }
+    return File::Other;
+}
+
+}  // namespace
+
+std::string webview_read_command()
+{
+    return std::string("getprop ro.debuggable; getprop ro.build.type; echo '~'; dumpsys webviewupdate 2>&1 | "
+                       "grep -E '^ *Current WebView package'; echo '~'; ") +
+           webview_file_var() + "if [ -f $f ]; then echo file; " + webview_head() +
+           "; elif [ -e $f ] || [ -L $f ]; then echo other; else echo none; fi";
+}
+
+std::string webview_write_command()
+{
+    // set -C: no write over a file that appeared since the read (the
+    // user's); the mode lets the apps' processes read it
+    return webview_file_var() + "set -C; printf '%s\\n' '" + kWebViewNoWebGpu + "' > $f && chmod 644 $f; set +C; " +
+           "echo '~'; stat -c %a $f 2>&1; echo '~'; " + webview_head() + " 2>&1";
+}
+
+std::string webview_remove_command()
+{
+    return webview_file_var() + "if printf '%s\\n' '" + kWebViewNoWebGpu + "' | cmp -s - $f; then rm -f $f; fi; " +
+           "echo '~'; if [ -e $f ] || [ -L $f ]; then echo present; else echo none; fi";
+}
+
+bool GuestWebViewState::reads_file() const
+{
+    return debuggable == "1" && (build_type == "userdebug" || build_type == "eng");
+}
+
+std::optional<unsigned> webview_major(const std::string& version)
+{
+    unsigned v = 0;
+    size_t digits = 0;
+    for (char c : version) {
+        if (c < '0' || c > '9') break;
+        if (++digits > 6) return std::nullopt;
+        v = v * 10 + static_cast<unsigned>(c - '0');
+    }
+    if (!digits) return std::nullopt;
+    return v;
+}
+
+std::optional<GuestWebViewState> parse_webview_state(const std::string& output, std::string* why)
+{
+    auto fail = [&](const std::string& w) -> std::optional<GuestWebViewState> {
+        if (why) *why = w;
+        return std::nullopt;
+    };
+    std::vector<std::string> sections;
+    std::string rest;
+    if (!split_sections(output, 2, sections, rest)) return fail("reading the guest's state gave '" + first_line(output) + "'");
+    GuestWebViewState st;
+    const auto props = lines_of(sections[0]);
+    if (props.size() != 2) return fail("reading the guest's properties gave '" + first_line(sections[0]) + "'");
+    st.debuggable = props[0];
+    st.build_type = props[1];
+    bool known = false;
+    st.file = webview_file(rest, &st.other, &known);
+    if (!known) return fail("reading " + std::string(kWebViewCommandLine) + " gave '" + first_line(rest) + "'");
+    // "  Current WebView package (name, version): (<name>, <version>)", or
+    // "  Current WebView package is null"
+    static constexpr std::string_view kNamed = "Current WebView package (name, version): (";
+    static constexpr std::string_view kNull = "Current WebView package is null";
+    bool provider_line = false;
+    for (const auto& raw : lines_of(sections[1])) {
+        const std::string_view line = std::string_view(raw).substr(std::min(raw.find_first_not_of(' '), raw.size()));
+        if (line == kNull) {
+            provider_line = true;
+        } else if (line.substr(0, kNamed.size()) == kNamed && line.size() > kNamed.size() && line.back() == ')') {
+            const std::string_view inner = line.substr(kNamed.size(), line.size() - kNamed.size() - 1);
+            const size_t comma = inner.find(", ");
+            if (comma == std::string_view::npos || comma == 0) continue;
+            st.provider = std::string(inner.substr(0, comma));
+            st.version = std::string(inner.substr(comma + 2));
+            provider_line = true;
+        }
+    }
+    if (!provider_line) {
+        // the removal goes on without it: the provider decides nothing there
+        st.provider_read = false;
+        st.provider.clear();
+        st.version.clear();
+        if (why) *why = "dumpsys webviewupdate gave no current package ('" + first_line(sections[1]) + "')";
+    }
+    return st;
+}
+
+GuestWebView ensure_webview_webgpu(const GuestShell& shell, WebViewWebGpu want)
+{
+    using Outcome = GuestWebView::Outcome;
+    using File = GuestWebViewState::File;
+    GuestWebView r;
+    std::string out, why;
+    if (!shell(webview_read_command(), &out, &why)) {
+        r.detail = "reading the guest's state: " + why;
+        return r;
+    }
+    std::string provider_why;
+    const auto st = parse_webview_state(out, &provider_why);
+    if (!st) {
+        r.detail = provider_why;
+        return r;
+    }
+    if (st->file == File::Other) {
+        r.outcome = Outcome::KeptOther;
+        r.detail = st->other;
+        return r;
+    }
+    if (want == WebViewWebGpu::On) {
+        if (st->file == File::None) {
+            r.outcome = Outcome::Absent;
+            return r;
+        }
+        if (!shell(webview_remove_command(), &out, &why)) {
+            r.detail = "removing it: " + why;
+            return r;
+        }
+        std::vector<std::string> sections;
+        std::string rest;
+        if (!split_sections(out, 1, sections, rest) || lines_of(rest) != std::vector<std::string>{"none"}) {
+            r.detail = "removing it gave '" + first_line(out) + "'";
+            return r;
+        }
+        r.outcome = Outcome::Removed;
+        return r;
+    }
+    if (st->file == File::Runtimes) {
+        r.outcome = Outcome::Kept;
+        return r;
+    }
+    // the file is missing: written only where it has an effect
+    if (!st->reads_file()) {
+        r.outcome = Outcome::Skipped;
+        r.detail = "ro.debuggable is '" + st->debuggable + "', ro.build.type '" + st->build_type +
+                   "': WebView reads no command-line file";
+        return r;
+    }
+    if (!st->provider_read) {
+        r.detail = provider_why;
+        return r;
+    }
+    if (st->provider.empty()) {
+        r.outcome = Outcome::Skipped;
+        r.detail = "the guest has no WebView provider";
+        return r;
+    }
+    const std::string named = st->provider + " " + st->version;
+    const auto major = webview_major(st->version);
+    if (!major) {
+        r.outcome = Outcome::Skipped;
+        r.detail = named + ": a version without a number";
+        return r;
+    }
+    if (*major < kWebViewFirstAffectedMajor) {
+        r.outcome = Outcome::Skipped;
+        r.detail = named + " is older than " + std::to_string(kWebViewFirstAffectedMajor) +
+                   " (its WebGPU asks for no ES 3.1 context)";
+        return r;
+    }
+    if (*major >= kWebViewFixedMajor) {
+        r.outcome = Outcome::Skipped;
+        r.detail = named + " has WebView's own fix (" + std::to_string(kWebViewFixedMajor) + " and later)";
+        return r;
+    }
+    if (!shell(webview_write_command(), &out, &why)) {
+        r.detail = "writing it: " + why;
+        return r;
+    }
+    std::vector<std::string> sections;
+    std::string rest;
+    if (!split_sections(out, 2, sections, rest) || lines_of(sections[1]) != std::vector<std::string>{"644"} ||
+        rest != webview_runtimes_content()) {
+        r.detail = "writing it gave '" + first_line(out) + "'";
+        return r;
+    }
+    r.outcome = Outcome::Written;
+    r.detail = named;
+    return r;
+}
+
+GuestWebView keep_webview_webgpu(const GuestShell& shell, WebViewWebGpu want, int tries,
+                                 const std::function<bool()>& retry,
+                                 const std::function<void(int, const GuestWebView&)>& on_failure)
+{
+    GuestWebView r;
+    r.detail = "not tried";
+    for (int i = 0; i < tries; i++) {
+        if (i && !retry()) break;
+        r = ensure_webview_webgpu(shell, want);
+        if (r.outcome != GuestWebView::Outcome::Failed) return r;
+        if (on_failure) on_failure(i + 1, r);
+    }
+    return r;
+}
+
 // ---- a stream to any of adbd's services ----
 
 namespace adb {

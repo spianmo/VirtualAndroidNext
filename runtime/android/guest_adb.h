@@ -13,8 +13,9 @@
 //
 // The guest changes the runtime makes (runtime/README.md, Guest settings):
 // ensure_guest_setting() for each of guest_settings_for(),
-// rejoin_wifi_if_disabled() and the keyboard haptics overlay
-// ensure_haptics_overlay().
+// rejoin_wifi_if_disabled(), the keyboard haptics overlay
+// ensure_haptics_overlay() and WebView's command-line file
+// ensure_webview_webgpu().
 #pragma once
 
 #include <atomic>
@@ -329,6 +330,100 @@ struct GuestOverlay {
 };
 
 GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing);
+
+// ---- WebGPU in the guest's web views: WebView's command-line file ----
+
+// Android's WebView 143 to 145 ends the app's process when one of its
+// pages asks for a WebGPU adapter on a guest whose GLES is 3.0 (ANGLE on
+// Metal): its in-process GPU thread asks the guest's EGL for an ES 3.1
+// context, which it refuses, and aborts (gl_version_info.cc's FATAL).
+// WebGPU's decoder makes that context on native EGL from M143 (before, only
+// with --use-webgpu-adapter=opengles); Chromium fixed the abort in M146
+// (eb16ea292048), where the page gets no adapter. WebView reads switches
+// from kWebViewCommandLine on debuggable builds only (Build.TYPE userdebug
+// or eng), at each start of a WebView in an app's process, and skips the
+// first word (the program's name). With WebViewWebGpu::Off the runtime
+// writes kWebViewNoWebGpu to it (as the shell user, mode 644) at each start
+// where the guest's data has no such file (also after the user removed
+// it), ro.debuggable is 1, ro.build.type userdebug or eng and the current
+// WebView provider's versionName's major is kWebViewFirstAffectedMajor or
+// later and below kWebViewFixedMajor; a file there is kept as it is (the
+// runtime's line, the user's own, other switches). With WebViewWebGpu::On
+// a file whose content is exactly the line and its line ending (the
+// runtime's: its first word is the runtime's own) is removed, any other
+// kept. The guest's own state is the record: nothing on the host.
+inline constexpr const char* kWebViewCommandLine = "/data/local/tmp/webview-command-line";
+inline constexpr const char* kWebViewNoWebGpu = "virtualandroidnext --disable-features=WebGPUService";
+inline constexpr unsigned kWebViewFirstAffectedMajor = 143;
+inline constexpr unsigned kWebViewFixedMajor = 146;
+// the most of the file a read takes: a longer file is not the runtime's
+inline constexpr size_t kWebViewCommandLineMax = 4096;
+
+// Off: WebGPU off in the guest's web views (the file written where it
+// has an effect); On: WebGPU as WebView has it (the runtime's file removed)
+enum class WebViewWebGpu { Off, On };
+
+// The guest's state: ro.debuggable and ro.build.type, a line "~", dumpsys
+// webviewupdate's current package line, a line "~", then "none", "other"
+// (no regular file) or "file" and the file's first kWebViewCommandLineMax
+// + 1 bytes
+std::string webview_read_command();
+// The write, never over a file (the shell's noclobber), then a line "~",
+// the file's mode, a line "~" and its content as the read gives it
+std::string webview_write_command();
+// The removal where the content is exactly the runtime's line, then a line
+// "~" and "present" or "none"
+std::string webview_remove_command();
+
+struct GuestWebViewState {
+    std::string debuggable;  // ro.debuggable ("" where unset)
+    std::string build_type;  // ro.build.type
+    // the current WebView provider and its versionName; empty where the
+    // guest has none ("Current WebView package is null")
+    std::string provider;
+    std::string version;
+    // false where dumpsys gave neither line (not answering yet)
+    bool provider_read = true;
+    enum class File { None, Runtimes, Other };
+    File file = File::None;
+    // Other: what is there ("<n> bytes: <first line>", "more than 4096
+    // bytes", "not a regular file")
+    std::string other;
+
+    // WebView reads the file here (ro.debuggable 1, userdebug or eng)
+    bool reads_file() const;
+};
+
+// The read's output as the state; nullopt, with why, for an output that is
+// not the read's; why also where the provider's line is missing
+// (provider_read false: dumpsys not answering)
+std::optional<GuestWebViewState> parse_webview_state(const std::string& output, std::string* why);
+
+// The versionName's major ("145" of "145.0.7632.218"); nullopt where it
+// does not start with a number
+std::optional<unsigned> webview_major(const std::string& version);
+
+struct GuestWebView {
+    // Written: the file written (detail: the provider and version);
+    // Kept: the runtime's line there, kept; KeptOther: another file kept
+    // as it is (detail: what is there); Removed: the runtime's file
+    // removed; Absent: no file to remove; Skipped: not written (detail:
+    // why: no effect, no provider, a WebView older than 143 or with its
+    // own fix); Failed: why
+    enum class Outcome { Written, Kept, KeptOther, Removed, Absent, Skipped, Failed };
+    Outcome outcome = Outcome::Failed;
+    std::string detail;
+};
+
+// One try: the state read, then the write or the removal it calls for
+GuestWebView ensure_webview_webgpu(const GuestShell& shell, WebViewWebGpu want);
+
+// Up to tries tries of it, retry() before each after the first (false: the
+// run stops, no more); on_failure gets each failed try (from 1). The last
+// try's result (Failed after tries failures or a stop).
+GuestWebView keep_webview_webgpu(const GuestShell& shell, WebViewWebGpu want, int tries,
+                                 const std::function<bool()>& retry,
+                                 const std::function<void(int, const GuestWebView&)>& on_failure);
 
 // A command whose output is taken as it comes: on_output gets each piece
 // in order, on_tick is called at least every 50 ms while it runs until it

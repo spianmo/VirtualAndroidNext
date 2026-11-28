@@ -44,7 +44,14 @@ on a stand-in probe and guest with a simulated clock:
     ranchu camera provider's instance from its manifest fragment (API
     37's <fqname>, 34's <instance>) or, on 33, the vendor's manifest.xml,
     and its devices in dumpsys media.camera of an AIDL and of 33's HIDL
-    provider.
+    provider;
+  - load_webgpu_page() (runtime-vm-darwin-webview) on a stand-in WebView
+    Shell: WebView's abort (gl_version_info.cc's FATAL or the SIGTRAP in
+    Chrome_InProcGp) with the process gone ends the app; the guest EGL's
+    EGL_BAD_CONFIG refusal is no verdict (a WebView that logs it and
+    answers the page passes as answered); an abort whose process stays and
+    an answer whose process went fail; a SIGTRAP of another thread is not
+    WebView's abort.
 
   - ring_verdict() (runtime-vm-darwin-ring): a ring that ends with the
     host's stop within 100 ms of the runtime's hold of Telecom's
@@ -666,8 +673,98 @@ def ring_verdicts() -> None:
     check([(round(t, 3), w) for t, w in got] == want, f"the guest's vibrations ({got})")
 
 
+REFUSAL = "E/gfxstream( 2639): eglCreateContext: EGL_BAD_CONFIG: no ES 3.1 support"
+SIGTRAP = ("F/libc    ( 2639): Fatal signal 5 (SIGTRAP), code 1 (TRAP_BRKPT), fault addr 0x73f2b732f4 in tid 2692 "
+           "(Chrome_InProcGp), pid 2639 (m.webview_shell)")
+ABORT_MESSAGE = ("F/DEBUG   ( 2763): Abort message: '[FATAL:ui/gl/gl_version_info.cc:73] Chrome runs only on top of "
+                 "OpenGL ES through either ANGLE or native: VERSION = '")
+NO_PROVIDER = "E/chromium( 2639): [ERROR:gpu_channel.cc(1)] Failed to create WebGPU Context Provider"
+ANSWER_NULL = "I/chromium( 2639): [INFO:CONSOLE(5)] \"VANTEST adapter=null\", source: http://localhost:8080/"
+
+
+class PageProbe:
+    def alive(self) -> None:
+        pass
+
+
+class PageGuest(vt.Guest):
+    """WebView Shell on a stand-in guest: its logcat has each event's line
+    from its time (s after the page's start), its process is gone from
+    `gone_at` (None: never)"""
+
+    def __init__(self, clock: list[float], events: list[tuple[float, str]], gone_at: float | None) -> None:
+        super().__init__(PageProbe())
+        self.cached_port = 5555
+        self.clock, self.events, self.gone_at = clock, events, gone_at
+
+    def sh(self, cmd: str, timeout: float = 60) -> str:
+        t = self.clock[0]
+        if cmd.startswith("pidof"):
+            return "" if self.gone_at is not None and t >= self.gone_at else "2639\n"
+        if "logcat -d -v brief" in cmd:
+            return "".join(ln + "\n" for at, ln in self.events if at <= t)
+        if "toybox nc 127.0.0.1 8080" in cmd:
+            return "HTTP/1.0 200 OK\r\n"
+        if "am start -W" in cmd:
+            return "Status: ok\n"
+        return ""
+
+
+def page(events: list[tuple[float, str]], gone_at: float | None) -> str:
+    """load_webgpu_page()'s verdict on a stand-in WebView Shell: "answered",
+    "ended" or the Failure"""
+    clock = [0.0]
+    saved = vt.time, vt.adb.push
+    vt.time = FakeTime()
+    vt.time.monotonic = lambda: clock[0]
+    vt.time.sleep = lambda s: clock.__setitem__(0, clock[0] + s)
+    vt.adb.push = lambda *a, **k: None
+    try:
+        alive, _ = vt.load_webgpu_page(PageGuest(clock, events, gone_at), "page")
+        return "answered" if alive else "ended"
+    except vt.Failure as e:
+        return "Failure: " + str(e)
+    finally:
+        vt.time, vt.adb.push = saved
+
+
+def webview_pages() -> None:
+    # WebView 145 on ES 3.0: the refusal, the SIGTRAP, debuggerd's abort
+    # message, the process gone some seconds later (debuggerd dumps it)
+    got = page([(1, REFUSAL), (2, SIGTRAP), (3, ABORT_MESSAGE)], gone_at=7)
+    check(got == "ended", f"WebView 145's abort with its process gone: ended ({got!r})")
+    got = page([(1, REFUSAL), (2, ABORT_MESSAGE)], gone_at=2)
+    check(got == "ended", f"the FATAL alone with the process gone: ended ({got!r})")
+    # the runtime's file there: no adapter, the app alive
+    got = page([(1, NO_PROVIDER), (2, ANSWER_NULL)], gone_at=None)
+    check(got == "answered", f"the file's WebView: answered ({got!r})")
+    # a WebView that logs the guest EGL's refusal and lives (M146's fix):
+    # not WebView's abort
+    got = page([(1, REFUSAL), (2, ANSWER_NULL)], gone_at=None)
+    check(got == "answered", f"the refusal logged, the page answered, the app alive: answered ({got!r})")
+    got = page([(1, REFUSAL)], gone_at=None)
+    check(got.startswith("Failure: page: the page's adapter or WebView's abort"),
+          f"the refusal alone is no verdict ({got[:120]!r})")
+    # the abort's process stays: no verdict either way
+    got = page([(1, SIGTRAP), (2, ABORT_MESSAGE)], gone_at=None)
+    check(got.startswith("Failure: ") and "still there" in got, f"an abort whose process stays fails ({got[:160]!r})")
+    # the page answered, then the process went without WebView's abort
+    got = page([(1, ANSWER_NULL)], gone_at=5)
+    check(got.startswith("Failure: page: the page answered but WebView Shell is gone"),
+          f"an answer whose process went fails ({got[:120]!r})")
+    # answered, then WebView's abort within the 10 s: ended
+    got = page([(1, ANSWER_NULL), (6, SIGTRAP)], gone_at=8)
+    check(got == "ended", f"an abort after the answer: ended ({got!r})")
+    # a SIGTRAP of another thread is not WebView's abort
+    other = SIGTRAP.replace("(Chrome_InProcGp)", "(RenderThread)")
+    check(vt.page_verdict([other], False) == "", "a SIGTRAP of another thread: no verdict")
+    check(vt.page_verdict([REFUSAL], False) == "", "the refusal: no verdict")
+    check(vt.page_verdict([ABORT_MESSAGE], True) == "aborting", "the abort, the process there: aborting")
+
+
 def main() -> int:
     older_levels()
+    webview_pages()
     probe_ends()
     replies_by_sequence()
     lanes_verdicts()

@@ -5,8 +5,9 @@
 // card's switches, state lines and keyboard, the per-device settings in
 // settings.json (and a settings.json from before them; the keys this build
 // does not know kept, also beside the device's keyboard; each key written
-// once, from its field), the backup exclusion of the app's data, and a
-// device's storage usage.
+// once, from its field), the Video and Web views cards' switches (the
+// latter's option line, session log line and words), the backup exclusion
+// of the app's data, and a device's storage usage.
 import Foundation
 import XCTest
 
@@ -327,6 +328,78 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertFalse(s.prepareSettings(device: DeviceSettings(), hostDecodes: false).hostCodecs,
                        "no hardware decoding on this device")
         XCTAssertFalse(s.prepareSettings(hostDecodes: true).hostCodecs, "no device")
+    }
+
+    /// WebGPU in web views: each device's switch, on by default (also in a
+    /// device entry from before it, and for a value of the wrong type), off
+    /// where written so; a start of an image whose WebView reads its
+    /// command-line file gets the switch as the runtime's option line, a
+    /// Play Store image (a user build) none; the session log's line
+    func testWebViewsSwitch() throws {
+        XCTAssertTrue(DeviceSettings().webGPUOffInWebViews)
+        let before = try JSONDecoder().decode(DeviceSettings.self, from: Data(#"{"vcpus": 2}"#.utf8))
+        XCTAssertTrue(before.webGPUOffInWebViews, "an entry from before the switch: on")
+        let wrongType = try JSONDecoder().decode(DeviceSettings.self,
+                                                 from: Data(#"{"webGPUOffInWebViews": "no"}"#.utf8))
+        XCTAssertTrue(wrongType.webGPUOffInWebViews, "a value of the wrong type: the default")
+        var off = DeviceSettings()
+        off.webGPUOffInWebViews = false
+        let data = try JSONEncoder().encode(off)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["webGPUOffInWebViews"] as? Bool, false)
+        XCTAssertEqual(try JSONDecoder().decode(DeviceSettings.self, from: data), off)
+        // beside a key this build does not know
+        let future = try JSONDecoder().decode(DeviceSettings.self,
+                                              from: Data(#"{"webGPUOffInWebViews": false, "futureKey": 3}"#.utf8))
+        XCTAssertFalse(future.webGPUOffInWebViews)
+        XCTAssertNotNil(future.unknown.values["futureKey"])
+        XCTAssertNil(future.unknown.values["webGPUOffInWebViews"], "a known key")
+
+        XCTAssertEqual(DeviceSettings().webViews(imageTag: "default"), true)
+        XCTAssertEqual(DeviceSettings().webViews(imageTag: "google_apis"), true)
+        XCTAssertEqual(off.webViews(imageTag: "default"), false)
+        XCTAssertNil(DeviceSettings().webViews(imageTag: "google_apis_playstore"), "a user build: not chosen")
+        XCTAssertNil(off.webViews(imageTag: "google_apis_playstore"))
+        XCTAssertTrue(LaunchOptionNotes.webViewReadsCommandLine(imageTag: "default"))
+        XCTAssertFalse(LaunchOptionNotes.webViewReadsCommandLine(imageTag: "google_apis_playstore"))
+
+        XCTAssertEqual(GuestWebViews.optionLines(webGPUOff: true), ["ext.android.webview_webgpu=off"])
+        XCTAssertEqual(GuestWebViews.optionLines(webGPUOff: false), ["ext.android.webview_webgpu=on"])
+        XCTAssertEqual(GuestWebViews.optionLines(webGPUOff: nil), [])
+        XCTAssertEqual(GuestWebViews.logLine(webGPUOff: true),
+                       "web views: WebGPU off (ext.android.webview_webgpu=off: WebView's command-line file where WebView 143 to 145 reads it)")
+        XCTAssertTrue(GuestWebViews.logLine(webGPUOff: false).hasPrefix("web views: WebGPU as WebView has it ("))
+        XCTAssertTrue(GuestWebViews.logLine(webGPUOff: nil).hasPrefix("web views: not chosen"))
+        // a guest is made anew for another choice (its option line)
+        let dir = URL(fileURLWithPath: "/tmp/van-webviews", isDirectory: true)
+        var a = GuestConfiguration(kernel: dir, gfx: dir, instance: dir, logs: dir, image: "img")
+        var b = a
+        a.webGPUOffInWebViews = true
+        b.webGPUOffInWebViews = false
+        XCTAssertNotEqual(a, b)
+    }
+
+    /// The Web views card's words in English and Simplified Chinese
+    func testWebViewsStrings() throws {
+        func lproj(_ language: String) throws -> Bundle {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: language, withExtension: "lproj"))
+            return try XCTUnwrap(Bundle(url: url))
+        }
+        let en = try lproj("en"), zh = try lproj("zh-Hans")
+        let enL = Locale(identifier: "en_US"), zhL = Locale(identifier: "zh_Hans_CN")
+        XCTAssertEqual(GuestWebViews.section(bundle: en, locale: enL), "Web views")
+        XCTAssertEqual(GuestWebViews.section(bundle: zh, locale: zhL), "网页视图")
+        XCTAssertEqual(GuestWebViews.title(bundle: en, locale: enL), "Turn off WebGPU in web views")
+        XCTAssertEqual(GuestWebViews.title(bundle: zh, locale: zhL), "在网页视图中关闭 WebGPU")
+        XCTAssertEqual(GuestWebViews.footnote(host: "iPhone", bundle: en, locale: enL), """
+            Android's WebView 143 to 145 closes apps that open a web page with WebGPU on this iPhone's \
+            graphics (OpenGL ES 3.0). On: where Android's WebView is one of them, its command-line file turns \
+            WebGPU off. Off: the file is removed at the next start.
+            """)
+        XCTAssertEqual(GuestWebViews.footnote(host: "iPhone", bundle: zh, locale: zhL), """
+            在此 iPhone 的图形（OpenGL ES 3.0）上，应用打开使用 WebGPU 的网页时，Android 的 WebView 143 至 145 会关闭该应用。\
+            开启：Android 的 WebView 为其中之一时，用其命令行文件关闭 WebGPU。关闭：下次启动时移除该文件。
+            """)
     }
 
     /// The image profiles offer the option where the image's decoders were
@@ -650,6 +723,8 @@ final class DeviceSettingsTests: XCTestCase {
         device.adbNetwork = AdbNetworkSettings(enabled: true)
         device.keyboard = .ios
         device.outgoingCalls = .iPhone
+        device.hostVideoDecoding = false
+        device.webGPUOffInWebViews = false
         settings.devices["img"] = device
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
