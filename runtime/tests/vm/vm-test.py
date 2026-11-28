@@ -61,7 +61,8 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
-               [--display-change | --files | --grow | --snapshots | --ring | --webview]
+               [--display-change | --files | --grow | --snapshots | --ring | --webview
+                | --gpu-cycles N --metal-refuse <lib> [--no-gate] [--no-lost]]
 
 runtime-vm-darwin-display (--display-change) checks instead the display
 across starts of one process: the instance prepared at 720x1280 boots
@@ -189,6 +190,28 @@ file of the user's, the same switch written by hand with "_" for its
 first word, is kept as it is with the switch off and with it on, and
 said so.
 
+runtime-vm-darwin-gpu (--gpu-cycles N --metal-refuse <lib>) checks the
+renderer's GPU gate (gfx/README.md, The GPU gate; van_vm_gpu_pause())
+across N background stays of a booted guest, with Metal refusing the
+process's command buffers in the background as iOS refuses an
+application's (gfx/tests/metal_refuse.mm, inserted into the probe with
+DYLD_INSERT_LIBRARIES, its control file in the scratch directory) while
+swipes on the launcher keep the guest drawing: an odd stay as the app's
+(the gate closed, then the refusal, Android paused 2.5 s later, back
+after 2 s: the refusal off, the resume, the gate open), an even one a
+background right after the foreground and back at once (0.4 s, no
+pause). No command buffer may reach Metal in the background; afterwards
+none failed on the GPU, runtime.log has no "Failed to create EGL fence
+sync", logcat no RenderThread crash (bindTextureToScratchUnit) and the
+crash buffer no new fatal signal, the GPU context is kept, the gate
+closed N times, and a tap brings a frame. Then one command buffer fails
+on the GPU ("2 once": a timeout, as a buffer that waits for a lost fence
+signal): the run ends FAILED within 60 s with "the renderer's GPU
+context was lost" in van_vm_info.error and runtime.log, and a start
+after it is refused with the same words (--no-lost: not this part).
+--no-gate runs the stays without the gate, as before it (the check then
+fails: buffers reach Metal in the background).
+
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
 """
@@ -242,10 +265,10 @@ def units(x: float, extent: int) -> int:
 
 
 class Probe:
-    def __init__(self, cmd: list[str], stderr_path: str):
+    def __init__(self, cmd: list[str], stderr_path: str, env: dict[str, str] | None = None):
         self.err = open(stderr_path, "w")
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True,
-                                  bufsize=1)
+                                  bufsize=1, env=env)
         # the lines that are no reply ("ready", "bye", "eof" at the end)
         self.replies: queue.Queue[str] = queue.Queue()
         self.lock = threading.Lock()
@@ -2622,6 +2645,207 @@ def ring_check(args, data: str) -> int:
         probe.close()
 
 
+# the swipes of the GPU cycles' guest activity: the launcher's all-apps
+# drawer up and down, the home pages sideways (drawing, animations, uploads)
+GPU_SWIPES = [(360, 1150, 360, 300, 250), (360, 300, 360, 1150, 250), (600, 640, 120, 640, 200),
+              (120, 640, 600, 640, 200)]
+# what a broken renderer shows: gfxstream's fence errors (runtime.log),
+# hwui's crash in Skia on a GL that answers nothing, a RenderThread's fatal
+# signal (logcat)
+FENCE_ERROR = "Failed to create EGL fence sync"
+GPU_CRASH = re.compile(r"bindTextureToScratchUnit|Fatal signal \d+ \(SIG\w+\).*\(RenderThread\)")
+GPU_LOST = "the renderer's GPU context was lost"
+
+
+def injector_counts(path: str) -> tuple[int, int]:
+    """metal_refuse's lines in the probe's standard error: the command
+    buffers refused and those that failed on the GPU"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = [l for l in f.read().splitlines() if l.startswith("mtl-refuse: ")]
+    except OSError:
+        return 0, 0
+    return (sum(1 for l in lines if l.startswith("mtl-refuse: refused a command buffer")),
+            sum(1 for l in lines if "failed on the GPU" in l))
+
+
+def gpu_check(args, data: str) -> int:
+    """runtime-vm-darwin-gpu: the renderer's GPU gate across background
+    stays, with Metal refusing the process's command buffers in the
+    background as iOS does (gfx/tests/metal_refuse.mm, inserted into the
+    probe)"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    control = os.path.join(args.scratch, "metal-refuse")
+    if os.path.exists(control):
+        os.unlink(control)
+    env = dict(os.environ, DYLD_INSERT_LIBRARIES=args.metal_refuse, VAN_MTL_REFUSE=control)
+    err_path = os.path.join(args.scratch, "probe.err")
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus)], err_path, env)
+    guest = Guest(probe)
+    gate = not args.no_gate
+    stop = threading.Event()
+
+    def activity() -> None:
+        i = 0
+        while not stop.is_set():
+            x0, y0, x1, y1, ms = GPU_SWIPES[i % len(GPU_SWIPES)]
+            try:
+                probe.call(f"swipe {x0} {y0} {x1} {y1} {ms}", timeout=60)
+            except Failure as e:
+                log(f"activity: {e}")
+                return
+            i += 1
+            time.sleep(0.3)
+
+    def refuse(on: bool, code: str = "7") -> None:
+        if on:
+            with open(control, "w") as f:
+                f.write(code)
+        elif os.path.exists(control):
+            os.unlink(control)
+
+    def fence_errors() -> int:
+        return sum(1 for l in runtime_log_lines(logs) if FENCE_ERROR in l)
+
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        if "mtl-refuse: command buffers refused while" not in open(err_path, errors="replace").read():
+            raise Failure(f"the probe runs without {args.metal_refuse}")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
+        guest.boot(600)
+        time.sleep(20)
+        crashes0 = guest.sh("logcat -d -b crash | grep -c 'Fatal signal' || true").strip()
+        stop.clear()
+        swiping = threading.Thread(target=activity, daemon=True)
+        swiping.start()
+        time.sleep(5)
+        refused0, failed0 = injector_counts(err_path)
+        frames0, _ = probe.frames()
+        leaked = 0  # command buffers that reached Metal in the background
+        log(f"before the stays: {frames0} frames, {refused0} buffers refused, {failed0} failed, "
+            f"{fence_errors()} fence errors, crash buffer {crashes0} fatal signals; the gate {'on' if gate else 'OFF'}")
+        for cycle in range(1, args.gpu_cycles + 1):
+            # odd: a stay as the app's (the gate at inactive, the refusal at
+            # the background, Android paused 2.5 s later, back after 2 s);
+            # even: a background right after the foreground and back at once
+            full = cycle % 2 == 1
+            r0, f0 = injector_counts(err_path)
+            close = probe.call("gpu-pause 2000", timeout=30) if gate else "(no gate)"
+            refuse(True)
+            if full:
+                time.sleep(2.5)
+                paused = probe.call("pause 5000", timeout=30)
+                time.sleep(2.0)
+            else:
+                time.sleep(0.4)
+                paused = "(not paused)"
+            r1, f1 = injector_counts(err_path)
+            refuse(False)
+            if full:
+                probe.call("resume", timeout=30)
+            if gate:
+                probe.call("gpu-resume", timeout=30)
+            frames_back, _ = probe.frames()
+            time.sleep(6 if full else 2)
+            frames_after, _ = probe.frames()
+            log(f"cycle {cycle} ({'stay' if full else 'rapid'}): {close}; {paused}; {r1 - r0} buffers refused in "
+                f"the background, {f1 - f0} failed; frames {frames_back} -> {frames_after} after the return")
+            leaked += r1 - r0
+        stop.set()
+        swiping.join(timeout=90)
+        time.sleep(3)
+        refused1, failed1 = injector_counts(err_path)
+        gpu = dict(kv.split("=", 1) for kv in probe.call("gpu").split()[2:])
+        frames_before, _ = probe.frames()
+        probe.call(f"tap {EMPTY[0]} {EMPTY[1]}")
+        guest.wait("a frame after the stays", lambda: probe.frames()[0] > frames_before, 60, 1)
+        # (adbd logs each shell command it runs, this one's pattern too)
+        logcat = guest.sh("logcat -d | grep -v ' adbd ' | grep -E 'bindTextureToScratchUnit|Fatal signal|" +
+                          FENCE_ERROR + "' | tail -20 || true")
+        crashes1 = guest.sh("logcat -d -b crash | grep -c 'Fatal signal' || true").strip()
+        errors = fence_errors()
+        log(f"after {args.gpu_cycles} stays: {refused1 - refused0} buffers refused, {failed1 - failed0} failed on "
+            f"the GPU, {errors} fence errors, crash buffer {crashes0} -> {crashes1} fatal signals, gpu {gpu}")
+        if leaked:
+            raise Failure(f"{leaked} command buffers reached Metal in the background ({failed1 - failed0} failed on "
+                          f"the GPU, {errors} fence errors, crash buffer {crashes0} -> {crashes1})")
+        if failed1 != failed0:
+            raise Failure(f"{failed1 - failed0} command buffers failed on the GPU")
+        if errors:
+            raise Failure(f"runtime.log: {errors} x {FENCE_ERROR!r}")
+        if GPU_CRASH.search(logcat):
+            raise Failure("a RenderThread crashed:\n" + logcat)
+        if crashes1 != crashes0:
+            raise Failure(f"the crash buffer's fatal signals {crashes0} -> {crashes1}")
+        if gpu.get("lost") != "0" or gpu.get("paused") != "0":
+            raise Failure(f"the GPU after the stays: {gpu}")
+        if gate and int(gpu.get("pauses", "0")) < args.gpu_cycles:
+            raise Failure(f"the gate closed {gpu.get('pauses')} times, not {args.gpu_cycles}")
+        if gpu.get("probe") != "1":
+            raise Failure(f"the renderer's GPU probe has no context (the closes did not wait for the GPU): {gpu}")
+        if gate and not args.no_lost:
+            # a command buffer that fails on the GPU (as one waiting for a
+            # lost fence signal): the run ends FAILED with the reason, and a
+            # later start is refused with it
+            stop.clear()
+            swiping = threading.Thread(target=activity, daemon=True)
+            swiping.start()
+            time.sleep(2)
+            t_lost = time.monotonic()
+            refuse(True, "2 once")
+            st = None
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline and st is None:
+                with probe.lock:
+                    st = next((x for x in probe.states if x[0] >= t_lost and x[1] == 6), None)
+                time.sleep(0.5)
+            stop.set()
+            swiping.join(timeout=90)
+            if st is None:
+                raise Failure(f"no FAILED state within 60 s of a failed command buffer ({probe.call('gpu')})")
+            info = probe.info()
+            error = bytes.fromhex(info["error"]).decode()
+            log(f"a failed command buffer: FAILED {st[0] - t_lost:.1f} s later: {error}")
+            if not error.startswith(GPU_LOST):
+                raise Failure(f"the failed run's error: {error!r}")
+            if not any(GPU_LOST in l for l in runtime_log_lines(logs)):
+                raise Failure("runtime.log: no line of the lost GPU context")
+            try:
+                reply = probe.call("start")
+                raise Failure(f"a start after the lost GPU context was taken: {reply}")
+            except Failure as e:
+                if GPU_LOST not in bytes.fromhex(probe.info()["error"]).decode() or "taken" in str(e):
+                    raise
+            log("a start after it: refused with the same words")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        stop.set()
+        refuse(False)
+        probe.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", required=True)
@@ -2640,6 +2864,10 @@ def main() -> int:
     ap.add_argument("--snapshots", action="store_true", help="runtime-vm-darwin-snapshots' checks")
     ap.add_argument("--ring", action="store_true", help="runtime-vm-darwin-ring's checks")
     ap.add_argument("--webview", action="store_true", help="runtime-vm-darwin-webview's checks")
+    ap.add_argument("--gpu-cycles", type=int, default=0, help="runtime-vm-darwin-gpu's checks, this many stays")
+    ap.add_argument("--metal-refuse", default="", help="gfx/tests' metal_refuse library (--gpu-cycles)")
+    ap.add_argument("--no-gate", action="store_true", help="--gpu-cycles without the GPU gate (as before it)")
+    ap.add_argument("--no-lost", action="store_true", help="--gpu-cycles without the lost GPU context at the end")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -2665,6 +2893,11 @@ def main() -> int:
         return ring_check(args, data)
     if args.webview:
         return webview_check(args, data)
+    if args.gpu_cycles:
+        if not args.metal_refuse:
+            print("vm-test: --gpu-cycles needs --metal-refuse", file=sys.stderr)
+            return 2
+        return gpu_check(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "frame_pacing.h"
+#include "gpu_gate.h"
 #include "render-utils/RenderChannel.h"
 #include "render-utils/RenderLib.h"
 #include "services.h"
@@ -56,6 +57,12 @@ public:
     // most |size| bytes of |i420| read; false if the color buffer needs more
     bool update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t* i420, size_t size);
 
+    // The GPU gate (van_gfx_set_gpu_paused(); gpu_gate.h): 0,
+    // VAN_GFX_GPU_E_BUSY, or -1 once stopped or on a host without it
+    int set_gpu_paused(bool paused, std::chrono::milliseconds timeout);
+    void gpu_state(VanGfxGpuState& out);
+    void set_gpu_lost_callback(VanGfxGpuLostFn fn, void* opaque);
+
     // Stops every channel, joins the render threads and destroys the
     // renderer on a helper thread; false if that took longer than |timeout|
     // (the helper is then left running). Afterwards every method is a no-op.
@@ -68,6 +75,8 @@ private:
     // and the size it read.
     bool read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint32_t* height);
     void frame_loop();
+    // the probe found the GPU context lost (its thread)
+    void gpu_lost(const std::string& reason);
 
     VanGfxConfig config_{};
     // Display 0's size (config_'s until set_display()): changed under
@@ -98,6 +107,22 @@ private:
     FramePacer pacer_;
     bool surfaces_ = false;  // the surface present path is on
     uint64_t surface_frame_ = 0;  // the frame number of the last surface handed out
+
+    // The GPU gate: gfxstream's threads pass it (Apple hosts:
+    // gfx/patches/apple/0003-gpu-gate.patch), the library's own GPU users
+    // try it (read_last_posted(), update_color_buffer()); gpu_calls_ makes
+    // the closes and opens one at a time
+    GpuGate gate_;
+    bool has_gate_ = false;
+    std::mutex gpu_calls_;
+    std::atomic<uint32_t> last_close_ms_{0};
+    std::atomic<uint32_t> last_close_quiet_{1};
+    // a lost GPU context (for the process) and who is told
+    std::mutex lost_mu_;
+    bool lost_ = false;
+    std::string lost_reason_;
+    VanGfxGpuLostFn lost_fn_ = nullptr;
+    void* lost_opaque_ = nullptr;
 };
 
 // The "opengles" service: one RenderChannel per guest connection.

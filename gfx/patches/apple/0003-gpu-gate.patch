@@ -1,0 +1,198 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Apple: a GPU gate that holds gfxstream's GPU work
+
+gfxstream_set_gpu_gate(enter, leave, ctx) installs the host's gate
+(host/gpu_gate.h): gfxstream's threads call enter(ctx, user) before GPU
+work of theirs starts, at a point where they hold none of gfxstream's
+locks, and leave(ctx, user) after it. enter may wait. The users: 0 a
+render thread's batch of the guest's commands (after the stream's read,
+before the decoders), 1 a render thread's end (its contexts unbound and
+destroyed, before setFinished(), so a join of a finished thread never waits
+for the gate), 2 the post worker's posts, viewports, compositions, clears
+and screenshots (not its block or exit), 3 the process cleanup of a dead
+guest process's GL objects (after its wait for the process's render
+threads, before the FrameBuffer's lock). The hooks are never freed: a
+scope that entered leaves through the same ones. No gate: unchanged.
+
+VirtualAndroidNext (gfx/README.md, The GPU gate): an iOS application in
+the background may not submit GPU work, and a command buffer iOS refuses
+loses the fence signals in it.
+
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -47,6 +47,7 @@
+ #endif
+ 
+ #include "color_buffer.h"
++#include "gpu_gate.h"
+ #include "gfxstream/ThreadAnnotations.h"
+ #include "gfxstream/Tracing.h"
+ #include "gfxstream/common/logging.h"
+@@ -1702,6 +1703,12 @@ WorkerProcessingResult FrameBuffer::Impl::sendReadbackWorkerCmd(const Readback&
+ }
+ 
+ WorkerProcessingResult FrameBuffer::Impl::postWorkerFunc(Post& post) {
++    // VirtualAndroidNext: the commands that draw wait while the host's GPU
++    // gate is closed (gpu_gate.h); a block and the exit do not.
++    std::optional<ScopedGpuGate> gpuGate;
++    if (post.cmd != PostCmd::Block && post.cmd != PostCmd::Exit) {
++        gpuGate.emplace(GpuGateUser::kPostWorker);
++    }
+     switch (post.cmd) {
+         case PostCmd::Post: {
+             // We wrap the callback like this to workaround a bug in the MS STL implementation.
+@@ -2565,6 +2572,9 @@ void FrameBuffer::Impl::cleanupGuestProcess(uint64_t puid,
+         }
+     } while (renderThreadWithThisPuidExists && !m_shuttingDown);
+ 
++    // VirtualAndroidNext: not while the host's GPU gate is closed
++    // (gpu_gate.h), and before the lock is taken.
++    ScopedGpuGate gpuGate(GpuGateUser::kProcessCleanup);
+     AutoLock mutex(m_lock);
+ 
+     cleanupProcGLObjects_locked(puid);
+@@ -2838,6 +2848,15 @@ __attribute__((visibility("default"))) void gfxstream_set_post_texture_hook(
+ }
+ #endif
+ 
++// VirtualAndroidNext: the host's GPU gate (gpu_gate.h); NULL hooks: none.
++extern "C" __attribute__((visibility("default"))) void gfxstream_set_gpu_gate(gfxstream_gpu_gate_fn_t enter,
++                                                                              gfxstream_gpu_gate_fn_t leave,
++                                                                              void* ctx) {
++    const GpuGateHooks* hooks = nullptr;
++    if (enter && leave) hooks = new GpuGateHooks{enter, leave, ctx};  // never freed
++    sGpuGateHooks.store(hooks, std::memory_order_release);
++}
++
+ AsyncResult FrameBuffer::Impl::postImpl(HandleType p_colorbuffer, Post::CompletionCallback callback,
+                                         bool needLockAndBind, bool repaint) {
+     ColorBufferPtr colorBuffer = nullptr;
+--- /dev/null
++++ b/host/gpu_gate.h
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: Apache-2.0
++//
++// VirtualAndroidNext: the GPU gate of an Apple host. The host sets it with
++// gfxstream_set_gpu_gate(); gfxstream's threads call |enter| before GPU work
++// of theirs starts, at a point where they hold none of gfxstream's locks
++// (|enter| may wait there), and |leave| when it is done:
++//   0 a render thread decodes a batch of the guest's commands
++//   1 a render thread unbinds and destroys its contexts at its end
++//   2 the post worker runs a post, viewport, compose, clear or screenshot
++//   3 the process cleanup destroys a dead guest process's GL objects
++// No gate: unchanged.
++#pragma once
++
++#include <atomic>
++
++extern "C" {
++typedef void (*gfxstream_gpu_gate_fn_t)(void* ctx, int user);
++__attribute__((visibility("default"))) void gfxstream_set_gpu_gate(gfxstream_gpu_gate_fn_t enter,
++                                                                   gfxstream_gpu_gate_fn_t leave, void* ctx);
++}
++
++namespace gfxstream {
++namespace host {
++
++enum class GpuGateUser : int {
++    kRenderBatch = 0,
++    kRenderThreadExit = 1,
++    kPostWorker = 2,
++    kProcessCleanup = 3,
++};
++
++struct GpuGateHooks {
++    gfxstream_gpu_gate_fn_t enter;
++    gfxstream_gpu_gate_fn_t leave;
++    void* ctx;
++};
++
++// Set once per gfxstream_set_gpu_gate() call; the hooks it points to are
++// never freed, so a scope that entered always leaves through the same ones.
++inline std::atomic<const GpuGateHooks*> sGpuGateHooks{nullptr};
++
++class ScopedGpuGate {
++  public:
++    explicit ScopedGpuGate(GpuGateUser user)
++        : mHooks(sGpuGateHooks.load(std::memory_order_acquire)), mUser(static_cast<int>(user)) {
++        if (mHooks) mHooks->enter(mHooks->ctx, mUser);
++    }
++    ~ScopedGpuGate() {
++        if (mHooks) mHooks->leave(mHooks->ctx, mUser);
++    }
++    ScopedGpuGate(const ScopedGpuGate&) = delete;
++    ScopedGpuGate& operator=(const ScopedGpuGate&) = delete;
++
++  private:
++    const GpuGateHooks* mHooks;
++    int mUser;
++};
++
++}  // namespace host
++}  // namespace gfxstream
+--- a/host/render_thread.cpp
++++ b/host/render_thread.cpp
+@@ -21,10 +21,12 @@
+ #ifndef _WIN32
+ #include <unistd.h>
+ #endif
++#include <optional>
+ #include <unordered_map>
+ 
+ #include "channel_stream.h"
+ #include "frame_buffer.h"
++#include "gpu_gate.h"
+ #include "read_buffer.h"
+ #include "render_channel_impl.h"
+ #if GFXSTREAM_ENABLE_HOST_GLES
+@@ -473,6 +475,9 @@ intptr_t RenderThread::main() {
+ 
+         bool progress = false;
+         anyProgress = false;
++        // VirtualAndroidNext: no batch starts while the host's GPU gate is
++        // closed (gpu_gate.h); a thread waits here holding no lock.
++        std::optional<ScopedGpuGate> gpuGate(std::in_place, GpuGateUser::kRenderBatch);
+         do {
+             anyProgress |= progress;
+ 
+@@ -592,23 +597,31 @@ intptr_t RenderThread::main() {
+             }
+ #endif
+         } while (progress);
++        gpuGate.reset();
+ 
+         if (processResources && processResources->isGuestProcessDead()) {
+             break;
+         }
+     }
+ 
++    {
++        // VirtualAndroidNext: unbinding and destroying the thread's contexts
++        // flushes their GPU work: not while the host's GPU gate is closed
++        // (gpu_gate.h). It waits before setFinished(), so nothing that joins
++        // a finished thread waits for the gate.
++        ScopedGpuGate gpuGate(GpuGateUser::kRenderThreadExit);
+ #if GFXSTREAM_ENABLE_HOST_GLES
+-    if (tInfo->m_glInfo) {
+-        FrameBuffer::getFB()->drainGlRenderThreadResources();
+-    }
++        if (tInfo->m_glInfo) {
++            FrameBuffer::getFB()->drainGlRenderThreadResources();
++        }
+ #endif
+ 
+-    setFinished();
+-    // Since we now control when the thread exits, we must make sure the RenderThreadInfo is
+-    // destroyed after the RenderThread is finished, as the RenderThreadInfo cleanup thread is
+-    // waiting on the object to be destroyed.
+-    tInfo.reset();
++        setFinished();
++        // Since we now control when the thread exits, we must make sure the RenderThreadInfo is
++        // destroyed after the RenderThread is finished, as the RenderThreadInfo cleanup thread is
++        // waiting on the object to be destroyed.
++        tInfo.reset();
++    }
+     waitForExitSignal();
+ 
+     GFXSTREAM_DEBUG("Exited a RenderThread @%p", this);

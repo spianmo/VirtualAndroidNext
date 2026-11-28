@@ -27,7 +27,7 @@ the fault hook).
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, the instance's lock, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its reader of Telecom's ring vibration (`ring_vibration.*`: Host bridges, the ring's end), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-android-gpu`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -730,7 +730,7 @@ runtime/scripts/run-android.sh --kernel <work>/kernel-build/android-run/linux --
     --logs <logs> --mode ptrace|engine --timeout <s> --extensions android \
     --ext android.gfx=<build>/gfx/libvan_gfx.so --ext android.gfx_features=HostComposition:disabled \
     --ext android.screenshot=<logs>/screen.png
-runtime/scripts/adb.py --runtime-log <logs>/runtime.log wait-boot --timeout <s>
+runtime/scripts/adb.py --runtime-log <logs>/runtime.log --timeout <s> wait-boot
 runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_completed'
 ```
 
@@ -892,6 +892,42 @@ go on the kernel's command line quoted, as van-run's.
   guest runs on); a second pause returns 0.
   A stop while paused ends the run as from running, and the run's end
   ends the pause. Nothing of the guest's settings or data changes.
+- The renderer's GPU gate (`van_vm_gpu_pause(timeout_ms)`,
+  `van_vm_gpu_resume()`, `VAN_VM_ABI_VERSION` 13; gfx/README.md, The GPU
+  gate), independent of a pause and before it: an iOS application closes
+  it before iOS stops its GPU access (app/README.md, Background). The
+  Android extension passes it to the renderer (`android_host.h`,
+  `gpu_pause()`): no render thread takes another batch of the guest's
+  commands, the compositor and the process cleanup wait, no frame and no
+  readback (`van_vm_read_screen()` fails), the host decoders' pictures are
+  dropped (their uploads refused), and the call waits at most `timeout_ms`
+  for what the GPU was given to finish: 0, `VAN_VM_GPU_E_BUSY` (closed,
+  the bound passed first) or `VAN_VM_GPU_E_NONE` (a renderer whose state
+  says it has no gate: a host other than Apple's; nothing paused, the
+  renderer not asked), with the reason. The guest runs on
+  (its graphics wait: the guest's pipes fill and its writers wait). The
+  gate holds across runs and before the renderer exists, which then
+  starts with it closed (`runtime.log`: `android: the renderer starts
+  with its GPU gate closed`). `van_vm_get_gpu_info()` gives whether it is
+  closed (or held for the renderer to come), its closes, the last close's
+  time, the refused readbacks and pictures, whether the renderer's probe
+  has its context (`probe`: without it the closes do not wait for the
+  GPU), and a lost GPU context with its reason.
+- A lost GPU context (the renderer's probe finds its context reset:
+  ANGLE's Metal device lost, gfx/README.md, The GPU gate) cannot be
+  restored in the process (the renderer is once per process): the
+  extension logs `android: the renderer's GPU context was lost (<reason>)`,
+  the run in progress leaves the kernel as at a stop and ends `FAILED`
+  with `the renderer's GPU context was lost (<reason>); Android cannot draw
+  again in this process: open the app again` in `van_vm_info.error`
+  (instead of a framework whose GL answers nothing restarting in a loop),
+  and every later `van_vm_start()` of the process fails with the same
+  words. A loss found while no run was in the kernel (loading, between
+  two runs) ends the next run of the renderer at its start (`android: the
+  renderer's GPU context was lost before this run`). A stop asked meanwhile is a stop (`STOPPED`, its error as it
+  was); a run whose stop left a vCPU in the kernel fails with the
+  kernel's error and the lost context's words after it (`vm_run_end.h`,
+  `runtime-vm-run-end`).
 - Displays: each start's display is its instance's (boot.json's skin
   and density, as prepare made them); the process's renderer takes it at
   the run's start (Android extension, above), so a start after a stop, in
@@ -1075,6 +1111,34 @@ the ring's and the silence's (`dumpsys vibrator_manager`: the shell's and
 the missed call's notification's, both wanted) has a host play from 0.25
 s before to 0.5 s after it; the runtime's silence never failed, and one
 waited for the guest's pause.
+`runtime-vm-darwin-gpu` (integration, macOS, `vm-test.py --gpu-cycles 10
+--metal-refuse <gfx/tests' metal_refuse library>`) checks the GPU gate
+across 10 background stays of a booted guest kept drawing by swipes, with
+Metal refusing the probe's command buffers in the background as iOS does
+(the library inserted with `DYLD_INSERT_LIBRARIES`): odd stays as the
+app's (`van_vm_gpu_pause()`, the refusal, `van_vm_pause()` 2.5 s later,
+back after 2 s), even ones a background right after the foreground (0.4
+s, no pause); no command buffer reaches Metal in the background, none
+fails on the GPU, `runtime.log` has no `Failed to create EGL fence sync`,
+logcat no RenderThread crash, the crash buffer no new fatal signal, the
+GPU context is kept, the gate closed 10 times and the renderer's probe
+has its context (`probe=1`); then one command buffer
+that fails on the GPU ends the run `FAILED` with the lost GPU context's
+words and a later start is refused with them. `--no-gate` runs the stays
+without the gate: buffers reach Metal in the background and the check
+fails (on an M2 Max 737 in the first stay, a GPU timeout, the frames
+stopped).
+`runtime-android-gpu` (unit) checks the extension's side of the gate with
+the stand-in renderer: a pause before the renderer held and the renderer
+started with its gate closed, a resume, a close's bound and its reason
+(`VAN_VM_GPU_E_BUSY`), the state in `gpu_info()`, a lost GPU context to the
+run's log and the embedder once and in `gpu_lost()` for the rest of the
+process, and to the embedder again at a later run's start;
+`runtime-android-gpu-none` (unit) a renderer without the gate: never asked
+to close, a pause `VAN_VM_GPU_E_NONE` with that reason, nothing paused.
+`runtime-vm-run-end` (unit) checks how the boot thread ends a run: a
+halt, a reboot, a run the lost context ended, a stop meanwhile and a stuck
+vCPU with their states and errors.
 `runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
 `tests/vm/test_vm_image.cpp`) check the same API on the kernel host's
 stand-in image: refused before a start, `LOADING` or held right after

@@ -193,3 +193,45 @@ VAN_GFX_EXPORT int van_gfx_teardown(uint32_t timeout_ms)
     if (!waker_ok) gfx_log(VAN_GFX_LOG_ERROR, "waker did not stop (pipe lock held?)");
     return renderer_ok && waker_ok ? 0 : -1;
 }
+
+VAN_GFX_EXPORT int van_gfx_set_gpu_paused(int paused, uint32_t timeout_ms)
+{
+    Global& g = global();
+    Renderer* r;
+    {
+        std::lock_guard lock(g.mu);
+        if (g.phase != Phase::Running) return -1;
+        r = g.renderer;
+    }
+    return r->set_gpu_paused(paused != 0, std::chrono::milliseconds(timeout_ms ? timeout_ms : 2000));
+}
+
+VAN_GFX_EXPORT int van_gfx_get_gpu_state(VanGfxGpuState* state)
+{
+    if (!state || state->struct_size < sizeof(VanGfxGpuState)) return -1;
+    Global& g = global();
+    Renderer* r;
+    {
+        std::lock_guard lock(g.mu);
+        r = g.renderer;
+    }
+    const uint32_t size = state->struct_size;
+    std::memset(state, 0, sizeof(*state));
+    state->struct_size = size;
+    if (!r) return -1;
+    r->gpu_state(*state);
+    return 0;
+}
+
+VAN_GFX_EXPORT int van_gfx_set_gpu_lost_callback(VanGfxGpuLostFn fn, void* opaque)
+{
+    Global& g = global();
+    Renderer* r;
+    {
+        std::lock_guard lock(g.mu);
+        if (g.phase != Phase::Running) return -1;
+        r = g.renderer;
+    }
+    r->set_gpu_lost_callback(fn, opaque);
+    return 0;
+}

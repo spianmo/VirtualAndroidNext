@@ -89,7 +89,7 @@ elseif(van_gfx_host AND EXISTS "${VAN_GFXSTREAM_PREFIX}/include/render-utils/Ren
         LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/van_gfx.map")
     if(VAN_PLATFORM MATCHES "^(macos|ios)")
         # the surface present path (gfx/patches/apple/0002-post-texture-hook.patch)
-        target_sources(van_gfx PRIVATE src/present_surface.cpp)
+        target_sources(van_gfx PRIVATE src/present_surface.cpp src/gpu_probe.cpp)
         target_link_libraries(van_gfx PRIVATE "-framework IOSurface" "-framework CoreFoundation")
         # Mach-O: the exported symbols list (two-level namespace: undefined
         # symbols fail the link already)

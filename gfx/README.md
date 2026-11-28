@@ -23,6 +23,8 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `src/renderer.{h,cpp}` | gfxstream `RenderLib`/`Renderer` setup, features, goldfish_sync, DMA and VM-memory hooks, frames, bounded stop |
 | `src/frame_pacing.h` | the frame thread's pacing (frames only after posts, coalesced) and the surface ring's choice |
 | `src/present_surface.{h,cpp}` | the surface present path of Apple hosts: the post hook's GPU blit into IOSurfaces |
+| `src/gpu_gate.h` | the GPU gate's bookkeeping (The GPU gate) |
+| `src/gpu_probe.{h,cpp}` | the GPU probe of Apple hosts: the wait for the GPU at a close, the lost GPU context |
 | `src/opengles_pipe.cpp` | the `opengles` service on a `RenderChannel` |
 | `src/process_pipe.cpp` | `GLProcessPipe` and `refcount` |
 | `src/waker.cpp`, `src/services.h` | delivery of wakes and host closes under the pipe lock; logging |
@@ -35,7 +37,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on Apple hosts; `--sdk` for iOS) |
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers` (integration) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -213,6 +215,18 @@ the prefix needs rebuilding.
   context current and the color buffer's sync waited, with the posted
   color buffer's texture as ANGLE names it (the translator's
   `glGetGlobalTexName`) and its size (Frames).
+- `apple/0003-gpu-gate.patch` (Apache-2.0; Apple hosts only): the GPU
+  gate's hooks (`host/gpu_gate.h`, `gfxstream_set_gpu_gate(enter, leave,
+  ctx)`): gfxstream's threads call `enter(ctx, user)` before GPU work of
+  theirs starts, at a point where they hold none of its locks, and
+  `leave(ctx, user)` after it; `enter` may wait. The users: 0 a render
+  thread's batch of the guest's commands (after the stream's read, before
+  the decoders), 1 a render thread's end (its contexts unbound and
+  destroyed, before `setFinished()`, so a join of a finished thread never
+  waits for the gate), 2 the post worker's posts, viewports, compositions,
+  clears and screenshots (not its block or exit), 3 the process cleanup's
+  GL objects (after its wait for the process's render threads, before the
+  FrameBuffer's lock). No gate: unchanged.
 - `ios/0001-host-renderer-for-ios.patch` (Apache-2.0; iOS builds only,
   after the Apple ones): the backend builds for iOS, which has no AppKit,
   IOKit, libproc or desktop OpenGL: the executable's path from
@@ -355,6 +369,74 @@ timer). The guest's vsync stays at `refresh_hz` (60).
   surface. `van_gfx_read_screen()` does the same read on demand
   (screenshots). `van_gfx_write_png()` writes a frame as PNG.
 
+### The GPU gate
+
+An iOS application in the background may not submit GPU work: Metal
+refuses its command buffers (`MTLCommandBufferErrorNotPermitted`), and
+ANGLE counts a refused buffer as completed although nothing of it ran, its
+fence signals included. A later GPU wait for such a fence (`glWaitSync`:
+the translator's wait for an EGL image's fence, `eglWaitImageFenceANDROID`,
+`rcWaitSyncKHR`) hangs the GPU, Metal times the buffer out and then ignores
+the process's submissions, and ANGLE's Metal device is lost for the
+process (it cannot be restored). The gate keeps the guest's GPU work away
+from Metal while the host may not submit (Apple hosts; `van_gfx.h`,
+optional by `dlsym()`):
+
+- `van_gfx_set_gpu_paused(1, timeout_ms)` closes it: render threads take
+  no further batch of the guest's commands (they wait at the batch's
+  start, holding no lock of gfxstream's: the guest's pipes fill and answer
+  `PIPE_ERROR_AGAIN`), a render thread's end waits, the post worker waits
+  once no render thread is inside (a render thread inside may wait for the
+  composition it asked for), the process cleanup's GL part waits; the
+  library's own GPU users (`van_gfx_read_screen()`,
+  `van_gfx_update_color_buffer()`, the readback for `present`) are refused
+  (-1, counted) instead of waiting. It waits at most `timeout_ms` (0: 2000)
+  for what passed the gate to leave it, then for the GPU to finish what
+  was committed: the probe's clear and `glFinish` (ANGLE has one Metal
+  queue per display, so the probe's buffer completes after every buffer
+  committed before it). 0 when both happened in time (also before
+  anything rendered, and, logged as `gpu: the gate is closed ... but the
+  probe has no context: the GPU was not waited for`, while the probe has
+  no context), `VAN_GFX_GPU_E_BUSY` when the gate is closed but the bound
+  passed first (logged), -1 without a renderer or on a host without the
+  gate.
+- `van_gfx_set_gpu_paused(0, 0)` opens it: the waiting threads go on and
+  the probe checks the GPU context at once.
+- The probe (`src/gpu_probe.cpp`): a 1x1 pbuffer context of the library's
+  own on the renderer's display (taken from the first render thread that
+  passes the gate; a context that cannot be made is tried again each
+  second, its first failure and each minute's logged), with
+  `EGL_LOSE_CONTEXT_ON_RESET`, current on a thread of its own. Without it
+  the closes do not wait for the GPU and no loss is found. It checks `glGetGraphicsResetStatusEXT` (and
+  `GL_CONTEXT_LOST`) each second and after each close and open. A reset is
+  a lost GPU context for the process: `van_gfx_get_gpu_state()` says
+  `lost` with the reason, and the callback of
+  `van_gfx_set_gpu_lost_callback()` runs once, on the probe's thread (at
+  once on the caller's for a callback set afterwards).
+- `van_gfx_get_gpu_state()`: whether the host has the gate, closed, lost,
+  inside and waiting now, closes, waits at the gate, refusals, the last
+  close's time and result, whether the probe has its context (`probe`),
+  the probe's checks.
+- Calls are serialized, from any thread but the library's callbacks,
+  without the pipe lock. `van_gfx_teardown()` opens the gate for good
+  (the renderer's threads must reach their end) and stops the probe.
+
+The runtime closes the gate through `van_vm_gpu_pause()` (runtime/README.md,
+The in-process guest), the app before its scene leaves the foreground
+(app/README.md, Background).
+
+What the Mac's tests show (Metal refusing as iOS does, `metal_refuse.mm`):
+the batch gate (kind 0) and the render thread's end (kind 1) each keep
+command buffers from Metal that reach it without them (`gfx-gpu-refusal`,
+`gfx-gpu-refusal-teardown`), and the close's wait for the GPU returns only
+after a draw already committed has finished (`gfx-gpu-pause`). The process
+cleanup (kind 3) is held at the closed gate (counted), but on the Mac it
+commits no command buffer even without the gate, and the post worker
+(kind 2) runs no task on Apple hosts at this pin (gfxstream hands its tasks
+to `run_on_ui_thread`, which does nothing): those two points are defence
+no test shows to be needed. Whether iOS also fails buffers already
+committed when the app goes to the background is not known.
+
 ## Renderer configuration
 
 - gfxstream's "indirect" renderer (`SELECTED_RENDERER_ANGLE_INDIRECT`): EGL
@@ -400,6 +482,7 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | Test | Suite | What |
 |---|---|---|
 | `gfx-frame-pacing` | unit (every host) | the frame thread's pacing without a renderer: no frame without a post, one frame per post when the thread keeps up, coalesced posts with the last one presented, none while idle, a prompt stop; the surface ring never picks the last written surface or one in use while another is free |
+| `gfx-gpu-gate` | unit (every host) | the gate's bookkeeping without a renderer (`src/gpu_gate.h`): no work passes a closed gate (four kinds of user wait, none passes), a close waits for a user inside and returns once it left, a close is bounded (60 ms with a user inside: not quiet, the user still inside; later users wait), the post worker passes while a render thread is inside and waits once none is, the library's users are refused while closed and counted, 300 rapid closes and opens with four busy users let nothing through a closed gate and lose no thread, a retired gate lets the waiting through and never closes again |
 | `gfx-services` | unit (every host) | GLProcessPipe and refcount protocols, the waker's delivery rules (direct inside a callback, else on its thread under the pipe lock, never to a closed pipe, bounded stop, a close/wake race stress), the PNG writer |
 | `gfx-source-pin` | tooling | `source.env` is well formed |
 | `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused; as a macOS host `--angle` installs ANGLE with its notices, and refuses an ANGLE prefix without them, `--sdk iphoneos` with ANGLE not built for it, and an unknown `--sdk` |
@@ -409,6 +492,10 @@ timer). The guest's vsync stays at `refresh_hz` (60).
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
 | `gfx-update-color-buffer-yuv` | integration | `van_gfx_update_color_buffer()` into a YUV_420_888 color buffer (`rcCreateColorBufferDMA` with framework format 2): `rcReadColorBuffer` reads white where Y was 235 and black where it was 16, red where the picture was red (Y 81, U 90, V 240) and blue where it was blue (Y 41, U 240, V 110), so the chroma planes are taken in I420's order; a zero handle, no pixels, a short size, an oversized width, an unknown handle and a stopped renderer are refused; an RGBA color buffer and a YV12 one of width 48 (padded chroma stride), each given a picture that ends right before an inaccessible page, are refused with nothing read past it (the RGBA one keeps its content) |
+| `gfx-gpu-pause` | integration | the gate on a guest connection: on Linux refused (-1, no gate, no probe); on macOS no probe context before anything rendered and one after the first batch, closed at once while idle, `van_gfx_read_screen()` and `van_gfx_update_color_buffer()` refused and counted, a guest's clear and round trip wait at the gate (one thread held, none inside) and finish after the open with the clear drawn; a close with a batch inside (a client wait for a draw of about 250 ms) answers `VAN_GFX_GPU_E_BUSY` within its 60 ms bound, a close with time enough then returns 0 after the batch ended; a close right after a slow draw was committed (nothing inside) returns only after at least 100 ms, its fence signalled at the open (without the probe's drain: at once, the fence not signalled); the GPU context is not lost |
+| `gfx-gpu-refusal` | integration (macOS) | iOS's refusal of a background application's command buffers on the Mac (`metal_refuse.mm`, `MTLCommandBufferErrorNotPermitted`): with the gate open the guest's draws reach Metal while it refuses (thousands of buffers refused in 300 ms); a guest GPU load across two connections (A draws, fences and posts; B waits on the GPU for A's latest fence with `rcWaitSyncKHR` and draws) through five background stays with the gate closed first: no buffer refused and no guest round while closed, the load goes on after each open; afterwards no buffer failed on the GPU, the GPU context is not lost, no "Failed to create EGL fence sync", a fence signals and a clear lands |
+| `gfx-gpu-refusal-teardown` | integration (macOS) | teardowns while the gate is closed and Metal refuses: a guest connection that goes with a draw it never flushed (its render thread's end unbinds and destroys its context) and a guest process whose cleanup comes after its render thread ended; no buffer refused while closed, both held at the gate, nothing failed afterwards, the GPU context kept, a fence signals; without the gate (`VAN_GFX_TEST_NO_GATE=1`) the connection's end commits a buffer while refused |
+| `gfx-gpu-lost` | integration (macOS) | one command buffer failing on the GPU (`MTLCommandBufferErrorTimeout`, as a buffer that waits for a lost fence signal): the probe finds the GPU context lost within a second, the state says so with the reason, the lost callback runs once and at once for a callback set afterwards; a close and an open still answer, the loss stays |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |
 | `gfx-environment` | integration | with `ANDROID_EMU_HEADLESS` and `EGL_PLATFORM` already set, `van_gfx_init()` leaves the environment untouched |

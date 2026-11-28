@@ -26,5 +26,8 @@ void stop();
 // after present_surface returned.
 bool latest(uint64_t after, VanGfxSurfaceFrame* out);
 void release(const VanGfxSurfaceFrame& frame);
+// ANGLE's libGLESv2.dylib beside the renderer (the gpu probe's too); NULL
+// (logged) when it cannot be loaded
+void* angle_library();
 
 }  // namespace van::gfx::surfaces

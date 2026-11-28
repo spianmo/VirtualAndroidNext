@@ -30,7 +30,10 @@
 // keyup CODE | text HEX | paste HEX | clip HEX | footprint |
 // battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE |
 // incoming NUMBER | stop MS |
-// pause MS | resume | cpu | quit (incoming: van_vm_modem_incoming_call();
+// pause MS | resume | gpu-pause MS | gpu-resume | gpu | cpu | quit
+// (incoming: van_vm_modem_incoming_call(); gpu-pause: van_vm_gpu_pause()
+// with MS, "ok gpu-paused in N ms" or "err gpu-pause <code> <reason
+// hex>"; gpu: van_vm_get_gpu_info()'s fields, its reason hex-encoded;
 // footprint: the process's physical
 // footprint in bytes; keyboard: van_vm_set_keyboard() with VALUE as given:
 // 0 default, 1 host, 2 guest; pause: van_vm_pause() with MS, "ok paused in
@@ -636,6 +639,26 @@ int main(int argc, char** argv)
             else
                 say("ok " + std::string(cmd == "pause" ? "paused" : "resumed") + " in " + std::to_string(took.count()) +
                     " ms");
+        } else if (cmd == "gpu-pause" || cmd == "gpu-resume") {
+            uint32_t ms = 1000;
+            in >> ms;
+            const auto t0 = std::chrono::steady_clock::now();
+            error[0] = 0;
+            const int rc = cmd == "gpu-pause" ? van_vm_gpu_pause(vm, ms, error, sizeof(error)) : van_vm_gpu_resume(vm);
+            const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+            if (rc)
+                say("err " + cmd + " " + std::to_string(rc) + " " + hex(error, std::strlen(error)));
+            else
+                say("ok " + std::string(cmd == "gpu-pause" ? "gpu-paused" : "gpu-resumed") + " in " +
+                    std::to_string(took.count()) + " ms");
+        } else if (cmd == "gpu") {
+            van_vm_gpu_info g{};
+            g.size = sizeof(g);
+            van_vm_get_gpu_info(vm, &g);
+            say("ok gpu paused=" + std::to_string(g.paused) + " lost=" + std::to_string(g.lost) +
+                " pauses=" + std::to_string(g.pauses) + " close_ms=" + std::to_string(g.close_ms) +
+                " refused=" + std::to_string(g.refused) + " probe=" + std::to_string(g.probe) +
+                " reason=" + hex(g.reason, std::strlen(g.reason)));
         } else if (cmd == "cpu") {
             rusage ru{};
             getrusage(RUSAGE_SELF, &ru);

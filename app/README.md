@@ -491,8 +491,43 @@ guest), development-signed with both kernel entitlements (Signing).
   one comes or the guest stops or fails (the renderer never writes the
   last posted surface anyway). In the background no frame is presented
   (iOS refuses a background app's GPU work): the last one that came
-  meanwhile is shown on return. The device stays awake while a guest runs
-  (the idle timer is off).
+  meanwhile is shown on return. While the scene is only inactive (Control
+  Center, a notification pulled down, a system alert, the way to the
+  background and back) frames are presented as in the foreground (the
+  app's own command queue: the renderer's gate, below, is what holds
+  Android's GPU work). The device stays awake while a guest runs (the
+  idle timer is off).
+- The renderer's GPU gate (`GuestGpuGate`, `GuestGpuGate.swift`;
+  `van_vm_gpu_pause()`, runtime/README.md, The in-process guest): iOS
+  refuses a background app's GPU work, and a command buffer it refuses
+  loses the fence signals in it, after which the renderer's GPU context
+  is lost for the process. The gate follows UIKit's notifications on the
+  main thread, before SwiftUI's scene phase: `willResignActive` closes it
+  (the renderer takes no more of Android's GPU work and waits, up to
+  1 s, for what it gave the GPU; Android itself runs on, its graphics
+  waiting), `didEnterBackground` waits on the main thread, up to 1.5 s,
+  for that close (or makes it, from active) before UIKit's handling of it
+  returns, `didBecomeActive` opens it; `willEnterForeground` keeps it
+  closed. An inactive stay longer than 5 s (Control Center left open)
+  opens it again, as Android's graphics may not wait that long, and a
+  background after it closes it again before returning. The closes and
+  opens run in their order on a queue of their own; a guest made while
+  the app is not active starts with it closed. This comes before and
+  apart from the pause 2 s into the background (below), which keeps its
+  delay. The session log has each change (`gpu: the renderer's gate
+  closed (the app is no longer active) in N ms`, `gpu: the renderer's
+  gate open (the app is active) in N ms`, `gpu: the background waited N
+  ms for the renderer's gate`, or that it did not close within the
+  bound).
+- A lost GPU context (the renderer's probe finds its context reset):
+  nothing of the renderer can draw again in the process, so Android stops
+  at once (no framework restarting in a loop on a GL that answers
+  nothing) and the guest screen shows "Android's graphics stopped
+  working. Close the app and open it again to start Android." (Chinese:
+  "Android 的图形功能已停止工作。请关闭 App 并重新打开，以启动 Android。")
+  with the runtime's reason below it (`GuestFailure.Kind.gpuLost`); the
+  session log has the failure, and a start in the same process fails with
+  the same words. Opening the app again starts Android normally.
 - Background: Android pauses while the app is in the background
   (`GuestPauseController`, `GuestPause.swift`; `van_vm_pause()`,
   runtime/README.md, The in-process guest). 2 s after the scene went to
@@ -2732,7 +2767,16 @@ task's end and expiry; the pause itself on the Mac in
 guest's adb silent there, the same boot after 60 s, its boot clock on by
 the time away and its monotonic clock not, 0.84% of a core in the
 background while paused; with the app XCUITest launched, which iOS does
-not suspend). The host bridges pass
+not suspend). The renderer's GPU gate passes `GuestGpuGateTests` on
+macOS (the close that the inactive phase begins done before the
+background's handler returns, the background's bounded wait, the open at
+active, 50 rapid foreground and background changes in order, a long
+inactive stay opening it again, a guest made while not active starting
+closed, frames presented while inactive and none in the background) and,
+with Metal refusing a
+background app's command buffers on the Mac, `runtime-vm-darwin-gpu`
+(runtime/README.md); on an iPhone it is the device check's (not run
+yet). The host bridges pass
 `GuestBridgesTests` (macOS and the Simulator) and, in the Simulator,
 `GuestBridgesUITests` (the synthetic camera's preview, the Simulator's
 location, the accelerometer of the turned Simulator with the guest screen

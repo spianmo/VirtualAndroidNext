@@ -125,6 +125,8 @@ bool resolve(void* lib, T* out, const char* name)
     return *out != nullptr;
 }
 
+}  // namespace
+
 // ANGLE's libGLESv2.dylib, which gfxstream loaded from the directory of
 // the image that holds it (gfx/patches/apple/0001-angle-next-to-the-renderer.patch)
 void* angle_library()
@@ -141,6 +143,8 @@ void* angle_library()
     if (!lib) gfx_log(VAN_GFX_LOG_ERROR, "surfaces: cannot load %s: %s", path.c_str(), dlerror());
     return lib;
 }
+
+namespace {
 
 bool resolve_all(Angle& f)
 {

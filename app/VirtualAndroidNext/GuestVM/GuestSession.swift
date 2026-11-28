@@ -273,6 +273,9 @@ final class GuestSession: ObservableObject {
     let adbNetwork = GuestAdbNetwork()
     /// The guest's pause in the background (GuestPause.swift)
     let pause: GuestPauseController
+    /// The renderer's GPU gate, closed while the app is not active
+    /// (GuestGpuGate.swift)
+    let gpu: GuestGpuGate
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -287,6 +290,7 @@ final class GuestSession: ObservableObject {
 #if canImport(VanVM)
     private var sink: VMPeripheralSink?
     private var pauser: VMPauser?
+    private var gpuPauser: VMGpuPauser?
 #endif
     // a start's instance is being prepared (no boot yet), and a stop was
     // asked for meanwhile
@@ -334,13 +338,18 @@ final class GuestSession: ObservableObject {
         return false
     }
 
-    init(pause: GuestPauseController = GuestPauseController()) {
+    init(pause: GuestPauseController = GuestPauseController(), gpu: GuestGpuGate = GuestGpuGate()) {
         let bridges = GuestBridges()
         self.bridges = bridges
         self.pause = pause
+        self.gpu = gpu
         box = CallbackBox(bridges: bridges)
         box.session = self
         pause.onLog = { [weak self] line in self?.log(line) }
+        gpu.onLog = { [weak self] line in self?.log(line) }
+        // iOS: the gate follows UIKit's notifications, the background's
+        // handler waiting for its close
+        gpu.observe()
         pause.onChange = { [weak self] on in
             guard let self else { return }
             self.paused = on
@@ -394,8 +403,12 @@ final class GuestSession: ObservableObject {
     }
 
     /// The app's scene phase: the frames and the host bridges follow the
-    /// foreground (setForeground()), and the guest pauses 2 s into the
-    /// background and resumes when the app is active again (GuestPause)
+    /// foreground (setForeground(); an inactive scene is still in the
+    /// foreground: its frames are presented with the app's own command
+    /// queue, not the renderer's), and the guest pauses 2 s into the
+    /// background and resumes when the app is active again (GuestPause).
+    /// The renderer's GPU gate follows UIKit's own notifications
+    /// (GuestGpuGate.observe()).
     func scenePhase(_ phase: GuestAppPhase) {
         setForeground(phase != .background)
         pause.phaseChanged(phase)
@@ -538,6 +551,9 @@ final class GuestSession: ObservableObject {
                 let p = VMPauser(vm.pointer)
                 pauser = p
                 pause.attach(p)
+                let g = VMGpuPauser(vm.pointer)
+                gpuPauser = g
+                gpu.attach(g)
             }
             adbNetwork.attach(vm)
         }
@@ -658,6 +674,9 @@ final class GuestSession: ObservableObject {
         pauser?.invalidate()
         pauser = nil
         pause.attach(nil)
+        gpuPauser?.invalidate()
+        gpuPauser = nil
+        gpu.attach(nil)
         van_vm_destroy(handle.pointer)
         vm = nil
     }
