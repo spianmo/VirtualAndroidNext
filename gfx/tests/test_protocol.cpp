@@ -914,6 +914,51 @@ int32_t destroy_sync(Gl& gl, uint64_t sync)
     return static_cast<int32_t>(gl.u32());
 }
 
+// Slow GPU work: kSlowPieces slow draws. On Apple hosts ten, each a command
+// buffer of its own and a tenth of the work: one draw of a few hundred ms
+// hangs the Mac's GPU when another process waits for it (Metal's
+// kIOGPUCommandBufferCallbackErrorHang, ANGLE's device lost for the
+// process)
+#ifdef __APPLE__
+constexpr int kSlowPieces = 10;
+#else
+constexpr int kSlowPieces = 1;
+#endif
+
+void slow_work(Conn& c, float n)
+{
+    for (int i = 0; i < kSlowPieces; i++) slow_draw(c, n);
+}
+
+struct SlowWork {
+    float n = 0;                        // iterations per pixel of each draw
+    std::chrono::milliseconds took{0};  // the whole work's fence wait
+};
+
+// How many iterations make slow_work() on c take at least `target` (its
+// fence's wait)
+SlowWork calibrate(Conn& c, std::chrono::milliseconds target)
+{
+    float n = 8;
+    std::chrono::milliseconds took{0};
+    const auto end = std::chrono::steady_clock::now() + 60s;
+    for (;;) {
+        slow_work(c, n);
+        const uint64_t s = create_sync(c.gl, false, false);
+        REQUIRE(s);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(client_wait_sync(c.gl, s, 20000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+        took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+        CHECK(destroy_sync(c.gl, s) == 0);
+        if (took >= target || n >= (1 << 24) || std::chrono::steady_clock::now() >= end) break;
+        n *= took < target / 16 ? 8 : 2;
+    }
+    std::printf("slow work: %d draws of %.0f iterations per pixel, %lld ms\n", kSlowPieces, n,
+                static_cast<long long>(took.count()));
+    REQUIRE(took >= target);
+    return {n, took};
+}
+
 // goldfish_sync's TRIGGER_HOST_WAIT for a native fence, then the timeline's
 // signal (the sync thread's wait for the fence ended)
 void trigger_wait(uint64_t sync, uint64_t thread, uint64_t timeline)
@@ -1941,23 +1986,8 @@ TEST(sync_lifetime)
     std::vector<std::unique_ptr<Conn>> w;
     for (int i = 0; i < kWaiters; i++) w.push_back(open_conn(puid, 64, 64));
 
-    // How many iterations make a draw on B take 300 ms (its fence's wait)
-    float n = 64;
-    std::chrono::milliseconds slow{0};
-    const auto calibration_end = std::chrono::steady_clock::now() + 60s;
-    for (;;) {
-        slow_draw(*b, n);
-        const uint64_t s = create_sync(b->gl, false, false);
-        REQUIRE(s);
-        const auto t0 = std::chrono::steady_clock::now();
-        CHECK(client_wait_sync(b->gl, s, 20000000000ull) == EGL_CONDITION_SATISFIED_KHR);
-        slow = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
-        CHECK(destroy_sync(b->gl, s) == 0);
-        if (slow >= 300ms || n >= (1 << 24) || std::chrono::steady_clock::now() >= calibration_end) break;
-        n *= slow < 20ms ? 8 : 2;
-    }
-    std::printf("slow draw: %.0f iterations per pixel, %lld ms\n", n, static_cast<long long>(slow.count()));
-    REQUIRE(slow >= 300ms);
+    // How many iterations make slow work on B take 300 ms (its fence's wait)
+    const float n = calibrate(*b, 300ms).n;
 
     // 1. F on A: a native fence the host destroys once signaled, which the
     //    guest destroys at once (its eglDestroySyncKHR after the fd was
@@ -1978,10 +2008,10 @@ TEST(sync_lifetime)
     }
     // (each step follows its signal)
     std::this_thread::sleep_for(100ms);
-    // 3. G after B's slow draw: the sync thread waits for it holding the
+    // 3. G after B's slow work: the sync thread waits for it holding the
     //    driver lock; its end is the 16th step, which drops the timeline's
     //    hold on F
-    slow_draw(*b, n);
+    slow_work(*b, n);
     const uint64_t g = create_sync(b->gl, true, true);
     REQUIRE(g);
     trigger_wait(g, thread, 2000);
@@ -2042,26 +2072,19 @@ VanGfxGpuState gpu_state()
 }
 
 #ifdef __APPLE__
-// How many iterations make a draw on c take at least `target` (its fence's wait)
-float calibrate(Conn& c, std::chrono::milliseconds target)
+// The GPU context kept: the probe checked it twice more (one check began
+// after the call) and found no reset, and the renderer logged no loss
+void check_gpu_kept()
 {
-    float n = 64;
-    std::chrono::milliseconds took{0};
-    const auto end = std::chrono::steady_clock::now() + 60s;
-    for (;;) {
-        slow_draw(c, n);
-        const uint64_t s = create_sync(c.gl, false, false);
-        REQUIRE(s);
-        const auto t0 = std::chrono::steady_clock::now();
-        CHECK(client_wait_sync(c.gl, s, 20000000000ull) == EGL_CONDITION_SATISFIED_KHR);
-        took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
-        CHECK(destroy_sync(c.gl, s) == 0);
-        if (took >= target || n >= (1 << 24) || std::chrono::steady_clock::now() >= end) break;
-        n *= took < target / 16 ? 8 : 2;
-    }
-    std::printf("slow draw: %.0f iterations per pixel, %lld ms\n", n, static_cast<long long>(took.count()));
-    REQUIRE(took >= target);
-    return n;
+    const uint64_t checks = gpu_state().checks;
+    for (const auto until = std::chrono::steady_clock::now() + 5s;
+         gpu_state().checks < checks + 2 && std::chrono::steady_clock::now() < until;)
+        std::this_thread::sleep_for(20ms);
+    const VanGfxGpuState st = gpu_state();
+    if (st.lost) std::printf("the GPU context is lost: %s\n", st.reason);
+    CHECK(st.checks >= checks + 2);
+    CHECK(st.lost == 0);
+    CHECK(logged("the GPU context was lost") == 0);
 }
 #endif
 
@@ -2070,9 +2093,10 @@ float calibrate(Conn& c, std::chrono::milliseconds target)
 // of the guest's waits, a host composition), the library's readback and
 // upload are refused and counted, a close waits for a batch inside and is
 // bounded, a composition in a batch inside is composed and posted before
-// the close returns, a close waits for a draw the GPU still runs (the
-// probe's drain), an open lets the guest's commands through. Hosts other
-// than Apple's have no gate: refused.
+// the close returns, a close waits for work the GPU still runs (the
+// probe's drain), an open lets the guest's commands through, and the GPU
+// context is kept throughout. Hosts other than Apple's have no gate:
+// refused.
 TEST(gpu_pause)
 {
     REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state && g_api.set_gpu_lost_callback);
@@ -2180,10 +2204,11 @@ TEST(gpu_pause)
     CHECK(near(px(composed_green, kW, kW / 2, kH / 2), 0, 255, 0));
     CHECK(last_frame() == composed_green);
 
-    // a batch inside (a client wait for a slow draw's fence) is waited for,
+    // a batch inside (a client wait for slow work's fence) is waited for,
     // and no longer than the bound
-    const float n = calibrate(*a, 250ms);
-    slow_draw(*a, n);
+    const SlowWork work = calibrate(*a, 250ms);
+    const float n = work.n;
+    slow_work(*a, n);
     const uint64_t s = create_sync(a->gl, false, false);
     REQUIRE(s);
     std::atomic<int32_t> waited{-1};
@@ -2208,17 +2233,17 @@ TEST(gpu_pause)
     CHECK(waited.load() == EGL_CONDITION_SATISFIED_KHR);
     CHECK(g_api.set_gpu_paused(0, 0) == 0);
     CHECK(destroy_sync(a->gl, s) == 0);
-    CHECK(gpu_state().lost == 0);
+    check_gpu_kept();
 
     // a host composition in the batch that a close finds inside (rcCompose
     // behind a client wait, in one write; the wait's fence is a clear of
-    // A's that the GPU runs after a slow draw of another connection's, B,
+    // A's that the GPU runs after slow work of another connection's, B,
     // which is no layer): the post worker composes for the render thread
     // inside the gate, and the close returns 0 once the batch, its
     // composition and the post of the composed target ended
     std::unique_ptr<Conn> b = open_conn(puid, kW, kH);
-    slow_draw(*b, n);
-    (void)b->gl.renderer_version();  // decoded: B's draw is on the GPU
+    slow_work(*b, n);
+    (void)b->gl.renderer_version();  // decoded: B's draws are on the GPU
     a->gl.clear(0.0f, 0.0f, 1.0f);
     CHECK(a->gl.call(OP_rcFlushWindowColorBuffer, {a->surf}, true) == 0);
     const uint64_t s3 = create_sync(a->gl, false, false);
@@ -2268,29 +2293,30 @@ TEST(gpu_pause)
     CHECK(b->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
     b->ref.close();
     b->pipe.close();
-    {
-        const VanGfxGpuState gs = gpu_state();
-        if (gs.lost) std::printf("the GPU context is lost: %s\n", gs.reason);
-        CHECK(gs.lost == 0);
-    }
+    check_gpu_kept();
 
-    // a slow draw committed (flushed, its fence made) and nothing inside
-    // the gate: the close returns only once the GPU finished it (the
-    // probe's clear and glFinish after it on the display's queue), and its
-    // fence has signalled when the gate opens
-    slow_draw(*a, n);
+    // slow work committed (flushed, its fence made) and nothing inside the
+    // gate: the close returns only once the GPU finished it (the probe's
+    // clear and glFinish after it on the display's queue), and its fence
+    // has signalled when the gate opens
+    slow_work(*a, n);
     const uint64_t s2 = create_sync(a->gl, false, false);
     REQUIRE(s2);
     t0 = std::chrono::steady_clock::now();
     CHECK(g_api.set_gpu_paused(1, 5000) == 0);
     const auto drained = std::chrono::steady_clock::now() - t0;
-    std::printf("close after a committed slow draw: %lld ms\n",
-                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(drained).count()));
+    std::printf("close after committed slow work: %lld ms (the work: %lld ms)\n",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(drained).count()),
+                static_cast<long long>(work.took.count()));
     CHECK(gpu_state().last_close_quiet == 1);
-    CHECK(drained >= 100ms);
+    // a close that does not wait for the GPU returns at once; the work's
+    // time varies with the GPU's clock and other processes' work (half of
+    // the calibration's and less)
+    CHECK(drained >= work.took / 4);
     CHECK(g_api.set_gpu_paused(0, 0) == 0);
     CHECK(client_wait_sync(a->gl, s2, 0) == EGL_CONDITION_SATISFIED_KHR);
     CHECK(destroy_sync(a->gl, s2) == 0);
+    check_gpu_kept();
 
     CHECK(a->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
     ref_target.close();
