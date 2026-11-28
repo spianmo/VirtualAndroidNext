@@ -14,6 +14,11 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
     SurfaceFlinger presented (its TimeStats; but two of posts at a window's
     edges), none in a window of a static screen (or, without one, with the
     display off: the host's count only), and again afterwards;
+  - SurfaceFlinger hands its layers to the renderer (host composition):
+    while Settings' list scrolls at most a quarter of the frames it
+    presented were its own client composition, and the host's composed
+    frame of the settled list matches the guest's own screenshot (98 % of
+    the pixels within 16 per channel);
   - a tap on an empty spot of the home screen reaches the touchscreen with
     the units of the mapping (getevent) and the dispatcher at the tap's
     pixels from the virtio device (dumpsys input); a tap on the launcher's
@@ -146,6 +151,7 @@ import argparse
 import functools
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
 import queue
@@ -537,6 +543,101 @@ def check_idle(probe: Probe, guest: Guest) -> None:
     # again once it has the focus and is drawn
     guest.wait("the launcher focused after the wake-up", lambda: "com.android.launcher3/" in guest.focus(), 180, 3)
     wait_quiet(probe, 3, 180)
+
+
+COMPOSED_TOLERANCE = 16  # per channel: the host's composition against SurfaceFlinger's own
+COMPOSED_SHARE = 0.98    # of the pixels within it
+
+
+def composition_counts(guest: Guest) -> tuple[int, int]:
+    """SurfaceFlinger's TimeStats: frames presented, frames it composed
+    itself (client composition), since the last clear"""
+    out = guest.sh("dumpsys SurfaceFlinger --timestats -dump 2>&1 | head -40")
+    total = re.search(r"^totalFrames = (\d+)", out, re.M)
+    client = re.search(r"^clientCompositionFrames = (\d+)", out, re.M)
+    if not total or not client:
+        raise Failure(f"no TimeStats: {out[:300]!r}")
+    return int(total.group(1)), int(client.group(1))
+
+
+def screencap(guest: Guest, scratch: str) -> tuple[int, int, int, bytes]:
+    """The guest's own screenshot (`screencap -p`: SurfaceFlinger's
+    RenderEngine draws the layers): width, height, channels, rows
+    (runtime/tests/png-compare.py reads it)"""
+    path = os.path.join(scratch, "screencap.png")
+    with open(path, "wb") as f:
+        f.write(adb.shell("127.0.0.1", guest.port(), "screencap -p", 120))
+    spec = importlib.util.spec_from_file_location(
+        "png_compare", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "png-compare.py"))
+    png = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(png)
+    try:
+        return png.read_png(path)
+    except png.PngError as e:
+        raise Failure(f"screencap: {e}")
+
+
+def check_host_composition(probe: Probe, guest: Guest, scratch: str) -> None:
+    """The renderer composes SurfaceFlinger's layers (host composition,
+    gfx/README.md, Frames): scrolling Settings' list, at most a quarter of
+    the frames SurfaceFlinger presented were composed by its client
+    (with HostComposition:disabled all are), and the host's composed
+    frame of the settled list matches the guest's own screenshot
+    (COMPOSED_SHARE of the pixels within COMPOSED_TOLERANCE)"""
+    guest.sh("am start -W -n com.android.settings/.Settings")
+    guest.wait("Settings focused", lambda: "com.android.settings/" in guest.focus(), 120, 2)
+    wait_quiet(probe, 3, 180)
+    guest.sh("dumpsys SurfaceFlinger --timestats -disable -clear >/dev/null 2>&1; "
+             "dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1")
+    # off EMPTY's column: check_input's tap is then on a fresh position of
+    # the touchscreen's slot (evdev drops an unchanged coordinate)
+    for _ in range(2):
+        probe.call("swipe 560 1000 560 400 400")
+        time.sleep(1.5)
+        probe.call("swipe 560 400 560 1000 400")
+        time.sleep(1.5)
+    wait_quiet(probe, 3, 120)
+    total, client = composition_counts(guest)
+    guest.sh("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
+    log(f"host composition: {total} frames presented while scrolling, {client} composed by SurfaceFlinger")
+    if total < 20:
+        raise Failure(f"scrolling Settings presented only {total} frames")
+    if client * 4 > total:
+        raise Failure(f"SurfaceFlinger composed {client} of {total} frames itself (no host composition)")
+    path = os.path.join(scratch, "readback.rgba")
+    last = None
+    for attempt in range(5):
+        before = wait_quiet(probe, 3, 120)
+        w, h, channels, guest_px = screencap(guest, scratch)
+        reply = probe.call(f"readback {hexs(path)}")
+        if probe.frames()[0] != before:
+            continue  # a post in between
+        if reply != f"ok readback {w}x{h}":
+            raise Failure(f"readback {reply!r} for a screenshot of {w}x{h}")
+        with open(path, "rb") as f:
+            host_px = f.read()
+        off = 0
+        for k in range(w * h):
+            i, j = 4 * k, channels * k
+            if (abs(host_px[i] - guest_px[j]) > COMPOSED_TOLERANCE or
+                    abs(host_px[i + 1] - guest_px[j + 1]) > COMPOSED_TOLERANCE or
+                    abs(host_px[i + 2] - guest_px[j + 2]) > COMPOSED_TOLERANCE):
+                off += 1
+        log(f"host composition: {off} of {w * h} pixels differ from the guest's screenshot by more than "
+            f"{COMPOSED_TOLERANCE} (attempt {attempt + 1})")
+        if off > (1 - COMPOSED_SHARE) * w * h:
+            last = off
+            os.replace(os.path.join(scratch, "screencap.png"), os.path.join(scratch, f"screencap-{attempt + 1}.png"))
+            os.replace(path, os.path.join(scratch, f"readback-{attempt + 1}.rgba"))
+            time.sleep(5)
+            continue
+        guest.sh("input keyevent KEYCODE_HOME")
+        guest.wait("the launcher focused", lambda: "com.android.launcher3/" in guest.focus(), 120, 2)
+        wait_quiet(probe, 3, 180)
+        return
+    if last is not None:
+        raise Failure(f"the host's composed frame differs from the guest's screenshot in {last} pixels")
+    raise Failure("frames came between every screenshot and readback")
 
 
 def check_input(probe: Probe, guest: Guest) -> None:
@@ -2009,6 +2110,7 @@ def main() -> int:
         log(f"{n} frames, the last of post {number}")
         check_surface(probe)
         check_idle(probe, guest)
+        check_host_composition(probe, guest, args.scratch)
         check_input(probe, guest)
         check_text_and_clipboard(probe, guest, logs)
         check_host(probe, guest)

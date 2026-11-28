@@ -988,7 +988,12 @@ frames, but two of posts at a window's edges; none in a window of a
 static screen, in which neither count moved, or, when the guest never
 stayed still for four windows, none with the display off, where
 SurfaceFlinger's count is not checked: TimeStats count frames that reach
-no display; frames again after it); a tap on an empty spot of the home
+no display; frames again after it); host composition (scrolling
+Settings' list: at most a quarter of the frames SurfaceFlinger presented
+composed by its client, from TimeStats' `clientCompositionFrames`, and the
+host's composed frame of the settled list, `readback` of the probe, equal
+to the guest's `screencap` in 98 % of the pixels within 16 per channel);
+a tap on an empty spot of the home
 screen in `getevent` with the mapped units and BTN_TOUCH and in the
 dispatcher (`dumpsys input`) at its pixels; a tap on the launcher's Phone
 icon opening an activity; KEY_HOME from the keyboard; every key
