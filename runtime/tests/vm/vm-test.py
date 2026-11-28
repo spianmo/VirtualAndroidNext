@@ -2141,9 +2141,14 @@ def ring_check(args, data: str) -> int:
             "dumpsys telephony.registry"), 300, 3)
         guest.wait("vibrate_input_devices 1 (the runtime's guest setting)",
                    lambda: guest.sh("settings get system vibrate_input_devices").strip() == "1", 180, 3)
-        guest.wait("the runtime's reader of Telecom's log",
-                   lambda: any("android: ring vibration: Telecom's log read" in line
-                               for line in runtime_log_lines(logs)), 180, 1)
+        try:
+            guest.wait("the runtime's reader of Telecom's log",
+                       lambda: any("android: ring vibration: Telecom's log read" in line
+                                   for line in runtime_log_lines(logs)), 180, 1)
+        except Failure as e:
+            # the calls still ring: their vibrations say what the host got
+            still.append(str(e))
+            log(still[-1])
         time.sleep(20)  # the boot's own work settles
         offset, rtt = clock_offset(guest)
         log(f"the guest's realtime is the host's {1000 * offset:+.1f} ms (read in {1000 * rtt:.1f} ms)")

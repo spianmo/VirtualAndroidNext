@@ -73,12 +73,13 @@ bool ring_silence_applies(int api_level);
 // takes the newest vibration; a step at amplitude 0 is a stop, and a
 // waveform without a repeat ends), which the service forwards to the
 // input devices; the command returns once it did (without -B it waits for
-// the vibration's end, which a forwarded one has at once). -f: neither Do
-// Not Disturb nor the ringer mode nor, from API 35, a vibration intensity
-// set off ignores it; from API 35 as the shell, whose vibrations (usage
-// COMMUNICATION_REQUEST) the service takes from a process in the
-// background, before as root (su 0), as the shell's are TOUCH there,
-// which it ignores from the background. Its description is kSilenceTag.
+// the vibration's end, which a forwarded one has at once). -f: the bypass
+// flags (on API 37 neither Do Not Disturb, the ringer mode nor an
+// intensity set off ignores it); from API 35 as the shell, whose
+// vibrations (usage COMMUNICATION_REQUEST) the service takes from a
+// process in the background, before as root (su 0), as the shell's are
+// TOUCH there, which it ignores from the background. Its description is
+// kSilenceTag.
 inline constexpr const char* kSilenceTag = "van-ring-end";
 std::string ring_silence_command(int api_level);
 
