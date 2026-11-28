@@ -581,8 +581,8 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     var hostVideoDecoding = true
     /// WebGPU turned off in the guest's web views (GuestWebViews; the
     /// Device tab's Web views card): the runtime writes WebView's
-    /// command-line file where WebView 145 reads it, and removes its own
-    /// once off; on by default
+    /// command-line file where WebView 143 to 145 reads it, and removes its
+    /// own once off; on by default
     var webGPUOffInWebViews = true
     /// The keys of the device's entry this build does not know, written
     /// back as they were read (SettingsPassthrough.swift)

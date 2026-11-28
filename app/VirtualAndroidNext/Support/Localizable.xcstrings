@@ -1692,13 +1692,13 @@
         }
       }
     },
-    "Android's WebView 145 closes apps that open a web page with WebGPU on this %@'s graphics (OpenGL ES 3.0). On: WebView's command-line file in Android turns WebGPU off. Off: the file is removed at the next start." : {
+    "Android's WebView 143 to 145 closes apps that open a web page with WebGPU on this %@'s graphics (OpenGL ES 3.0). On: where Android's WebView is one of them, its command-line file turns WebGPU off. Off: the file is removed at the next start." : {
       "comment" : "Device tab: the Web views switch's footnote; the host device's model",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在此 %@ 的图形（OpenGL ES 3.0）上，应用打开使用 WebGPU 的网页时，Android 的 WebView 145 会关闭该应用。开启：Android 中 WebView 的命令行文件关闭 WebGPU。关闭：下次启动时移除该文件。"
+            "value" : "在此 %@ 的图形（OpenGL ES 3.0）上，应用打开使用 WebGPU 的网页时，Android 的 WebView 143 至 145 会关闭该应用。开启：Android 的 WebView 为其中之一时，用其命令行文件关闭 WebGPU。关闭：下次启动时移除该文件。"
           }
         }
       }

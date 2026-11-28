@@ -366,7 +366,8 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(GuestWebViews.optionLines(webGPUOff: true), ["ext.android.webview_webgpu=off"])
         XCTAssertEqual(GuestWebViews.optionLines(webGPUOff: false), ["ext.android.webview_webgpu=on"])
         XCTAssertEqual(GuestWebViews.optionLines(webGPUOff: nil), [])
-        XCTAssertTrue(GuestWebViews.logLine(webGPUOff: true).hasPrefix("web views: WebGPU off (ext.android.webview_webgpu=off"))
+        XCTAssertEqual(GuestWebViews.logLine(webGPUOff: true),
+                       "web views: WebGPU off (ext.android.webview_webgpu=off: WebView's command-line file where WebView 143 to 145 reads it)")
         XCTAssertTrue(GuestWebViews.logLine(webGPUOff: false).hasPrefix("web views: WebGPU as WebView has it ("))
         XCTAssertTrue(GuestWebViews.logLine(webGPUOff: nil).hasPrefix("web views: not chosen"))
         // a guest is made anew for another choice (its option line)
@@ -391,13 +392,13 @@ final class DeviceSettingsTests: XCTestCase {
         XCTAssertEqual(GuestWebViews.title(bundle: en, locale: enL), "Turn off WebGPU in web views")
         XCTAssertEqual(GuestWebViews.title(bundle: zh, locale: zhL), "在网页视图中关闭 WebGPU")
         XCTAssertEqual(GuestWebViews.footnote(host: "iPhone", bundle: en, locale: enL), """
-            Android's WebView 145 closes apps that open a web page with WebGPU on this iPhone's graphics \
-            (OpenGL ES 3.0). On: WebView's command-line file in Android turns WebGPU off. Off: the file is \
-            removed at the next start.
+            Android's WebView 143 to 145 closes apps that open a web page with WebGPU on this iPhone's \
+            graphics (OpenGL ES 3.0). On: where Android's WebView is one of them, its command-line file turns \
+            WebGPU off. Off: the file is removed at the next start.
             """)
         XCTAssertEqual(GuestWebViews.footnote(host: "iPhone", bundle: zh, locale: zhL), """
-            在此 iPhone 的图形（OpenGL ES 3.0）上，应用打开使用 WebGPU 的网页时，Android 的 WebView 145 会关闭该应用。\
-            开启：Android 中 WebView 的命令行文件关闭 WebGPU。关闭：下次启动时移除该文件。
+            在此 iPhone 的图形（OpenGL ES 3.0）上，应用打开使用 WebGPU 的网页时，Android 的 WebView 143 至 145 会关闭该应用。\
+            开启：Android 的 WebView 为其中之一时，用其命令行文件关闭 WebGPU。关闭：下次启动时移除该文件。
             """)
     }
 
