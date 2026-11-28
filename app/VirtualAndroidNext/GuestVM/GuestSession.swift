@@ -313,9 +313,6 @@ final class GuestSession: ObservableObject {
     // display attached later and for the return from the background (whether
     // the display was shown it); and a clear asked for in the background
     private var foreground = true
-    // and only while the scene is active (not under Control Center or on
-    // the way to the background): the renderer's GPU gate is closed then
-    private var active = true
     private var last: SendableSurface?
     private var lastShown = true
     private var clearHeld = false
@@ -399,14 +396,15 @@ final class GuestSession: ObservableObject {
         adbNetwork.setRunning(phase == .running && !paused)
     }
 
-    /// The app's scene phase: the host bridges follow the foreground
-    /// (setForeground()), frames are presented only while it is active
-    /// (setActive()), and the guest pauses 2 s into the background and
-    /// resumes when the app is active again (GuestPause). The renderer's
-    /// GPU gate follows UIKit's own notifications (GuestGpuGate.observe()).
+    /// The app's scene phase: the frames and the host bridges follow the
+    /// foreground (setForeground(); an inactive scene is still in the
+    /// foreground: its frames are presented with the app's own command
+    /// queue, not the renderer's), and the guest pauses 2 s into the
+    /// background and resumes when the app is active again (GuestPause).
+    /// The renderer's GPU gate follows UIKit's own notifications
+    /// (GuestGpuGate.observe()).
     func scenePhase(_ phase: GuestAppPhase) {
         setForeground(phase != .background)
-        setActive(phase == .active)
         pause.phaseChanged(phase)
     }
 
@@ -1026,7 +1024,7 @@ final class GuestSession: ObservableObject {
         if isActive || framesHeld > 0 {
             log("back in the foreground: \(framesHeld) frames came in the background, none presented")
         }
-        if clearHeld, active {
+        if clearHeld {
             clearHeld = false
             display?.clear()
         }
@@ -1039,23 +1037,9 @@ final class GuestSession: ObservableObject {
         showLast()
     }
 
-    /// The scene active (true) or not: frames are presented only while it
-    /// is; on return the last one that came is shown
-    func setActive(_ on: Bool) {
-        guard on != active else { return }
-        active = on
-        guard on, foreground else { return }
-        if clearHeld {
-            clearHeld = false
-            display?.clear()
-        }
-        showLast()
-    }
-
-    /// The last frame to the display, unless it was shown it (foreground
-    /// and active only)
+    /// The last frame to the display, unless it was shown it (foreground only)
     private func showLast() {
-        guard foreground, active, !lastShown, let l = last, let display else { return }
+        guard foreground, !lastShown, let l = last, let display else { return }
         lastShown = true
         display.show(l.surface)
     }
@@ -1070,7 +1054,7 @@ final class GuestSession: ObservableObject {
 
     private func clearDisplay() {
         keep(nil)
-        if foreground, active { display?.clear() } else { clearHeld = true }
+        if foreground { display?.clear() } else { clearHeld = true }
     }
 
     fileprivate func show(_ s: SendableSurface) {
@@ -1078,10 +1062,11 @@ final class GuestSession: ObservableObject {
         if !presentedSinceStart { presentedSinceStart = true }
         displaySize = CGSize(width: s.width, height: s.height)
         keep(s)
-        guard foreground, active, let display else {
-            // a newer frame than a held clear: the frame on return
-            if !foreground || !active { clearHeld = false }
-            if !foreground { framesHeld += 1 }
+        guard foreground, let display else {
+            if !foreground {
+                framesHeld += 1
+                clearHeld = false
+            }
             return
         }
         lastShown = true

@@ -9,7 +9,8 @@
 // and background changes keep their order and end open; a long inactive
 // stay opens the gate again and a background after it closes it before
 // returning; a guest made while the app is not active starts closed; the
-// session presents frames only while the scene is active.
+// session presents frames while the scene is in the foreground, inactive
+// included, and none in the background.
 import IOSurface
 import XCTest
 
@@ -221,30 +222,34 @@ final class GuestGpuGateTests: XCTestCase {
         XCTAssertEqual(other.calls, ["open"])
     }
 
-    /// The session presents frames only while the scene is active: one that
-    /// comes while inactive is kept and shown on return
+    /// The session presents frames while the scene is in the foreground,
+    /// inactive included (with the app's own command queue; the renderer's
+    /// gate is closed then): a frame that comes while inactive is shown at
+    /// once; one that comes in the background is kept and shown on the
+    /// return
     @MainActor
-    func testFramesArePresentedOnlyWhileActive() throws {
+    func testFramesArePresentedWhileInactiveButNotInTheBackground() throws {
         let session = GuestSession()
         let sink = FrameSink()
         session.display = sink
         let props: [CFString: Any] = [kIOSurfaceWidth: 4, kIOSurfaceHeight: 4, kIOSurfaceBytesPerElement: 4,
                                       kIOSurfacePixelFormat: 0x4247_5241]
         let a = try XCTUnwrap(IOSurfaceCreate(props as CFDictionary))
+        let b = try XCTUnwrap(IOSurfaceCreate(props as CFDictionary))
         session.scenePhase(.inactive)
         session.box.frame(SendableSurface(surface: a, width: 4, height: 4, number: 1))
         drain()
-        XCTAssertTrue(sink.shown.isEmpty, "nothing presented while inactive")
-        XCTAssertTrue(IOSurfaceIsInUse(a), "kept for the return")
-        session.scenePhase(.active)
-        XCTAssertEqual(sink.shown.count, 1)
+        XCTAssertEqual(sink.shown.count, 1, "presented while inactive")
         XCTAssertTrue(sink.shown.first === a)
-        // background and back: shown again only when active
-        session.scenePhase(.inactive)
         session.scenePhase(.background)
+        session.box.frame(SendableSurface(surface: b, width: 4, height: 4, number: 2))
+        drain()
+        XCTAssertEqual(sink.shown.count, 1, "nothing presented in the background")
+        XCTAssertTrue(IOSurfaceIsInUse(b), "kept for the return")
+        // back (willEnterForeground: inactive): shown, and once only
         session.scenePhase(.inactive)
-        session.redisplay()
-        XCTAssertEqual(sink.shown.count, 1)
+        XCTAssertEqual(sink.shown.count, 2)
+        XCTAssertTrue(sink.shown.last === b)
         session.scenePhase(.active)
         XCTAssertEqual(sink.shown.count, 2)
     }

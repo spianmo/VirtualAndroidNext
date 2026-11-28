@@ -489,10 +489,12 @@ guest), development-signed with both kernel entitlements (Signing).
   one comes or the guest stops or fails (the renderer never writes the
   last posted surface anyway). In the background no frame is presented
   (iOS refuses a background app's GPU work): the last one that came
-  meanwhile is shown on return; nor while the scene is only inactive
-  (Control Center, a notification pulled down, the way to the background
-  and back): the last frame that came is shown when it is active again.
-  The device stays awake while a guest runs (the idle timer is off).
+  meanwhile is shown on return. While the scene is only inactive (Control
+  Center, a notification pulled down, a system alert, the way to the
+  background and back) frames are presented as in the foreground (the
+  app's own command queue: the renderer's gate, below, is what holds
+  Android's GPU work). The device stays awake while a guest runs (the
+  idle timer is off).
 - The renderer's GPU gate (`GuestGpuGate`, `GuestGpuGate.swift`;
   `van_vm_gpu_pause()`, runtime/README.md, The in-process guest): iOS
   refuses a background app's GPU work, and a command buffer it refuses
@@ -2748,7 +2750,8 @@ macOS (the close that the inactive phase begins done before the
 background's handler returns, the background's bounded wait, the open at
 active, 50 rapid foreground and background changes in order, a long
 inactive stay opening it again, a guest made while not active starting
-closed, frames presented only while active) and, with Metal refusing a
+closed, frames presented while inactive and none in the background) and,
+with Metal refusing a
 background app's command buffers on the Mac, `runtime-vm-darwin-gpu`
 (runtime/README.md); on an iPhone it is the device check's (not run
 yet). The host bridges pass
