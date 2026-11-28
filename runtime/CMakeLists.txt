@@ -974,7 +974,8 @@ if(VAN_TEST_VKPROBE)
 endif()
 # On macOS: the freestanding image of VAN_KERNEL_IMAGE (common, android,
 # board and freestanding fragments, built on the build server), packaged,
-# booted by van-run with the renderer on ANGLE Metal.
+# booted by van-run with the renderer on ANGLE Metal; one at a time with
+# the Mac's other GPU cases (van-mac-gpu, as runtime-vm-darwin's).
 if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-run AND TARGET vanimg
    AND TARGET van_gfx AND TARGET van_runtime_android AND VAN_ANDROID_IMAGE)
     van_add_test(NAME runtime-android-boot-darwin SUITE integration TIMEOUT 3600
@@ -982,14 +983,16 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --selinux enforcing --timeout 2400 ${vkprobe_args}
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # on 4 vCPUs (SMP)
     van_add_test(NAME runtime-android-boot-darwin-smp SUITE integration TIMEOUT 3600
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --selinux enforcing --timeout 2400 --vcpus 4 ${vkprobe_args}
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # The same boot on 4 vCPUs (van-run's default on a Mac), then the kernel
     # process stopped for 10 minutes (an application in the background): no
     # watchdog reset, no ANR of the system process, the guest's clocks as
@@ -999,7 +1002,8 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --selinux enforcing --timeout 3200 --suspend 600 --vcpus 4 ${vkprobe_args}
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
 endif()
 # The in-process guest (include/van/vm.h): the same image booted inside
 # van-vm-probe through the C API with a headless present sink, the guest's
@@ -1017,11 +1021,15 @@ if(TARGET van_vm)
     van_add_test(NAME runtime-vm-adb-network SUITE unit COMMAND van-runtime-test-vm-adb-network)
 endif()
 if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_gfx AND VAN_ANDROID_IMAGE)
+    # Each renders on the Mac's GPU for minutes: one at a time and never
+    # beside another case of van-mac-gpu (a GPU hang of another process
+    # discards the guest's command buffers: the run ends FAILED)
     van_add_python_test(NAME runtime-vm-darwin SUITE integration TIMEOUT 3600
         SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # start, stop, start with another display in one process: the renderer
     # of the first run takes each run's display
     van_add_python_test(NAME runtime-vm-darwin-display SUITE integration TIMEOUT 3600
@@ -1029,7 +1037,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --display-change
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # the guest's files (van_vm_files_*, van_vm_install_apk) against the
     # guest's own tools
     van_add_python_test(NAME runtime-vm-darwin-files SUITE integration TIMEOUT 3600
@@ -1037,7 +1046,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --files
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # an install with the .dm of an APK's baseline profile
     # (android/apk_profile.h): an APK built by the Android Gradle plugin
     # with assets/dexopt/baseline.prof, whose licence allows the test's use
@@ -1049,7 +1059,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
             ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
                 --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
                 --profile-apk "${VAN_TEST_PROFILE_APK}"
-            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json" "${VAN_TEST_PROFILE_APK}")
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json" "${VAN_TEST_PROFILE_APK}"
+            RESOURCE_LOCK van-mac-gpu)
     else()
         message(STATUS "runtime-vm-darwin-files-profile: skipped, VAN_TEST_PROFILE_APK is not set")
     endif()
@@ -1060,7 +1071,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --grow
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # a booted guest paused for 30 s (van_vm_pause()): no CPU time, no
     # engine run, its clocks as after a suspend to RAM
     van_add_python_test(NAME runtime-vm-darwin-pause SUITE integration TIMEOUT 1800
@@ -1068,7 +1080,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --pause 30
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # simulated incoming calls answered, rejected, silenced and unanswered:
     # the host's vibration follows Telecom's ring and ends with it
     van_add_python_test(NAME runtime-vm-darwin-ring SUITE integration TIMEOUT 3600
@@ -1076,7 +1089,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --ring
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # the renderer's GPU gate across 10 background stays with Metal
     # refusing the process's command buffers as iOS does (gfx/tests/
     # metal_refuse.mm), then a lost GPU context failing the run
@@ -1086,7 +1100,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
             ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
                 --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
                 --gpu-cycles 10 --metal-refuse "$<TARGET_FILE:van-gfx-test-metal-refuse>"
-            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+            RESOURCE_LOCK van-mac-gpu)
     endif()
     # a cold snapshot of the instance's storage (vanimg snapshot) refused
     # while the guest runs, taken, and restored after a change
@@ -1095,7 +1110,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --snapshots
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
     # WebGPU in the guest's web views on ANGLE Metal's ES 3.0: a page's
     # adapter answered with the runtime's WebView command-line file
     # (ext.android.webview_webgpu=off), the file kept at the next start,
@@ -1106,7 +1122,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --webview
-        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
 endif()
 if(VAN_KERNEL_WORK AND VAN_ANDROID_IMAGE AND TARGET vanimg AND TARGET van_gfx
    AND TARGET van_runtime_android AND VAN_PLATFORM STREQUAL "linux"
@@ -1164,7 +1181,8 @@ foreach(tier_level IN LISTS tier_LEVELS)
                 --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
                 --image "${tier_image}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
                 --selinux enforcing --timeout 2400 --vcpus 4 ${vkprobe_args}
-            REQUIRES "${VAN_KERNEL_IMAGE}" "${tier_image}/manifest.json")
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${tier_image}/manifest.json"
+            RESOURCE_LOCK van-mac-gpu)
     endif()
 endforeach()
 # The bridges boot test (tests/android-bridges-test.sh; README.md, Host

@@ -40,6 +40,17 @@ root (`-DVAN_HARNESS_ANDROID_SYSROOT=<dir>`, below) besides
 skipped, VAN_HARNESS_ANDROID_SYSROOT is not set`. A change to `kernel/` or
 `engine/` runs them on the build server.
 
+On macOS the tests that use the GPU for long or fail its work on purpose
+(`gfx-sync-lifetime`, `gfx-gpu-*`, `runtime-vm-darwin*`,
+`runtime-android-boot-darwin*`, `runtime-android-suspend-darwin`) share the
+resource lock `van-mac-gpu`, so `ctest -j` runs one at a time: a GPU hang
+of another process (Metal's `kIOGPUCommandBufferCallbackErrorHang`) makes
+the in-process guest's command buffers fail too (`InnocentVictim`) and the
+run ends `FAILED`. CTest cannot hold other processes off the GPU; when such
+a test fails, the system log (`log show --predicate 'eventMessage CONTAINS
+"ErrorHang" OR eventMessage CONTAINS "InnocentVictim"'`) says whether
+another process hung it.
+
 ## Oracles
 
 Expected results come from the architecture or from native hardware, never

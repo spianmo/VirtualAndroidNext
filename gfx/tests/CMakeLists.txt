@@ -118,9 +118,17 @@ foreach(case ${gfx_cases})
         # Apple's malloc without the nano zone (checksummed free lists)
         list(APPEND case_env "GLIBC_TUNABLES=glibc.malloc.tcache_count=0" "MallocNanoZone=0")
     endif()
+    # the Mac's cases of long GPU work and of the GPU gate: one at a time
+    # with the Mac's other GPU cases (runtime-vm-darwin*: another process's
+    # GPU hang or long work fails a run or its timings)
+    set(case_lock)
+    if(VAN_PLATFORM STREQUAL "macos" AND case MATCHES "^(sync_lifetime|gpu_)")
+        set(case_lock RESOURCE_LOCK van-mac-gpu)
+    endif()
     van_add_test(NAME gfx-${name} SUITE integration TIMEOUT 300
         COMMAND van-gfx-test-protocol --lib $<TARGET_FILE:van_gfx>
             --expect-renderer "${VAN_GFX_EXPECT_RENDERER}" ${case}
         ENVIRONMENT ${case_env}
-        REQUIRES "${van_gfx_backend}")
+        REQUIRES "${van_gfx_backend}"
+        ${case_lock})
 endforeach()
