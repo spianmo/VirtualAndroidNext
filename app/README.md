@@ -186,7 +186,9 @@ played one's start dropped, a burst played once per 15 ms, continuous
 ones not limited), the guest's vibrations
 through `vibrate` to the haptics on the main queue only while the runs
 last, with the vibration in the plan and in the foreground, a vibration still playing stopped once at the
-runs' end and in the background, the session log's lines with each
+runs' end and in the background, the ring's calls in their order (its
+1 s plays, the stop right behind a play, a stop after a play's end, the
+background's drops), the session log's lines with each
 vibration's kind, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
 `GuestNotificationsTests` (Android's notifications without a guest: one
