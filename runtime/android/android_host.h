@@ -57,7 +57,9 @@ struct Embedder {
     bool keep_renderer = true;
     // The renderer found its GPU context lost (gfx/README.md, The GPU
     // gate): on the renderer's probe thread, once per process, after the
-    // run's log said so; it must not block (it may ask the run to stop).
+    // run's log said so, and again at the start of each later run of the
+    // renderer (on the run's thread, once the run can be stopped: a loss
+    // between two runs); it must not block (it may ask the run to stop).
     // No run of this process can draw again (gpu_lost()).
     void (*gpu_lost)(void* opaque, const char* reason) = nullptr;
 };

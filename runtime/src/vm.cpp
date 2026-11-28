@@ -162,8 +162,9 @@ void on_boot_completed(void*)
 }
 
 // The renderer's GPU context was lost (its probe thread, once per
-// process): the run ends with the reason, as a failure (the framework of a
-// guest whose GL answers nothing restarts in a loop); no run draws again
+// process, and the extension at each later run's start): the run ends with
+// the reason, as a failure (the framework of a guest whose GL answers
+// nothing restarts in a loop); no run draws again
 std::string gpu_failure_text(const std::string& reason)
 {
     return "the renderer's GPU context was lost (" + reason +
@@ -177,11 +178,15 @@ void on_gpu_lost(void*, const char* reason)
     if (!vm) return;
     {
         std::lock_guard l(vm->mu);
-        if (!vm->booting || vm->gpu_failed) return;
-        vm->gpu_failed = true;
-        vm->gpu_failure = gpu_failure_text(reason ? reason : "");
+        if (!vm->booting) return;
+        if (!vm->gpu_failed) {
+            vm->gpu_failed = true;
+            vm->gpu_failure = gpu_failure_text(reason ? reason : "");
+        }
     }
-    // the run leaves the kernel; the boot thread reports it FAILED
+    // the run leaves the kernel; the boot thread reports it FAILED. No run
+    // in progress (loading, between two runs): the boot thread sees
+    // gpu_failed before the next run, or that run's start tells again
     van_kernel_host_request_stop();
 }
 

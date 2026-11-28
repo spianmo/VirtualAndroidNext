@@ -918,7 +918,9 @@ go on the kernel's command line quoted, as van-run's.
   again in this process: open the app again` in `van_vm_info.error`
   (instead of a framework whose GL answers nothing restarting in a loop),
   and every later `van_vm_start()` of the process fails with the same
-  words. A stop asked meanwhile is a stop (`STOPPED`, its error as it
+  words. A loss found while no run was in the kernel (loading, between
+  two runs) ends the next run of the renderer at its start (`android: the
+  renderer's GPU context was lost before this run`). A stop asked meanwhile is a stop (`STOPPED`, its error as it
   was); a run whose stop left a vCPU in the kernel fails with the
   kernel's error and the lost context's words after it (`vm_run_end.h`,
   `runtime-vm-run-end`).
@@ -1100,7 +1102,10 @@ the stand-in renderer: a pause before the renderer held and the renderer
 started with its gate closed, a resume, a close's bound and its reason
 (`VAN_VM_GPU_E_BUSY`), the state in `gpu_info()`, a lost GPU context to the
 run's log and the embedder once and in `gpu_lost()` for the rest of the
-process.
+process, and to the embedder again at a later run's start.
+`runtime-vm-run-end` (unit) checks how the boot thread ends a run: a
+halt, a reboot, a run the lost context ended, a stop meanwhile and a stuck
+vCPU with their states and errors.
 `runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
 `tests/vm/test_vm_image.cpp`) check the same API on the kernel host's
 stand-in image: refused before a start, `LOADING` or held right after

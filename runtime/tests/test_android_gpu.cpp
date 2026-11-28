@@ -9,7 +9,8 @@
 // passes the bound and answers VAN_VM_GPU_E_BUSY with the reason when the
 // renderer's work did not finish; the state reaches gpu_info(); a lost GPU
 // context reported by the renderer reaches the run's log, the embedder
-// once, gpu_info() and gpu_lost() for the rest of the process.
+// once, gpu_info() and gpu_lost() for the rest of the process, and the
+// embedder again at the start of a later run.
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -156,6 +157,19 @@ TEST(gpu_gate_through_the_extension)
     rt.reset();
     // the loss outlives the run
     CHECK(android::gpu_lost(nullptr));
+    // a later run of the renderer (a reboot, or a run whose start came
+    // between the loss and the stop request) tells the embedder again at
+    // its start, when the run can be stopped
+    rt = make_run(ram, &err);
+    REQUIRE(rt);
+    REQUIRE(rt->start(&err));
+    CHECK_EQ(fake->inits, 1);
+    CHECK_EQ(g_lost.calls, 2);
+    CHECK(g_lost.reason == "the probe's context reports a reset");
+    CHECK(log_has("android: the renderer's GPU context was lost before this run (the probe's context reports a "
+                  "reset): the embedder is told again"));
+    rt->stop();
+    rt.reset();
     android::set_embedder(nullptr);
     ::munmap(ram, kRamSize);
 }

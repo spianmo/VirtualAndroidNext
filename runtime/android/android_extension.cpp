@@ -2540,6 +2540,21 @@ bool android_start(Runtime& rt, std::string* error)
             if (const VanGfxTriggerWaitFn fn = p.trigger_wait.load(); fn && rt.board().sync())
                 register_trigger_wait(*rt.board().sync(), fn);
         }
+        // its GPU context was lost before this run (between two runs the
+        // embedder could not stop one): told again now, while this run
+        // can be stopped
+        bool was_lost = false;
+        std::string lost;
+        {
+            std::lock_guard lock(p.gpu_mu);
+            was_lost = p.gpu_lost;
+            lost = p.gpu_lost_reason;
+        }
+        if (was_lost) {
+            rt.log("android: the renderer's GPU context was lost before this run (%s): the embedder is told again",
+                   lost.c_str());
+            if (p.embedder && p.embedder->gpu_lost) p.embedder->gpu_lost(p.embedder->opaque, lost.c_str());
+        }
     } else {
         bool ok = false;
         std::string why;
