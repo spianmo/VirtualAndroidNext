@@ -52,6 +52,7 @@
 #include "van/runtime/runtime.h"
 #include "vm_host.h"
 #include "vm_input.h"
+#include "vm_run_end.h"
 
 #define VAN_VM_EXPORT extern "C" __attribute__((visibility("default")))
 
@@ -295,35 +296,25 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
             const int fd = g_kernel_log.exchange(-1, std::memory_order_acq_rel);
             if (fd >= 0) ::close(fd);
         }
+        // the kernel's result, a stop asked for, a lost GPU context
+        // meanwhile (vm_run_end.h)
+        vmi::RunEnd end;
         {
             std::lock_guard lock(vm->mu);
             vm->exit_status = rc;
-            if (rc < 0) vm->error = error;
+            end = vmi::run_end(rc, error, vm->stop_requested.load(), vm->gpu_failed, vm->gpu_failure, vm->error);
+            vm->error = end.error;
         }
-        bool gpu_failed = false;
-        {
-            std::lock_guard lock(vm->mu);
-            gpu_failed = vm->gpu_failed;
-            if (gpu_failed) vm->error = vm->gpu_failure;
-        }
-        if (rc == VAN_BRIDGE_REBOOT && !vm->stop_requested.load() && !gpu_failed) {
+        if (end.reboot) {
             set_state(vm, VAN_VM_REBOOTING, run);
             continue;
         }
         release_instance();
-        if (gpu_failed && rc >= 0 && !vm->stop_requested.load()) {
-            // the run that the lost GPU context ended (a stop asked for
-            // meanwhile is a stop)
-            set_state(vm, VAN_VM_FAILED, -1);
-        } else if (rc < 0) {
-            // a run that could not stop keeps its device runtime: its host
-            // peripherals are called off here (a stopped run's were), within
-            // 2 s (its stuck vCPU may hold the pipe lock in a callback)
-            android::stop_host_peripherals();
-            set_state(vm, VAN_VM_FAILED, rc);
-        } else {
-            set_state(vm, VAN_VM_STOPPED, rc);
-        }
+        // a run that could not stop keeps its device runtime: its host
+        // peripherals are called off here (a stopped run's were), within
+        // 2 s (its stuck vCPU may hold the pipe lock in a callback)
+        if (rc < 0) android::stop_host_peripherals();
+        set_state(vm, end.state, end.detail);
         break;
     }
     release_instance();

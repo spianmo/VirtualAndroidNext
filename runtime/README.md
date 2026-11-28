@@ -918,7 +918,10 @@ go on the kernel's command line quoted, as van-run's.
   again in this process: open the app again` in `van_vm_info.error`
   (instead of a framework whose GL answers nothing restarting in a loop),
   and every later `van_vm_start()` of the process fails with the same
-  words. A stop asked meanwhile is a stop.
+  words. A stop asked meanwhile is a stop (`STOPPED`, its error as it
+  was); a run whose stop left a vCPU in the kernel fails with the
+  kernel's error and the lost context's words after it (`vm_run_end.h`,
+  `runtime-vm-run-end`).
 - Displays: each start's display is its instance's (boot.json's skin
   and density, as prepare made them); the process's renderer takes it at
   the run's start (Android extension, above), so a start after a stop, in

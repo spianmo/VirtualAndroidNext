@@ -632,6 +632,14 @@ target_include_directories(van-runtime-test-vm-host PRIVATE "${CMAKE_CURRENT_SOU
 van_target_defaults(van-runtime-test-vm-host)
 van_add_test(NAME runtime-vm-host SUITE unit COMMAND van-runtime-test-vm-host)
 
+# How the in-process guest's boot thread ends a run (src/vm_run_end.h): a
+# halt, a reboot, a lost GPU context, a stop meanwhile, a stuck vCPU
+add_executable(van-runtime-test-vm-run-end tests/vm/test_vm_run_end.cpp)
+target_include_directories(van-runtime-test-vm-run-end PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+van_target_defaults(van-runtime-test-vm-run-end)
+van_add_test(NAME runtime-vm-run-end SUITE unit COMMAND van-runtime-test-vm-run-end)
+
 # The host's side of the guest's sound (src/host_audio.h): the SPSC rings
 # and their streams, from threads (also under ThreadSanitizer)
 add_executable(van-runtime-test-audio-ring tests/test_audio_ring.cpp)
