@@ -217,9 +217,25 @@ void on_surface(void*, const VanGfxSurfaceFrame* f)
 }
 #endif
 
+struct Logs {
+    std::mutex mu;
+    std::vector<std::string> lines;
+} g_logs;
+
 void on_log(void*, int level, const char* message)
 {
     std::fprintf(stderr, "[van_gfx %d] %s\n", level, message);
+    std::lock_guard lock(g_logs.mu);
+    g_logs.lines.emplace_back(message);
+}
+
+// The renderer's log lines so far that contain |text|.
+size_t logged(const char* text)
+{
+    std::lock_guard lock(g_logs.mu);
+    size_t n = 0;
+    for (const std::string& line : g_logs.lines) n += line.find(text) != std::string::npos;
+    return n;
 }
 
 constexpr uint32_t kW = 320;
@@ -466,6 +482,8 @@ public:
     }
     // An output pointer: only its size; the host writes it back.
     Packet& out(uint32_t n) { return u32(n); }
+    // Bytes as they are (an input pointer whose size field is written apart).
+    Packet& bytes(const void* p, uint32_t n) { return raw(p, n); }
     const std::vector<uint8_t>& data()
     {
         const uint32_t size = static_cast<uint32_t>(b_.size());
@@ -509,6 +527,7 @@ enum : uint32_t {
     OP_rcCreateColorBufferDMA = 10035,
     OP_rcReadColorBufferDMA = 10064,
     OP_rcCompose = 10037,
+    OP_rcComposeAsync = 10058,
     OP_rcComposeWithoutPost = 10060,
     OP_glAttachShader = 2049,
     OP_glBindBuffer = 2051,
@@ -1308,6 +1327,16 @@ int32_t compose(Gl& gl, uint32_t op, const std::vector<uint8_t>& buffer)
     return static_cast<int32_t>(gl.u32());
 }
 
+// A compose packet as a guest could write it: bufferSize |declared|, the
+// pointer's size field |carried|, then |payload| (the packet's real bytes).
+void send_compose(Gl& gl, uint32_t op, uint32_t declared, uint32_t carried,
+                  const std::vector<uint8_t>& payload)
+{
+    Packet p(op);
+    p.u32(declared).u32(carried).bytes(payload.data(), static_cast<uint32_t>(payload.size()));
+    gl.send(p);
+}
+
 uint64_t frame_count()
 {
     std::lock_guard lock(g_frames.mu);
@@ -1401,6 +1430,25 @@ TEST(compose)
     std::vector<uint8_t> version3 = compose_v2(target, layers, 2);
     version3[0] = 3;
     CHECK(compose(gl, OP_rcCompose, version3) == 0);
+    // the packet carries 16 bytes: a header of 8 layers declared as 464 bytes
+    // (the size of 8 layers), one with no layers whose size field says 4096
+    // (past the packet), one declared as 1 GiB: all refused (0), nothing read
+    const std::vector<uint8_t> eight_layers = compose_v2(target, {}, 8);
+    const std::vector<uint8_t> no_layers = compose_v2(target, {}, 0);
+    const uint32_t eight_size = static_cast<uint32_t>(16 + 8 * sizeof(ComposeLayerWire));
+    send_compose(gl, OP_rcCompose, eight_size, 16, eight_layers);
+    CHECK(static_cast<int32_t>(gl.u32()) == 0);
+    send_compose(gl, OP_rcComposeWithoutPost, eight_size, 16, eight_layers);
+    CHECK(static_cast<int32_t>(gl.u32()) == 0);
+    send_compose(gl, OP_rcComposeAsync, eight_size, 16, eight_layers);  // no answer
+    send_compose(gl, OP_rcCompose, 4096, 4096, no_layers);
+    CHECK(static_cast<int32_t>(gl.u32()) == 0);
+    send_compose(gl, OP_rcCompose, 1u << 30, 16, no_layers);
+    CHECK(static_cast<int32_t>(gl.u32()) == 0);
+    // a target the renderer does not know: the post fails, which is logged
+    const size_t failed_posts = logged("the post of target 0xdead failed");
+    CHECK(compose(gl, OP_rcCompose, compose_v2(0xdead, {device}, 1)) == 0);
+    CHECK(logged("the post of target 0xdead failed") == failed_posts + 1);
     CHECK(!frame_after(before, 500ms));
     // the renderer still composes and posts
     CHECK(compose(gl, OP_rcCompose, compose_v2(target, {device}, 1)) == 1);

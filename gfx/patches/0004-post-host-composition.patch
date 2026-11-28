@@ -8,29 +8,242 @@ composes on the host (rcCompose, rcComposeAsync: host composition v1/v2)
 showed no frame: no post, no onPost readback, no FrameReady. It now posts
 display 0's target after the composition finished, as a guest rcFBPost
 of it would (the WithoutPost variants still do not post), and returns
-false when that post fails.
+false when that post fails (the composed frame is dropped), logging the
+1st, 2nd, 4th, 8th ... such failure.
 
-composeWithCallback() read the guest's version, target and numLayers
-layers without checking the buffer's size: a buffer shorter than its
-header, or a numLayers past its end, made the post worker read host heap
-past the copied buffer. A buffer that does not hold its header and layers
-(version 1 or 2) is now refused before anything reads it.
+The guest's compose buffer was trusted twice. The renderControl decoder
+handed rcCompose* the guest's bufferSize with the buffer without
+comparing it with the bytes the packet carries (nor the buffer's own size
+with the packet), and composeWithCallback() copied bufferSize bytes and
+read the guest's version, target and numLayers layers without checking
+the size: a guest could make the renderer read host heap past the packet
+or past the copied buffer. Now
+
+- the decoder generator's attrib flag refuse_short_buffers (new; on the
+  four rcCompose* calls) refuses a call, which is then not made and
+  answers 0, unless each input buffer lies inside its packet and holds at
+  least the bytes its len parameter declares (generator and generated
+  decoder; a refused call is not checksummed);
+- composeWithCallback() refuses a buffer that does not hold its header
+  and its numLayers layers (version 1 or 2).
 
 VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
 in gfx/source.env after 0003-composition-flag-past-output.patch.
 ---
+diff --git a/codegen/generic-apigen/api_gen.cpp b/codegen/generic-apigen/api_gen.cpp
+index bf46ece..d802dbf 100644
+--- a/codegen/generic-apigen/api_gen.cpp
++++ b/codegen/generic-apigen/api_gen.cpp
+@@ -1140,6 +1140,40 @@ int ApiGen::genDecoderImpl(const std::string& filename) {
+             retvalType = e->retval().type()->name();
+         }
+ 
++        // VirtualAndroidNext: refuse_short_buffers takes input buffers only,
++        // each with a len that names a parameter before it; the call is
++        // refused unless every buffer lies in the packet and holds its len.
++        std::string refusedCall;
++        std::vector<std::string> lenParams(e->vars().size());
++        if (e->refuseShortBuffers()) {
++            for (size_t j = 0; j < e->vars().size(); j++) {
++                Var& v = e->vars()[j];
++                if (v.isVoid() || !v.isPointer()) {
++                    continue;
++                }
++                const std::string& len = v.lenExpression();
++                const size_t first = len.find_first_not_of(" \t");
++                if (first != std::string::npos) {
++                    lenParams[j] = len.substr(first, len.find_last_not_of(" \t\r\n") + 1 - first);
++                }
++                bool lenIsEarlierParam = false;
++                for (size_t k = 0; k < j; k++) {
++                    const Var& l = e->vars()[k];
++                    lenIsEarlierParam |= !l.isPointer() && l.name() == lenParams[j];
++                }
++                if (v.pointerDir() != Var::POINTER_IN || v.isDMA() || !lenIsEarlierParam) {
++                    fprintf(stderr,
++                            "ERROR: %s: refuse_short_buffers needs input buffers whose len is a "
++                            "parameter before them (%s)\n",
++                            e->name().c_str(), v.name().c_str());
++                    delete[] tmpBufOffset;
++                    fclose(fp);
++                    return -1;
++                }
++                refusedCall += (refusedCall.empty() ? "!fits_" : " || !fits_") + v.name();
++            }
++        }
++
+         for (int pass = PASS_FIRST; pass < PASS_LAST; pass++) {
+ #if INSTRUMENT_TIMING_HOST
+             if (pass == PASS_FunctionCall) {
+@@ -1149,6 +1183,11 @@ int ApiGen::genDecoderImpl(const std::string& filename) {
+ 
+             if (pass == PASS_FunctionCall && !e->retval().isVoid() && !e->retval().isPointer()) {
+                 fprintf(fp, "\t\t\t%s function_call_retval = ", retvalType.c_str());
++                if (!refusedCall.empty()) {
++                    fprintf(fp, "refused_call ? %s() : ", retvalType.c_str());
++                }
++            } else if (pass == PASS_FunctionCall && !refusedCall.empty()) {
++                fprintf(fp, "\t\t\tif (!refused_call) ");
+             }
+ 
+             if (pass == PASS_FunctionCall) {
+@@ -1235,14 +1274,30 @@ int ApiGen::genDecoderImpl(const std::string& filename) {
+                             "\t\t\tuint32_t size_%s __attribute__((unused)) = "
+                             "Unpack<uint32_t,uint32_t>(ptr + %s);\n",
+                             var_name, varoffset.c_str());
++                    if (!refusedCall.empty()) {
++                        // its bytes from ptr + varoffset + 4 lie in the packet
++                        // and hold at least its len parameter
++                        fprintf(fp,
++                                "\t\t\tconst bool fits_%s = (uint64_t)%s + 4 + size_%s <= packetLen "
++                                "&& (uint64_t)var_%s <= size_%s;\n",
++                                var_name, varoffset.c_str(), var_name, lenParams[j].c_str(),
++                                var_name);
++                    }
+                 }
+ 
+                 if (!v->isDMA()) {
+                     if (v->pointerDir() & Var::POINTER_IN) {
+                         if (pass == PASS_VariableDeclarations) {
+ #if USE_ALIGNED_BUFFERS
+-                            fprintf(fp, "\t\t\tInputBuffer inptr_%s(ptr + %s + 4, size_%s);\n",
+-                                    var_name, varoffset.c_str(), var_name);
++                            if (!refusedCall.empty()) {
++                                fprintf(fp,
++                                        "\t\t\tInputBuffer inptr_%s(ptr + %s + 4, fits_%s ? "
++                                        "size_%s : 0);\n",
++                                        var_name, varoffset.c_str(), var_name, var_name);
++                            } else {
++                                fprintf(fp, "\t\t\tInputBuffer inptr_%s(ptr + %s + 4, size_%s);\n",
++                                        var_name, varoffset.c_str(), var_name);
++                            }
+                             if (v->unpackExpression().size() > 0) {
+                                 fprintf(fp,
+                                         "\t\t\tvoid* inptr_%s_unpacked;\n"
+@@ -1372,15 +1427,28 @@ int ApiGen::genDecoderImpl(const std::string& filename) {
+                 }
+             }
+ 
++            if (pass == PASS_Protocol && !refusedCall.empty()) {
++                // A refused call's buffer is not in its packet: it is not
++                // checksummed (with GlPipeChecksum the next call then fails
++                // its check).
++                fprintf(fp,
++                        "\t\t\tconst bool refused_call = %s;\n"
++                        "\t\t\tif (refused_call) {\n"
++                        "\t\t\t\tGFXSTREAM_ERROR(\"%s: refused, a buffer runs past its packet "
++                        "or holds less than its length\");\n"
++                        "\t\t\t}\n",
++                        refusedCall.c_str(), e->name().c_str());
++            }
+             if (pass == PASS_Protocol) {
+                 fprintf(fp,
+-                        "\t\t\tif (useChecksum) {\n"
++                        "\t\t\tif (useChecksum%s) {\n"
+                         "\t\t\t\tChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, %s, "
+                         "ptr + %s, checksumSize,"
+                         "\n\t\t\t\t\t\"%s::decode,"
+                         " OP_%s: GL checksumCalculator failure\\n\");\n"
+                         "\t\t\t}\n",
+-                        varoffset.c_str(), varoffset.c_str(), classname.c_str(), e->name().c_str());
++                        refusedCall.empty() ? "" : " && !refused_call", varoffset.c_str(),
++                        varoffset.c_str(), classname.c_str(), e->name().c_str());
+ 
+                 varoffset += " + 4";
+             }
+diff --git a/codegen/generic-apigen/entry_point.cpp b/codegen/generic-apigen/entry_point.cpp
+index a97e0cf..38ae0b3 100644
+--- a/codegen/generic-apigen/entry_point.cpp
++++ b/codegen/generic-apigen/entry_point.cpp
+@@ -34,6 +34,7 @@ void EntryPoint::reset() {
+     m_notApi = false;
+     m_flushOnEncode = false;
+     m_serverAddSizeParamForBuffers = false;
++    m_refuseShortBuffers = false;
+     m_vars.clear();
+ }
+ 
+@@ -379,6 +380,8 @@ int EntryPoint::setAttribute(const std::string& line, size_t lc) {
+             setFlushOnEncode(true);
+         } else if (flag == "server_add_size_param_for_buffers") {
+             setServerAddSizeParamForBuffers(true);
++        } else if (flag == "refuse_short_buffers") {
++            setRefuseShortBuffers(true);
+         } else {
+             fprintf(stderr, "WARNING: %u: unknown flag %s\n", (unsigned int)lc, flag.c_str());
+         }
+diff --git a/codegen/generic-apigen/entry_point.h b/codegen/generic-apigen/entry_point.h
+index fb79384..2af9195 100644
+--- a/codegen/generic-apigen/entry_point.h
++++ b/codegen/generic-apigen/entry_point.h
+@@ -59,6 +59,11 @@ class EntryPoint {
+     void setCustomHostApi(const std::string& apiname) { m_customHostApi = apiname; }
+     bool serverAddSizeParamForBuffers() const { return m_serverAddSizeParamForBuffers; }
+     void setServerAddSizeParamForBuffers(bool state) { m_serverAddSizeParamForBuffers = state; }
++    // VirtualAndroidNext: the decoder refuses the call (makes none, answers
++    // 0) when an input buffer runs past its packet or holds fewer bytes than
++    // its len parameter declares.
++    bool refuseShortBuffers() const { return m_refuseShortBuffers; }
++    void setRefuseShortBuffers(bool state) { m_refuseShortBuffers = state; }
+     int validateVarAttr(const std::string& varname, size_t lc) const;
+     int setAttribute(const std::string& line, size_t lc);
+ 
+@@ -71,6 +76,7 @@ class EntryPoint {
+     bool m_notApi;
+     bool m_flushOnEncode;
+     bool m_serverAddSizeParamForBuffers;
++    bool m_refuseShortBuffers;
+     std::string m_customHostApi;
+ 
+     void err(unsigned int lc, const char* msg) { fprintf(stderr, "line %d: %s\n", lc, msg); }
+diff --git a/codegen/renderControl/renderControl.attrib b/codegen/renderControl/renderControl.attrib
+index 51f28f7..a5d4389 100644
+--- a/codegen/renderControl/renderControl.attrib
++++ b/codegen/renderControl/renderControl.attrib
+@@ -69,6 +69,7 @@ rcCompose
+     dir buffer in
+     len buffer bufferSize
+     flag flushOnEncode
++    flag refuse_short_buffers
+ 
+ rcCreateDisplay
+     dir displayId out
+@@ -99,6 +100,7 @@ rcComposeAsync
+     dir buffer in
+     len buffer bufferSize
+     flag flushOnEncode
++    flag refuse_short_buffers
+ 
+ rcDestroySyncKHRAsync
+     flag flushOnEncode
+@@ -107,11 +109,13 @@ rcComposeWithoutPost
+     dir buffer in
+     len buffer bufferSize
+     flag flushOnEncode
++    flag refuse_short_buffers
+ 
+ rcComposeAsyncWithoutPost
+     dir buffer in
+     len buffer bufferSize
+     flag flushOnEncode
++    flag refuse_short_buffers
+ 
+ rcReadColorBufferDMA
+     dir pixels out
 diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+index dac2a52..21c3823 100644
 --- a/host/frame_buffer.cpp
 +++ b/host/frame_buffer.cpp
-@@ -16,6 +16,7 @@
+@@ -16,6 +16,8 @@
  
  #include "frame_buffer.h"
  
++#include <atomic>
 +#include <stddef.h>
  #include <stdio.h>
  #include <string.h>
  #if defined(__linux__)
-@@ -3307,13 +3308,72 @@ bool FrameBuffer::Impl::compose(uint32_t bufferSize, void* buffer, bool needPost
+@@ -3307,13 +3309,80 @@ bool FrameBuffer::Impl::compose(uint32_t bufferSize, void* buffer, bool needPost
              }
          }
      }
@@ -56,6 +269,14 @@ diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
 +                   sizeof(targetHandle));
 +        }
 +        if (displayId == 0 && !post(targetHandle, true)) {
++            // the composed frame is dropped: logged for the 1st, 2nd, 4th, 8th ... failure
++            static std::atomic<uint32_t> failedPosts{0};
++            const uint32_t n = ++failedPosts;
++            if ((n & (n - 1)) == 0) {
++                GFXSTREAM_ERROR("compose: the post of target 0x%x failed, its frame is dropped "
++                                "(%u so far)",
++                                targetHandle, n);
++            }
 +            return false;
 +        }
 +    }
@@ -103,3 +324,101 @@ diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
      ComposeDevice* p = (ComposeDevice*)buffer;
      AutoLock mutex(m_lock);
  
+diff --git a/host/renderControl_dec/renderControl_dec.cpp b/host/renderControl_dec/renderControl_dec.cpp
+index af91b90..6dfa6c8 100644
+--- a/host/renderControl_dec/renderControl_dec.cpp
++++ b/host/renderControl_dec/renderControl_dec.cpp
+@@ -818,8 +818,13 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			gfxstream::base::beginTrace("rcCompose decode");
+ 			uint32_t var_bufferSize = Unpack<uint32_t,uint32_t>(ptr + 8);
+ 			uint32_t size_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+-			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, size_buffer);
+-			if (useChecksum) {
++			const bool fits_buffer = (uint64_t)8 + 4 + 4 + size_buffer <= packetLen && (uint64_t)var_bufferSize <= size_buffer;
++			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, fits_buffer ? size_buffer : 0);
++			const bool refused_call = !fits_buffer;
++			if (refused_call) {
++				GFXSTREAM_ERROR("rcCompose: refused, a buffer runs past its packet or holds less than its length");
++			}
++			if (useChecksum && !refused_call) {
+ 				ChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, 8 + 4 + 4 + size_buffer, ptr + 8 + 4 + 4 + size_buffer, checksumSize,
+ 					"renderControl_decoder_context_t::decode, OP_rcCompose: GL checksumCalculator failure\n");
+ 			}
+@@ -827,7 +832,7 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			totalTmpSize += checksumSize;
+ 			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+ 			DECODER_DEBUG_LOG("renderControl(%p): rcCompose(bufferSize:0x%08x buffer:%p(%u) )", stream, var_bufferSize, (void*)(inptr_buffer.get()), size_buffer);
+-			GLint function_call_retval = 			this->rcCompose(var_bufferSize, (void*)(inptr_buffer.get()));
++			GLint function_call_retval = refused_call ? GLint() : 			this->rcCompose(var_bufferSize, (void*)(inptr_buffer.get()));
+ 			std::memcpy(&tmpBuf[0], &function_call_retval, sizeof(GLint));
+ 			if (useChecksum) {
+ 				ChecksumCalculatorThreadInfo::writeChecksum(checksumCalc, &tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+@@ -1275,13 +1280,18 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			gfxstream::base::beginTrace("rcComposeAsync decode");
+ 			uint32_t var_bufferSize = Unpack<uint32_t,uint32_t>(ptr + 8);
+ 			uint32_t size_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+-			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, size_buffer);
+-			if (useChecksum) {
++			const bool fits_buffer = (uint64_t)8 + 4 + 4 + size_buffer <= packetLen && (uint64_t)var_bufferSize <= size_buffer;
++			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, fits_buffer ? size_buffer : 0);
++			const bool refused_call = !fits_buffer;
++			if (refused_call) {
++				GFXSTREAM_ERROR("rcComposeAsync: refused, a buffer runs past its packet or holds less than its length");
++			}
++			if (useChecksum && !refused_call) {
+ 				ChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, 8 + 4 + 4 + size_buffer, ptr + 8 + 4 + 4 + size_buffer, checksumSize,
+ 					"renderControl_decoder_context_t::decode, OP_rcComposeAsync: GL checksumCalculator failure\n");
+ 			}
+ 			DECODER_DEBUG_LOG("renderControl(%p): rcComposeAsync(bufferSize:0x%08x buffer:%p(%u) )", stream, var_bufferSize, (void*)(inptr_buffer.get()), size_buffer);
+-			this->rcComposeAsync(var_bufferSize, (void*)(inptr_buffer.get()));
++			if (!refused_call) 			this->rcComposeAsync(var_bufferSize, (void*)(inptr_buffer.get()));
+ 			SET_LASTCALL("rcComposeAsync");
+ 			gfxstream::base::endTrace();
+ 			break;
+@@ -1303,8 +1313,13 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			gfxstream::base::beginTrace("rcComposeWithoutPost decode");
+ 			uint32_t var_bufferSize = Unpack<uint32_t,uint32_t>(ptr + 8);
+ 			uint32_t size_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+-			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, size_buffer);
+-			if (useChecksum) {
++			const bool fits_buffer = (uint64_t)8 + 4 + 4 + size_buffer <= packetLen && (uint64_t)var_bufferSize <= size_buffer;
++			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, fits_buffer ? size_buffer : 0);
++			const bool refused_call = !fits_buffer;
++			if (refused_call) {
++				GFXSTREAM_ERROR("rcComposeWithoutPost: refused, a buffer runs past its packet or holds less than its length");
++			}
++			if (useChecksum && !refused_call) {
+ 				ChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, 8 + 4 + 4 + size_buffer, ptr + 8 + 4 + 4 + size_buffer, checksumSize,
+ 					"renderControl_decoder_context_t::decode, OP_rcComposeWithoutPost: GL checksumCalculator failure\n");
+ 			}
+@@ -1312,7 +1327,7 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			totalTmpSize += checksumSize;
+ 			unsigned char *tmpBuf = stream->alloc(totalTmpSize);
+ 			DECODER_DEBUG_LOG("renderControl(%p): rcComposeWithoutPost(bufferSize:0x%08x buffer:%p(%u) )", stream, var_bufferSize, (void*)(inptr_buffer.get()), size_buffer);
+-			GLint function_call_retval = 			this->rcComposeWithoutPost(var_bufferSize, (void*)(inptr_buffer.get()));
++			GLint function_call_retval = refused_call ? GLint() : 			this->rcComposeWithoutPost(var_bufferSize, (void*)(inptr_buffer.get()));
+ 			std::memcpy(&tmpBuf[0], &function_call_retval, sizeof(GLint));
+ 			if (useChecksum) {
+ 				ChecksumCalculatorThreadInfo::writeChecksum(checksumCalc, &tmpBuf[0], totalTmpSize - checksumSize, &tmpBuf[totalTmpSize - checksumSize], checksumSize);
+@@ -1326,13 +1341,18 @@ size_t renderControl_decoder_context_t::decode(void *buf, size_t len, IOStream *
+ 			gfxstream::base::beginTrace("rcComposeAsyncWithoutPost decode");
+ 			uint32_t var_bufferSize = Unpack<uint32_t,uint32_t>(ptr + 8);
+ 			uint32_t size_buffer __attribute__((unused)) = Unpack<uint32_t,uint32_t>(ptr + 8 + 4);
+-			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, size_buffer);
+-			if (useChecksum) {
++			const bool fits_buffer = (uint64_t)8 + 4 + 4 + size_buffer <= packetLen && (uint64_t)var_bufferSize <= size_buffer;
++			InputBuffer inptr_buffer(ptr + 8 + 4 + 4, fits_buffer ? size_buffer : 0);
++			const bool refused_call = !fits_buffer;
++			if (refused_call) {
++				GFXSTREAM_ERROR("rcComposeAsyncWithoutPost: refused, a buffer runs past its packet or holds less than its length");
++			}
++			if (useChecksum && !refused_call) {
+ 				ChecksumCalculatorThreadInfo::validOrDie(checksumCalc, ptr, 8 + 4 + 4 + size_buffer, ptr + 8 + 4 + 4 + size_buffer, checksumSize,
+ 					"renderControl_decoder_context_t::decode, OP_rcComposeAsyncWithoutPost: GL checksumCalculator failure\n");
+ 			}
+ 			DECODER_DEBUG_LOG("renderControl(%p): rcComposeAsyncWithoutPost(bufferSize:0x%08x buffer:%p(%u) )", stream, var_bufferSize, (void*)(inptr_buffer.get()), size_buffer);
+-			this->rcComposeAsyncWithoutPost(var_bufferSize, (void*)(inptr_buffer.get()));
++			if (!refused_call) 			this->rcComposeAsyncWithoutPost(var_bufferSize, (void*)(inptr_buffer.get()));
+ 			SET_LASTCALL("rcComposeAsyncWithoutPost");
+ 			gfxstream::base::endTrace();
+ 			break;
