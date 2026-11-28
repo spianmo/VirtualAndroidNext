@@ -148,6 +148,12 @@ struct GuestConfiguration: Equatable, Sendable {
     /// Where the guest's outgoing calls go at the start (the app gives the
     /// instance's, AppModel.outgoingCalls(for:))
     var outgoingCalls = GuestOutgoingCalls.appDefault
+    /// WebGPU in the guest's web views (GuestWebViews): true off (the
+    /// runtime writes WebView's command-line file where it has an effect),
+    /// false as WebView has it (the runtime removes its file), nil not
+    /// chosen (the file left as it is: the macOS viewer); the guest is made
+    /// with it (its option line)
+    var webGPUOffInWebViews: Bool?
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
@@ -506,10 +512,18 @@ final class GuestSession: ObservableObject {
                             o.vcpus = config.vcpus
                             o.ram_mib = config.ramMiB
                             o.adb_port = config.adbPort
-                            var out: OpaquePointer?
-                            let rc = van_vm_create(&o, &cb, &out, &error, error.count)
-                            if rc == 0, let out { self.vm = VMHandle(pointer: out) }
-                            return rc
+                            // the runtime's option lines, copied by van_vm_create()
+                            let lines = GuestWebViews.optionLines(webGPUOff: config.webGPUOffInWebViews)
+                                .map { strdup($0) }
+                            defer { lines.forEach { free($0) } }
+                            let options: [UnsafePointer<CChar>?] = lines.map { UnsafePointer($0) } + [nil]
+                            return options.withUnsafeBufferPointer { list in
+                                o.options = list.baseAddress
+                                var out: OpaquePointer?
+                                let rc = van_vm_create(&o, &cb, &out, &error, error.count)
+                                if rc == 0, let out { self.vm = VMHandle(pointer: out) }
+                                return rc
+                            }
                         }
                     }
                 }
@@ -552,6 +566,7 @@ final class GuestSession: ObservableObject {
         log("host peripherals: \(plan.summary)" + (plan.notes.isEmpty ? "" : "; " + plan.notes.joined(separator: "; ")))
         log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))  // i18n-verbatim: the session log
         log("calls: outgoing \(outgoingCalls.logName); emergency numbers with the iPhone")
+        log(GuestWebViews.logLine(webGPUOff: config.webGPUOffInWebViews))
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
             fail(GuestFailure(runtime: Self.text(error)))

@@ -384,6 +384,19 @@ final class AppModel: ObservableObject {
         return profiles?.hasOption(profile: image.profileID, option: HostVideoDecoding.option) ?? false
     }
 
+    /// The Device tab offers the Web views switch for the image: its
+    /// WebView reads the command-line file
+    /// (LaunchOptionNotes.webViewReadsCommandLine)
+    func offersWebViewsSwitch(_ image: InstalledImage) -> Bool {
+        LaunchOptionNotes.webViewReadsCommandLine(imageTag: image.tag)
+    }
+
+    /// WebGPU in the image's guest's web views at a start
+    /// (GuestConfiguration.webGPUOffInWebViews; DeviceSettings.webViews)
+    func webGPUOffInWebViews(for image: InstalledImage) -> Bool? {
+        device(for: image).webViews(imageTag: image.tag)
+    }
+
     /// The device made anew: its userdata, cache and metadata (prepare with
     /// reset_data; the serial number and the device's snapshots stay)
     func erase(_ image: InstalledImage) async {

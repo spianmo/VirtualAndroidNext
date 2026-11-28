@@ -579,6 +579,11 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// The guest's video decoders on this device's hardware where it has
     /// it (HostVideoDecoding; the Device tab's Video card); on by default
     var hostVideoDecoding = true
+    /// WebGPU turned off in the guest's web views (GuestWebViews; the
+    /// Device tab's Web views card): the runtime writes WebView's
+    /// command-line file where WebView 145 reads it, and removes its own
+    /// once off; on by default
+    var webGPUOffInWebViews = true
     /// The keys of the device's entry this build does not know, written
     /// back as they were read (SettingsPassthrough.swift)
     var unknown = UnknownKeys()
@@ -587,6 +592,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
         case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard, outgoingCalls, hostVideoDecoding
+        case webGPUOffInWebViews
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -598,6 +604,14 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         self.includeInBackup = includeInBackup
         self.peripherals = peripherals
         self.keyboard = keyboard
+    }
+
+    /// WebGPU in the guest's web views at a start for an image of that
+    /// tag (GuestConfiguration.webGPUOffInWebViews): the switch where the
+    /// image's WebView reads its command-line file, else nil (not chosen:
+    /// the runtime leaves the file as it is)
+    func webViews(imageTag: String) -> Bool? {
+        LaunchOptionNotes.webViewReadsCommandLine(imageTag: imageTag) ? webGPUOffInWebViews : nil
     }
 
     init(from decoder: Decoder) throws {
@@ -614,6 +628,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         // an unknown choice (an edited file, a later build's): never chosen
         outgoingCalls = try? c.decodeIfPresent(GuestOutgoingCalls.self, forKey: .outgoingCalls)
         hostVideoDecoding = (try? c.decodeIfPresent(Bool.self, forKey: .hostVideoDecoding)) ?? true
+        webGPUOffInWebViews = (try? c.decodeIfPresent(Bool.self, forKey: .webGPUOffInWebViews)) ?? true
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -627,6 +642,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(keyboard, forKey: .keyboard)
         try c.encodeIfPresent(outgoingCalls, forKey: .outgoingCalls)
         try c.encode(hostVideoDecoding, forKey: .hostVideoDecoding)
+        try c.encode(webGPUOffInWebViews, forKey: .webGPUOffInWebViews)
         try unknown.encode(to: encoder)
     }
 }
@@ -641,6 +657,13 @@ enum LaunchOptionNotes {
     /// The first API level whose profile has a debug ramdisk (images/README.md,
     /// "Per API level"); prepare refuses `hw_timeout_multiplier` below it.
     static let debugRamdiskAPI = 32
+
+    /// The guest's WebView reads its command-line file (runtime/README.md,
+    /// Guest settings): on every supported image but a user build (WebView
+    /// reads it only on debuggable builds)
+    static func webViewReadsCommandLine(imageTag: String) -> Bool {
+        !userBuildTags.contains(imageTag)
+    }
 
     /// A note to boot.json's `selinux` (the mode as delivered) when the
     /// image runs in another mode; nil when it runs in the delivered one.

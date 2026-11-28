@@ -392,6 +392,7 @@ extension AppModel {
         config.peripherals = peripherals(for: image)
         config.keyboard = keyboard(for: image.dir.lastPathComponent)
         config.outgoingCalls = outgoingCalls(for: image.dir.lastPathComponent)
+        config.webGPUOffInWebViews = webGPUOffInWebViews(for: image)
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
         if let number = launchOptions.incomingCall {
             // -VANIncomingCall (Debug builds): once Android runs (an hour

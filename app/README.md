@@ -1825,6 +1825,21 @@ is cards (`UI/Device/`, one file each):
   iPhone's VideoToolbox (runtime/README.md, Host video decoding); it
   applies at the next start. Off, or elsewhere, the guest decodes in
   software as before.
+- Web views (`WebViewsCard`), for every image but a Play Store one (a
+  user build, whose WebView reads no command-line file:
+  `LaunchOptionNotes.webViewReadsCommandLine`): Turn off WebGPU in web
+  views (`DeviceSettings.webGPUOffInWebViews`, on by default;
+  `device.webGPUOffInWebViews`; in Chinese 在网页视图中关闭 WebGPU), whose
+  footnote says that Android's WebView 145 closes apps that open a web page
+  with WebGPU on this iPhone's graphics (OpenGL ES 3.0), that on WebView's
+  command-line file in Android turns WebGPU off and that off removes the
+  file at the next start (`GuestWebViews`). The start gives the runtime
+  `ext.android.webview_webgpu=off` (on) or `=on` (off) as an option line
+  of the guest it makes (`van_vm_options.options`; another choice makes
+  the guest anew), and `session.log` has `web views: WebGPU off (...)` or
+  `web views: WebGPU as WebView has it (...)` (runtime/README.md, Guest
+  settings: the file is written only where the guest has none, WebView
+  reads it and is older than 146; a file there is kept as it is).
 - Backup (`BackupCard`): the device's data in this iPhone's iCloud and
   computer backups (off by default; Data).
 - Erase (`EraseCard`): after a confirmation, the device's data made anew
