@@ -242,6 +242,65 @@ int van_gfx_set_display(uint32_t width, uint32_t height, uint32_t dpi);
 int van_gfx_update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t *i420,
                                 size_t size);
 
+/*
+ * The GPU gate (gfx/README.md, The GPU gate; Apple hosts): an iOS
+ * application in the background may not submit GPU work, and a command
+ * buffer iOS refuses loses the fence signals in it, so the next GPU wait for
+ * one of them hangs the GPU and the renderer's Metal device is lost for the
+ * process. Optional, by dlsym().
+ *
+ * van_gfx_set_gpu_paused(1, timeout_ms) closes the gate: no render thread
+ * starts another batch of the guest's commands, the compositor and the
+ * process cleanup wait, and the library's own GPU users
+ * (van_gfx_read_screen(), van_gfx_update_color_buffer(), the readback for
+ * present) are refused (-1) while it is closed; the guest's pipes fill and
+ * answer PIPE_ERROR_AGAIN. It waits at most timeout_ms (0: 2000) for what
+ * already passed the gate to leave it, then for the GPU to finish what was
+ * committed (a clear and glFinish of the library's own probe context on the
+ * renderer's EGL display). 0 when both happened in time, VAN_GFX_GPU_E_BUSY
+ * when the gate is closed but the bound passed first (logged), -1 without a
+ * renderer or on a host without the gate (not Apple). Closed twice: waits
+ * again.
+ * van_gfx_set_gpu_paused(0, 0) opens it (0; -1 without a renderer): the
+ * waiting threads go on and the probe checks the GPU context at once.
+ * Any thread but the library's callbacks, without the pipe lock, one call
+ * at a time (they serialize). van_gfx_teardown() opens it for good.
+ *
+ * A lost GPU context (the probe's context reports a reset:
+ * glGetGraphicsResetStatusEXT, each second and after every close and open;
+ * ANGLE's Metal device lost after a command buffer failed) cannot be
+ * restored in the process: the state's lost stays 1 with the reason, and
+ * the callback of van_gfx_set_gpu_lost_callback() runs once, on the probe's
+ * thread (at once on the caller's when it was lost already); it must not
+ * block or call van_gfx_set_gpu_paused() or van_gfx_teardown().
+ */
+#define VAN_GFX_GPU_E_BUSY (-2)
+
+typedef struct VanGfxGpuState {
+    uint32_t struct_size; /* sizeof(VanGfxGpuState) */
+    uint32_t gate;        /* 1: this host has the gate (Apple) */
+    uint32_t closed;      /* the gate is closed */
+    uint32_t lost;        /* the GPU context was lost (for the process) */
+    uint32_t busy;        /* inside the gate now */
+    uint32_t held;        /* threads waiting at the closed gate now */
+    uint32_t last_close_ms; /* the last close's wait (gate and GPU) */
+    uint32_t last_close_quiet; /* 1: the last close returned 0 */
+    uint64_t closes;      /* closes of an open gate */
+    uint64_t held_total;  /* waits at a closed gate */
+    uint64_t refused;     /* readbacks and uploads refused while closed */
+    uint64_t checks;      /* the probe's checks of the GPU context */
+    char reason[256];     /* why it was found lost ("" when not) */
+} VanGfxGpuState;
+
+typedef void (*VanGfxGpuLostFn)(void *opaque, const char *reason);
+
+int van_gfx_set_gpu_paused(int paused, uint32_t timeout_ms);
+/* The gate's and the GPU context's state; 0, -1 without a renderer or for
+ * a short struct_size */
+int van_gfx_get_gpu_state(VanGfxGpuState *state);
+/* fn NULL: none. 0; -1 without a renderer */
+int van_gfx_set_gpu_lost_callback(VanGfxGpuLostFn fn, void *opaque);
+
 typedef int (*VanGfxInitFn)(const VanGfxConfig *);
 typedef int (*VanGfxRegisterPipeServicesFn)(void);
 typedef int (*VanGfxGetInfoFn)(VanGfxInfo *);
@@ -250,6 +309,9 @@ typedef int (*VanGfxTeardownFn)(uint32_t);
 typedef int (*VanGfxWritePngFn)(const char *, const uint8_t *, uint32_t, uint32_t, uint32_t);
 typedef int (*VanGfxSetDisplayFn)(uint32_t, uint32_t, uint32_t);
 typedef int (*VanGfxUpdateColorBufferFn)(uint32_t, uint32_t, uint32_t, const uint8_t *, size_t);
+typedef int (*VanGfxSetGpuPausedFn)(int, uint32_t);
+typedef int (*VanGfxGetGpuStateFn)(VanGfxGpuState *);
+typedef int (*VanGfxSetGpuLostCallbackFn)(VanGfxGpuLostFn, void *);
 
 #ifdef __cplusplus
 }

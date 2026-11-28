@@ -3,6 +3,7 @@
 // gfxstream renderer setup and lifetime (renderer.h).
 #include "renderer.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +28,16 @@ public:
 };
 }  // namespace gfxstream::host
 #ifdef __APPLE__
+#include "gpu_probe.h"
 #include "present_surface.h"
+
+// gfx/patches/apple/0003-gpu-gate.patch: gfxstream's threads call enter
+// before GPU work of theirs starts (holding none of its locks) and leave
+// after it
+extern "C" {
+typedef void (*gfxstream_gpu_gate_fn_t)(void* ctx, int user);
+void gfxstream_set_gpu_gate(gfxstream_gpu_gate_fn_t enter, gfxstream_gpu_gate_fn_t leave, void* ctx);
+}
 #endif
 
 namespace van::gfx {
@@ -118,6 +128,31 @@ void vm_set_snapshot_uses_vulkan() {}
 void vm_add_crash_reporter_log(const char* message) { gfx_log(VAN_GFX_LOG_ERROR, "gfxstream: %s", message); }
 
 bool shared_slots_on(const VanGfxConfig& cfg) { return cfg.shared_slots && cfg.dma_host_addr; }
+
+#ifdef __APPLE__
+GateUser gate_user(int user)
+{
+    // the patch's kinds; another (a newer patch's) waits as a batch would
+    return user >= 0 && user < static_cast<int>(GateUser::Host) ? static_cast<GateUser>(user) : GateUser::RenderBatch;
+}
+#endif
+
+// The library's own GPU user inside the gate (gpu_gate.h), or refused
+class HostGpuUse {
+public:
+    explicit HostGpuUse(GpuGate& gate) : gate_(gate), in_(gate.try_enter()) {}
+    ~HostGpuUse()
+    {
+        if (in_) gate_.leave(GateUser::Host);
+    }
+    HostGpuUse(const HostGpuUse&) = delete;
+    HostGpuUse& operator=(const HostGpuUse&) = delete;
+    explicit operator bool() const { return in_; }
+
+private:
+    GpuGate& gate_;
+    bool in_;
+};
 
 void gfxstream_log(gfxstream_logging_level level, const char* file, int line, const char*,
                    const char* message)
@@ -302,6 +337,22 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
 #else
     if (cfg.present_surface) gfx_log(VAN_GFX_LOG_WARNING, "present_surface: no host surfaces on this host");
 #endif
+#ifdef __APPLE__
+    // The GPU gate and its probe (van_gfx_set_gpu_paused(); gpu_probe.h):
+    // before any guest connection exists
+    if (probe::start([self](const std::string& why) { self->gpu_lost(why); })) {
+        gfxstream_set_gpu_gate(
+            [](void* ctx, int user) {
+                // a render thread has the renderer's display current: the probe's
+                if (user == static_cast<int>(GateUser::RenderBatch)) probe::see_current_display();
+                static_cast<Renderer*>(ctx)->gate_.enter(gate_user(user));
+            },
+            [](void* ctx, int user) { static_cast<Renderer*>(ctx)->gate_.leave(gate_user(user)); }, self);
+        self->has_gate_ = true;
+    } else {
+        gfx_log(VAN_GFX_LOG_ERROR, "the GPU gate is off (see above)");
+    }
+#endif
     if (cfg.present || self->surfaces_) {
         self->listener_ = [self](const gfxstream::FrameBufferChangeEvent event) {
             if (event.change == gfxstream::FrameBufferChange::FrameReady) self->pacer_.post();
@@ -380,6 +431,9 @@ bool Renderer::set_display(uint32_t width, uint32_t height, uint32_t dpi)
 
 bool Renderer::read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint32_t* height)
 {
+    // GPU work of the library's own: refused while the gate is closed
+    const HostGpuUse gpu(gate_);
+    if (!gpu) return false;
     std::lock_guard read_lock(read_mu_);
     gfxstream::RendererPtr renderer;
     {
@@ -404,6 +458,9 @@ bool Renderer::read_last_posted(std::vector<uint8_t>& out, uint32_t* width, uint
 bool Renderer::update_color_buffer(uint32_t handle, uint32_t width, uint32_t height, const uint8_t* i420,
                                    size_t size)
 {
+    // GPU work of the library's own: refused while the gate is closed
+    const HostGpuUse gpu(gate_);
+    if (!gpu) return false;
     // under the read lock, as a read: stop() waits for it before the
     // renderer goes
     std::lock_guard read_lock(read_mu_);
@@ -467,8 +524,111 @@ void Renderer::frame_loop()
     }
 }
 
+int Renderer::set_gpu_paused(bool paused, std::chrono::milliseconds timeout)
+{
+    std::lock_guard calls(gpu_calls_);
+    {
+        std::lock_guard lock(mu_);
+        if (!renderer_) return -1;
+    }
+    if (!has_gate_) return -1;
+#ifdef __APPLE__
+    if (!paused) {
+        const bool was = gate_.closed();
+        gate_.open();
+        // the GPU context after the stay (a probe's clear and glFinish)
+        probe::check();
+        if (was) gfx_log(VAN_GFX_LOG_INFO, "gpu: the gate is open");
+        return 0;
+    }
+    const auto start = GpuGate::Clock::now();
+    const auto deadline = start + timeout;
+    const GpuGate::Closed closed = gate_.close(deadline);
+    // what was committed before the gate closed finishes on the GPU: the
+    // probe's buffer completes after it (one Metal queue per display)
+    const bool drained = closed.quiet && probe::drain(deadline);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(GpuGate::Clock::now() - start);
+    last_close_ms_.store(static_cast<uint32_t>(std::min<int64_t>(took.count(), UINT32_MAX)));
+    last_close_quiet_.store(drained ? 1 : 0);
+    if (drained) {
+        gfx_log(VAN_GFX_LOG_INFO, "gpu: the gate is closed, the GPU idle, in %lld ms (%u waiting at it)",
+                static_cast<long long>(took.count()), closed.held);
+        return 0;
+    }
+    if (!closed.quiet) {
+        gfx_log(VAN_GFX_LOG_ERROR,
+                "gpu: the gate is closed but %u renderer threads were still inside after %lld ms: their GPU work "
+                "may come in the background",
+                closed.busy, static_cast<long long>(took.count()));
+    } else {
+        gfx_log(VAN_GFX_LOG_ERROR, "gpu: the gate is closed but the GPU did not finish within %lld ms",
+                static_cast<long long>(took.count()));
+    }
+    return VAN_GFX_GPU_E_BUSY;
+#else
+    (void)paused;
+    (void)timeout;
+    return -1;
+#endif
+}
+
+void Renderer::gpu_state(VanGfxGpuState& out)
+{
+    const GpuGate::Stats st = gate_.stats();
+    out.gate = has_gate_ ? 1 : 0;
+    out.closed = st.closed ? 1 : 0;
+    out.busy = st.busy;
+    out.held = st.held;
+    out.closes = st.closes;
+    out.held_total = st.held_total;
+    out.refused = st.refused;
+    out.last_close_ms = last_close_ms_.load();
+    out.last_close_quiet = last_close_quiet_.load();
+#ifdef __APPLE__
+    out.checks = probe::checks();
+#endif
+    std::lock_guard lock(lost_mu_);
+    out.lost = lost_ ? 1 : 0;
+    std::snprintf(out.reason, sizeof(out.reason), "%s", lost_reason_.c_str());
+}
+
+void Renderer::set_gpu_lost_callback(VanGfxGpuLostFn fn, void* opaque)
+{
+    std::string reason;
+    {
+        std::lock_guard lock(lost_mu_);
+        lost_fn_ = fn;
+        lost_opaque_ = opaque;
+        if (!lost_ || !fn) return;
+        reason = lost_reason_;
+    }
+    fn(opaque, reason.c_str());
+}
+
+void Renderer::gpu_lost(const std::string& reason)
+{
+    VanGfxGpuLostFn fn;
+    void* opaque;
+    {
+        std::lock_guard lock(lost_mu_);
+        if (lost_) return;
+        lost_ = true;
+        lost_reason_ = reason;
+        fn = lost_fn_;
+        opaque = lost_opaque_;
+    }
+    gfx_log(VAN_GFX_LOG_ERROR, "gpu: the GPU context was lost (%s): the renderer cannot draw again in this process",
+            reason.c_str());
+    if (fn) fn(opaque, reason.c_str());
+}
+
 bool Renderer::stop(std::chrono::milliseconds timeout)
 {
+    // the renderer's threads must reach their end: open for good
+    gate_.retire();
+#ifdef __APPLE__
+    if (has_gate_) probe::stop(std::min(timeout, std::chrono::milliseconds(1000)));
+#endif
     // Late calls from renderer threads (sync, DMA) do nothing from here on,
     // and the device stops calling the trigger-wait handler.
     const bool had_sync = g_callbacks.exchange(false) && sync_device_exists();

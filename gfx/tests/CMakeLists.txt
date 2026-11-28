@@ -18,6 +18,14 @@ target_link_libraries(van-gfx-test-frame-pacing PRIVATE Threads::Threads)
 van_target_defaults(van-gfx-test-frame-pacing)
 van_add_test(NAME gfx-frame-pacing SUITE unit COMMAND van-gfx-test-frame-pacing)
 
+# The GPU gate's bookkeeping (src/gpu_gate.h).
+add_executable(van-gfx-test-gpu-gate test_gpu_gate.cpp)
+target_include_directories(van-gfx-test-gpu-gate PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(van-gfx-test-gpu-gate PRIVATE Threads::Threads)
+van_target_defaults(van-gfx-test-gpu-gate)
+van_add_test(NAME gfx-gpu-gate SUITE unit COMMAND van-gfx-test-gpu-gate)
+
 # The gfxstream pin in gfx/source.env is well formed.
 van_add_test(NAME gfx-source-pin SUITE tooling
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/build-gfxstream.sh" --check-pin)
@@ -52,8 +60,17 @@ target_include_directories(van-gfx-test-protocol PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_link_libraries(van-gfx-test-protocol PRIVATE van::devices ${CMAKE_DL_LIBS})
 if(VAN_PLATFORM STREQUAL "macos")
+    # Metal refusing command buffers as iOS refuses a background
+    # application's (metal_refuse.h): linked by the GPU gate's cases, and
+    # inserted into the in-process guest's probe by runtime-vm-darwin-gpu
+    enable_language(OBJCXX)
+    add_library(van-gfx-test-metal-refuse SHARED metal_refuse.mm)
+    target_link_libraries(van-gfx-test-metal-refuse PRIVATE "-framework Foundation" "-framework Metal")
+    target_compile_options(van-gfx-test-metal-refuse PRIVATE -fobjc-arc -Wall -Wextra -Werror)
+    van_target_defaults(van-gfx-test-metal-refuse)
     # reads the surfaces of the surface present path
-    target_link_libraries(van-gfx-test-protocol PRIVATE "-framework IOSurface" "-framework CoreFoundation")
+    target_link_libraries(van-gfx-test-protocol PRIVATE "-framework IOSurface" "-framework CoreFoundation"
+        van-gfx-test-metal-refuse)
 endif()
 van_target_defaults(van-gfx-test-protocol)
 add_dependencies(van-gfx-test-protocol van_gfx)
@@ -86,8 +103,13 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
         "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp:print_suppressions=0")
 endif()
 
-foreach(case protocol processes display update_color_buffer_yuv teardown_open teardown_racing_opens environment
-        dma dma_bounds dma_buffers sync_lifetime)
+set(gfx_cases protocol processes display update_color_buffer_yuv teardown_open teardown_racing_opens environment
+    dma dma_bounds dma_buffers sync_lifetime gpu_pause)
+if(VAN_PLATFORM STREQUAL "macos")
+    # Metal's refusals and a failed command buffer (metal_refuse.h)
+    list(APPEND gfx_cases gpu_refusal gpu_lost)
+endif()
+foreach(case ${gfx_cases})
     string(REPLACE "_" "-" name "${case}")
     set(case_env ${gfx_env})
     if(case STREQUAL "sync_lifetime")

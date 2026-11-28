@@ -41,6 +41,9 @@
 #include "van/devices/android_pipe.h"
 #include "van/devices/goldfish/pipe_core.h"
 #include "van/gfx/van_gfx.h"
+#ifdef __APPLE__
+#include "metal_refuse.h"
+#endif
 
 using namespace std::chrono_literals;
 using van::devices::goldfish::PipeCloseReason;
@@ -68,6 +71,10 @@ struct Api {
     VanGfxWritePngFn write_png = nullptr;
     VanGfxSetDisplayFn set_display = nullptr;
     VanGfxUpdateColorBufferFn update_color_buffer = nullptr;
+    // the GPU gate's (optional: the cases that use them require them)
+    VanGfxSetGpuPausedFn set_gpu_paused = nullptr;
+    VanGfxGetGpuStateFn get_gpu_state = nullptr;
+    VanGfxSetGpuLostCallbackFn set_gpu_lost_callback = nullptr;
 } g_api;
 
 bool load_api()
@@ -87,6 +94,10 @@ bool load_api()
     g_api.set_display = reinterpret_cast<VanGfxSetDisplayFn>(dlsym(h, "van_gfx_set_display"));
     g_api.update_color_buffer =
         reinterpret_cast<VanGfxUpdateColorBufferFn>(dlsym(h, "van_gfx_update_color_buffer"));
+    g_api.set_gpu_paused = reinterpret_cast<VanGfxSetGpuPausedFn>(dlsym(h, "van_gfx_set_gpu_paused"));
+    g_api.get_gpu_state = reinterpret_cast<VanGfxGetGpuStateFn>(dlsym(h, "van_gfx_get_gpu_state"));
+    g_api.set_gpu_lost_callback =
+        reinterpret_cast<VanGfxSetGpuLostCallbackFn>(dlsym(h, "van_gfx_set_gpu_lost_callback"));
     if (!g_api.init || !g_api.register_services || !g_api.get_info || !g_api.read_screen ||
         !g_api.teardown || !g_api.write_png || !g_api.set_display || !g_api.update_color_buffer) {
         return false;
@@ -217,8 +228,12 @@ void on_surface(void*, const VanGfxSurfaceFrame* f)
 }
 #endif
 
+// gfxstream's errors of a GL context that answers nothing
+std::atomic<int> g_fence_errors{0};
+
 void on_log(void*, int level, const char* message)
 {
+    if (std::strstr(message, "Failed to create EGL fence sync")) g_fence_errors.fetch_add(1);
     std::fprintf(stderr, "[van_gfx %d] %s\n", level, message);
 }
 
@@ -745,6 +760,8 @@ struct Conn {
     GuestPipe ref;
     uint32_t program = 0;
     int32_t loop = -1;
+    uint32_t cb = 0;  // the window surface's color buffer
+    uint32_t surf = 0;
 };
 
 constexpr char kVertexShader[] =
@@ -802,6 +819,8 @@ std::unique_ptr<Conn> open_conn(uint64_t puid, uint32_t w, uint32_t h)
     const uint32_t surf = gl.call(OP_rcCreateWindowSurface, {config, w, h}, true);
     const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {w, h, GL_RGBA}, true);
     REQUIRE(ctx && surf && cb);
+    c->cb = cb;
+    c->surf = surf;
     REQUIRE(c->ref.connect("refcount"));
     REQUIRE(c->ref.write_all(&cb, 4));
     gl.call(OP_rcSetWindowColorBuffer, {surf, cb}, false);
@@ -1816,6 +1835,404 @@ TEST(sync_lifetime)
     }
     proc.close();
 }
+
+// ---- the GPU gate (gfx/README.md, The GPU gate) ------------------------------------
+
+VanGfxGpuState gpu_state()
+{
+    VanGfxGpuState st{};
+    st.struct_size = sizeof(st);
+    REQUIRE(g_api.get_gpu_state(&st) == 0);
+    return st;
+}
+
+// How many iterations make a draw on c take at least `target` (its fence's wait)
+float calibrate(Conn& c, std::chrono::milliseconds target)
+{
+    float n = 64;
+    std::chrono::milliseconds took{0};
+    const auto end = std::chrono::steady_clock::now() + 60s;
+    for (;;) {
+        slow_draw(c, n);
+        const uint64_t s = create_sync(c.gl, false, false);
+        REQUIRE(s);
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(client_wait_sync(c.gl, s, 20000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+        took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0);
+        CHECK(destroy_sync(c.gl, s) == 0);
+        if (took >= target || n >= (1 << 24) || std::chrono::steady_clock::now() >= end) break;
+        n *= took < target / 16 ? 8 : 2;
+    }
+    std::printf("slow draw: %.0f iterations per pixel, %lld ms\n", n, static_cast<long long>(took.count()));
+    REQUIRE(took >= target);
+    return n;
+}
+
+// The gate on a guest connection: while closed no render thread decodes
+// (a round trip of the guest's waits), the library's readback and upload
+// are refused and counted, a close waits for a batch inside and is bounded,
+// an open lets the guest's commands through. Hosts other than Apple's have
+// no gate: refused.
+TEST(gpu_pause)
+{
+    REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state && g_api.set_gpu_lost_callback);
+    REQUIRE(start_renderer() == 0);
+#ifndef __APPLE__
+    CHECK(g_api.set_gpu_paused(1, 100) == -1);
+    CHECK(g_api.set_gpu_paused(0, 0) == -1);
+    CHECK(gpu_state().gate == 0);
+#else
+    VanGfxGpuState st = gpu_state();
+    CHECK(st.gate == 1 && st.closed == 0 && st.lost == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    std::unique_ptr<Conn> a = open_conn(puid, kW, kH);
+    a->gl.clear(0.0f, 0.0f, 1.0f);
+    CHECK(post_and_wait(a->gl, a->cb, 0));
+
+    // closed: nothing inside, so at once
+    auto t0 = std::chrono::steady_clock::now();
+    CHECK(g_api.set_gpu_paused(1, 2000) == 0);
+    std::printf("closed in %lld ms\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                                std::chrono::steady_clock::now() - t0)
+                                                                .count()));
+    st = gpu_state();
+    CHECK(st.closed == 1 && st.closes == 1 && st.last_close_quiet == 1);
+    // the library's own GPU users are refused
+    std::vector<uint8_t> rgba(size_t{kW} * kH * 4);
+    uint32_t w = 0, h = 0;
+    CHECK(g_api.read_screen(rgba.data(), rgba.size(), &w, &h) == -1);
+    std::vector<uint8_t> i420(i420_bytes(kW, kH), 128);
+    CHECK(g_api.update_color_buffer(a->cb, kW, kH, i420.data(), i420.size()) == -1);
+    CHECK(gpu_state().refused == 2);
+    // the guest's commands wait: a clear and a round trip on its thread
+    std::atomic<bool> answered{false};
+    std::thread guest([&] {
+        try {
+            a->gl.clear(0.0f, 1.0f, 0.0f);
+            (void)a->gl.renderer_version();
+            answered.store(true);
+        } catch (const gfx_test::Abort&) {
+        }
+    });
+    std::this_thread::sleep_for(500ms);
+    CHECK(!answered.load());
+    st = gpu_state();
+    std::printf("closed: %u waiting at the gate, %u inside\n", st.held, st.busy);
+    CHECK(st.held >= 1 && st.busy == 0);
+    // open: the round trip ends, the clear is drawn
+    CHECK(g_api.set_gpu_paused(0, 0) == 0);
+    guest.join();
+    CHECK(answered.load());
+    CHECK(gpu_state().closed == 0 && gpu_state().held_total >= 1);
+    CHECK(a->gl.call(OP_rcFlushWindowColorBuffer, {a->surf}, true) == 0);
+    const std::vector<uint8_t> green = a->gl.read_color_buffer(a->cb, kW, kH);
+    CHECK(near(px(green, kW, kW / 2, kH / 2), 0, 255, 0));
+    CHECK(g_api.read_screen(rgba.data(), rgba.size(), &w, &h) == 0);
+
+    // a batch inside (a client wait for a slow draw's fence) is waited for,
+    // and no longer than the bound
+    const float n = calibrate(*a, 250ms);
+    slow_draw(*a, n);
+    const uint64_t s = create_sync(a->gl, false, false);
+    REQUIRE(s);
+    std::atomic<int32_t> waited{-1};
+    std::thread waiter([&] {
+        try {
+            waited.store(client_wait_sync(a->gl, s, 20000000000ull));
+        } catch (const gfx_test::Abort&) {
+        }
+    });
+    std::this_thread::sleep_for(50ms);
+    t0 = std::chrono::steady_clock::now();
+    const int busy = g_api.set_gpu_paused(1, 60);
+    const auto took = std::chrono::steady_clock::now() - t0;
+    std::printf("close with a batch inside, bound 60 ms: %d in %lld ms\n", busy,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+    CHECK(busy == VAN_GFX_GPU_E_BUSY);
+    CHECK(took < 1000ms);
+    CHECK(gpu_state().closed == 1 && gpu_state().last_close_quiet == 0);
+    // closed again with time enough: the batch ends, the close returns 0
+    CHECK(g_api.set_gpu_paused(1, 10000) == 0);
+    waiter.join();
+    CHECK(waited.load() == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(g_api.set_gpu_paused(0, 0) == 0);
+    CHECK(destroy_sync(a->gl, s) == 0);
+    CHECK(gpu_state().lost == 0);
+
+    CHECK(a->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+    a->ref.close();
+    a->pipe.close();
+    proc.close();
+#endif
+}
+
+#ifdef __APPLE__
+constexpr uint32_t OP_rcWaitSyncKHR = 10036;  // renderControl.in: (sync, flags), no reply
+
+// A guest's GPU work as Android's: A draws, fences its draw (rcCreateSyncKHR)
+// and posts; B waits on the GPU for A's latest fence (rcWaitSyncKHR:
+// glWaitSync, as the translator waits for an EGL image's fence) and draws.
+// A command buffer of A's that Metal refuses loses its fence's signal, and
+// B's next buffer then waits for it forever.
+struct GpuLoad {
+    std::unique_ptr<Conn> a, b;
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> fence{0};
+    std::atomic<uint64_t> a_rounds{0}, b_rounds{0};
+    std::atomic<bool> failed{false};
+    std::thread ta, tb;
+
+    void start()
+    {
+        ta = std::thread([this] {
+            try {
+                uint64_t last = 0;
+                while (!stop.load()) {
+                    slow_draw(*a, 4);
+                    const uint64_t s = create_sync(a->gl, false, false);
+                    fence.store(s);
+                    a->gl.call(OP_rcFBPost, {a->cb}, false);
+                    if (last) destroy_sync(a->gl, last);
+                    last = s;
+                    a_rounds.fetch_add(1);
+                }
+                fence.store(0);
+                if (last) destroy_sync(a->gl, last);
+            } catch (const gfx_test::Abort&) {
+                failed.store(true);
+            }
+        });
+        tb = std::thread([this] {
+            try {
+                while (!stop.load()) {
+                    if (const uint64_t s = fence.load()) {
+                        Packet p(OP_rcWaitSyncKHR);
+                        p.u64(s).i32(0);
+                        b->gl.send(p);
+                    }
+                    slow_draw(*b, 4);
+                    (void)b->gl.renderer_version();
+                    b_rounds.fetch_add(1);
+                }
+            } catch (const gfx_test::Abort&) {
+                failed.store(true);
+            }
+        });
+    }
+    void join()
+    {
+        stop.store(true);
+        ta.join();
+        tb.join();
+    }
+    uint64_t rounds() const { return a_rounds.load() + b_rounds.load(); }
+};
+
+bool rounds_grow(const GpuLoad& load, std::chrono::milliseconds timeout)
+{
+    const uint64_t r0 = load.rounds();
+    const auto end = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < end) {
+        if (load.rounds() >= r0 + 10) return true;
+        std::this_thread::sleep_for(10ms);
+    }
+    return false;
+}
+
+// What iOS does to an application in the background, on the Mac: Metal
+// refuses its command buffers (MTLCommandBufferErrorNotPermitted). Without
+// the gate the guest's GL work reaches Metal while refused; with the gate
+// closed first nothing does, through five background stays of the guest's
+// GPU load above (fences and GPU waits across connections), and afterwards
+// no command buffer failed, the GPU context is not lost, fences signal and
+// draws land.
+TEST(gpu_refusal)
+{
+    REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state);
+    REQUIRE(van_mtl_refuse_install() == 1);
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GpuLoad load;
+    load.a = open_conn(puid, kW, kH);
+    load.b = open_conn(puid, 64, 64);
+
+    // the gate open: draws reach Metal while it refuses (draws and
+    // flushes only: no fence of them is waited for)
+    uint64_t refused0 = 0, failed0 = 0;
+    van_mtl_refuse_set(VAN_MTL_ERROR_NOT_PERMITTED, 0);
+    const auto until = std::chrono::steady_clock::now() + 300ms;
+    while (std::chrono::steady_clock::now() < until) {
+        slow_draw(*load.a, 4);
+        (void)load.a->gl.renderer_version();
+    }
+    van_mtl_refuse_set(0, 0);
+    van_mtl_refuse_counts(&refused0, &failed0);
+    std::printf("the gate open, 300 ms refused: %llu command buffers refused\n",
+                static_cast<unsigned long long>(refused0));
+    CHECK(refused0 > 0);
+
+    // VAN_GFX_TEST_NO_GATE=1: the stays without the gate, as before it
+    // (the case then fails: what it shows is the failure the gate prevents)
+    const bool gate = !std::getenv("VAN_GFX_TEST_NO_GATE");
+    load.start();
+    REQUIRE(rounds_grow(load, 10s));
+    for (int cycle = 1; cycle <= 5; cycle++) {
+        // inactive: the gate closes; the background: Metal refuses
+        const auto t0 = std::chrono::steady_clock::now();
+        const int rc = gate ? g_api.set_gpu_paused(1, 2000) : 0;
+        const long long close_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(rc == 0);
+        uint64_t refused1 = 0, failed1 = 0;
+        van_mtl_refuse_counts(&refused1, &failed1);
+        van_mtl_refuse_set(VAN_MTL_ERROR_NOT_PERMITTED, 0);
+        std::this_thread::sleep_for(100ms);
+        const uint64_t r1 = load.rounds();
+        std::this_thread::sleep_for(900ms);
+        const uint64_t r2 = load.rounds();
+        uint64_t refused2 = 0, failed2 = 0;
+        van_mtl_refuse_counts(&refused2, &failed2);
+        // active again: Metal takes buffers, then the gate opens
+        van_mtl_refuse_set(0, 0);
+        CHECK(!gate || g_api.set_gpu_paused(0, 0) == 0);
+        const bool grew = rounds_grow(load, 10s);
+        std::printf("cycle %d: closed in %lld ms, %llu buffers refused in the background, guest rounds %llu -> %llu "
+                    "while closed, %s after the open\n",
+                    cycle, close_ms, static_cast<unsigned long long>(refused2 - refused1),
+                    static_cast<unsigned long long>(r1), static_cast<unsigned long long>(r2),
+                    grew ? "going on" : "STALLED");
+        CHECK(refused2 == refused1);
+        CHECK(r2 == r1);
+        CHECK(grew);
+    }
+    load.join();
+    CHECK(!load.failed.load());
+    // the GPU after the stays: a fence signals, a clear lands
+    Conn& a = *load.a;
+    if (gpu_state().lost) {
+        std::printf("the GPU context is lost: %s\n", gpu_state().reason);
+        CHECK(!gpu_state().lost);
+        return;  // (a lost device answers no wait)
+    }
+    a.gl.clear(1.0f, 0.0f, 0.0f);
+    const uint64_t s = create_sync(a.gl, false, false);
+    REQUIRE(s);
+    CHECK(client_wait_sync(a.gl, s, 2000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(destroy_sync(a.gl, s) == 0);
+    CHECK(a.gl.call(OP_rcFlushWindowColorBuffer, {a.surf}, true) == 0);
+    const std::vector<uint8_t> red = a.gl.read_color_buffer(a.cb, kW, kH);
+    CHECK(near(px(red, kW, kW / 2, kH / 2), 255, 0, 0));
+    std::this_thread::sleep_for(1500ms);  // a probe's check after the last open
+    uint64_t refused = 0, failed = 0;
+    van_mtl_refuse_counts(&refused, &failed);
+    const VanGfxGpuState st = gpu_state();
+    std::printf("after 5 stays: %llu buffers failed on the GPU, GPU context %s, %llu probe checks, %d fence errors, "
+                "%llu waits at the gate\n",
+                static_cast<unsigned long long>(failed), st.lost ? "LOST" : "kept",
+                static_cast<unsigned long long>(st.checks), g_fence_errors.load(),
+                static_cast<unsigned long long>(st.held_total));
+    CHECK(failed == 0);
+    CHECK(st.lost == 0);
+    CHECK(st.checks > 0);
+    CHECK(g_fence_errors.load() == 0);
+    CHECK(st.closes == 5);
+
+    for (Conn* c : {load.a.get(), load.b.get()}) {
+        CHECK(c->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+        c->ref.close();
+        c->pipe.close();
+    }
+    proc.close();
+}
+
+// A command buffer that fails on the GPU (as one waiting for a lost fence
+// signal times out) loses ANGLE's Metal device for the process: the probe
+// finds the GPU context lost within its check period, the state says so
+// with the reason, and the lost callback runs once (and at once for a
+// callback set afterwards).
+struct LostCalls {
+    std::mutex mu;
+    std::condition_variable cv;
+    int calls = 0;
+    std::string reason;
+} g_lost;
+
+void on_gpu_lost(void*, const char* reason)
+{
+    {
+        std::lock_guard lock(g_lost.mu);
+        g_lost.calls++;
+        g_lost.reason = reason ? reason : "";
+    }
+    g_lost.cv.notify_all();
+}
+
+TEST(gpu_lost)
+{
+    REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state && g_api.set_gpu_lost_callback);
+    REQUIRE(van_mtl_refuse_install() == 1);
+    REQUIRE(start_renderer() == 0);
+    CHECK(g_api.set_gpu_lost_callback(on_gpu_lost, nullptr) == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    std::unique_ptr<Conn> a = open_conn(puid, kW, kH);
+    slow_draw(*a, 4);
+    uint64_t s = create_sync(a->gl, false, false);
+    CHECK(client_wait_sync(a->gl, s, 2000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(destroy_sync(a->gl, s) == 0);
+    std::this_thread::sleep_for(1500ms);
+    CHECK(gpu_state().lost == 0);
+    CHECK(gpu_state().checks > 0);
+
+    // the next command buffer fails: MTLCommandBufferErrorTimeout (the
+    // guest then waits for nothing more: a GPU that lost its device may
+    // never answer a wait)
+    van_mtl_refuse_set(VAN_MTL_ERROR_TIMEOUT, 1);
+    const auto t0 = std::chrono::steady_clock::now();
+    slow_draw(*a, 4);
+    bool called = false;
+    {
+        std::unique_lock lock(g_lost.mu);
+        called = g_lost.cv.wait_for(lock, 5s, [] { return g_lost.calls > 0; });
+    }
+    const long long after =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    uint64_t refused = 0, failed = 0;
+    van_mtl_refuse_counts(&refused, &failed);
+    const VanGfxGpuState st = gpu_state();
+    std::printf("one failed buffer (%llu refused): lost %u after %lld ms: %s\n", static_cast<unsigned long long>(refused),
+                st.lost, after, st.reason);
+    REQUIRE(called);
+    CHECK(refused == 1);
+    CHECK(st.lost == 1);
+    CHECK(std::strlen(st.reason) > 0);
+    {
+        std::lock_guard lock(g_lost.mu);
+        CHECK(g_lost.calls == 1);
+        CHECK(g_lost.reason == st.reason);
+    }
+    // a callback set now is called at once; a close and an open still answer
+    CHECK(g_api.set_gpu_lost_callback(on_gpu_lost, nullptr) == 0);
+    {
+        std::lock_guard lock(g_lost.mu);
+        CHECK(g_lost.calls == 2);
+    }
+    const int closed = g_api.set_gpu_paused(1, 1000);
+    CHECK(closed == 0 || closed == VAN_GFX_GPU_E_BUSY);
+    CHECK(g_api.set_gpu_paused(0, 0) == 0);
+    std::this_thread::sleep_for(1500ms);
+    CHECK(gpu_state().lost == 1);
+    {
+        std::lock_guard lock(g_lost.mu);
+        CHECK(g_lost.calls == 2);
+    }
+    a->ref.close();
+    a->pipe.close();
+    proc.close();
+}
+#endif
 
 int main(int argc, char** argv)
 {
