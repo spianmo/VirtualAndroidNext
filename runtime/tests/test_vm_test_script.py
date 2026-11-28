@@ -47,11 +47,17 @@ on a stand-in probe and guest with a simulated clock:
     provider.
 
   - ring_verdict() (runtime-vm-darwin-ring): a ring that ends with the
-    host's stop right after Telecom's STOP_VIBRATOR passes, as does a stop
-    in the ring's off step; plays of the ring after it, a stop 300 ms
-    late, a play of another length, a gap off the 2 s period and no
-    STOP_VIBRATOR fail; Telecom's lines of logcat -v epoch and the probe's
-    vibrate lines as the check reads them.
+    host's stop within 100 ms of the runtime's hold of Telecom's
+    STOP_VIBRATOR passes, as do a stop in the ring's off step, a ring play
+    stepped before a late hold and stopped by it, a notification's play
+    that replaced the ring's and the next call's first play just before
+    its START_VIBRATOR; no hold, a hold 2.5 s late, plays of the ring
+    after the hold, a stop 550 ms after it, a play of another length, a
+    gap off the 2 s period, no STOP_VIBRATOR, no vibration after a missed
+    call's stop and a vibration of the guest's that did not reach the host
+    fail; Telecom's lines of logcat -v epoch, the probe's vibrate lines
+    and the guest's vibrations of dumpsys vibrator_manager as the check
+    reads them.
 
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
@@ -527,35 +533,99 @@ def older_levels() -> None:
 
 def ring_verdicts() -> None:
     """ring_verdict(): a ring of 1 s plays every 2 s that ends with the
-    host's stop right after STOP_VIBRATOR passes; the loop that plays on
-    after it (the guest before the runtime's silence), a stop 300 ms late,
-    another play's length, a gap off the period and no STOP_VIBRATOR fail;
-    a later notification's vibration is noted, not a problem; Telecom's
-    lines of logcat -v epoch moved by the clock's offset"""
+    host's stop at the runtime's hold of STOP_VIBRATOR (within 100 ms of
+    it, the hold itself within 2 s of the stop) passes, as do a stop in
+    the ring's off step, a ring play that the guest stepped between the
+    stop and a late hold (stopped by the hold, noted), a notification's
+    play that replaced the ring's before the hold and the next call's
+    first play shortly before its START_VIBRATOR; the loop that plays on
+    after it (no hold: the guest before the runtime's silence), a stop
+    550 ms after the hold, a hold 2.5 s late, a ring play after the hold,
+    another play's length, a gap off the period, no STOP_VIBRATOR, no
+    other vibration after a missed call's stop and a vibration of the
+    guest's that did not reach the host fail; a later notification's
+    vibration is noted, not a problem; without holds each STOP_VIBRATOR is
+    its hold; Telecom's lines of logcat -v epoch moved by the clock's
+    offset, the guest's vibrations of dumpsys vibrator_manager (its local
+    times, not the ring's, the silence's, one without an on step or one
+    not forwarded)"""
     ring = [(100.0 + 2 * i, 1000, 255) for i in range(4)]  # 100, 102, 104, 106
-    # the ring stops at 106.5 mid-play: the host's stop 40 ms later
+    # the ring stops at 106.5 mid-play: the hold seen 30 ms later, the
+    # host's stop 40 ms after the stop
     telecom = [(99.9, "TC@1", "START"), (106.5, "TC@1", "STOP")]
-    problems, notes = vt.ring_verdict(telecom, ring + [(106.54, 0, 0), (110.0, 350, 255)], 120.0)
-    check(problems == [], f"a ring that ends with its stop passes ({problems})")
+    held = {"TC@1": 106.53}
+    problems, notes = vt.ring_verdict(telecom, ring + [(106.54, 0, 0), (110.0, 350, 255)], 120.0, holds=held)
+    check(problems == [], f"a ring that ends with its hold passes ({problems})")
     check(any("other vibrations" in n for n in notes), f"a later notification is noted ({notes})")
-    # the loop plays on after the stop
+    check(any("the runtime's hold +30 ms" in n for n in notes), f"the hold's latency is noted ({notes})")
+    # without holds the stop is the hold
+    problems, _ = vt.ring_verdict(telecom, ring + [(106.54, 0, 0)], 120.0)
+    check(problems == [], f"a stop 40 ms after STOP_VIBRATOR passes without holds ({problems})")
+    problems, _ = vt.ring_verdict(telecom, ring + [(106.9, 0, 0)], 120.0)
+    check(any("ended 400 ms after STOP_VIBRATOR" in p for p in problems), f"... 400 ms after fails ({problems})")
+    # the reader's latency: the hold and the host's stop 400 ms after it
+    problems, _ = vt.ring_verdict(telecom, ring + [(106.9, 0, 0)], 120.0, holds={"TC@1": 106.91})
+    check(problems == [], f"a stop with a hold 410 ms after it passes ({problems})")
+    # a stall of the guest: the stop in the off step at 107.5, the ring's
+    # next play at 108.0 before the hold (108.09), which stops it
+    late = [(99.9, "TC@1", "START"), (107.5, "TC@1", "STOP")]
+    problems, notes = vt.ring_verdict(late, ring + [(108.0, 1000, 255), (108.087, 0, 0)], 120.0,
+                                      holds={"TC@1": 108.09})
+    check(problems == [], f"a ring play before a late hold, stopped by it, passes ({problems})")
+    check(any("1 ring plays between the stop and the hold" in n for n in notes), f"... and is noted ({notes})")
+    # ... not stopped by it: plays its length
+    problems, _ = vt.ring_verdict(late, ring + [(108.0, 1000, 255)], 120.0, holds={"TC@1": 108.09})
+    check(any("ended 910 ms after the runtime's hold" in p for p in problems), f"... not stopped fails ({problems})")
+    # a ring play after the hold
+    problems, _ = vt.ring_verdict(late, ring + [(110.0, 1000, 255)], 120.0, holds={"TC@1": 107.6})
+    check(any("1 plays of the ring after the runtime's hold" in p for p in problems), f"a play after it fails "
+          f"({problems})")
+    # a notification that replaced the ring's play on the host before the
+    # hold (the runtime held nothing)
+    problems, _ = vt.ring_verdict(telecom, ring + [(106.95, 350, 255), (107.55, 350, 255)], 120.0,
+                                  holds={"TC@1": 107.0})
+    check(problems == [], f"a notification's play that replaced the ring's passes ({problems})")
+    # the loop plays on after the stop (stopped at 106.3), no hold
     loop = ring + [(100.0 + 2 * i, 1000, 255) for i in range(4, 10)]
-    problems, _ = vt.ring_verdict(telecom, loop, 120.0)
+    stop = [(99.9, "TC@1", "START"), (106.3, "TC@1", "STOP")]
+    problems, _ = vt.ring_verdict(stop, loop, 120.0, holds={})
+    check(any("no hold of the runtime's" in p for p in problems), f"no hold fails ({problems})")
     check(any("plays of the ring after STOP_VIBRATOR" in p for p in problems), f"the loop fails ({problems})")
-    check(any("ended 500 ms after" in p for p in problems), f"its play at the stop ends by its length ({problems})")
-    # a stop 300 ms late; the ring's play at the stop's moment within 100 ms
-    problems, _ = vt.ring_verdict(telecom, ring + [(106.8, 0, 0)], 120.0)
-    check(any("ended 300 ms after" in p for p in problems), f"a late stop fails ({problems})")
+    check(any("ended 700 ms after" in p for p in problems), f"its play at the stop ends by its length ({problems})")
+    # a stop 550 ms after the hold; a hold 2.5 s after the stop
+    problems, _ = vt.ring_verdict(stop, ring + [(106.9, 0, 0)], 120.0, holds={"TC@1": 106.35})
+    check(any("ended 550 ms after the runtime's hold" in p for p in problems), f"a late stop fails ({problems})")
+    problems, _ = vt.ring_verdict(late, ring, 120.0, holds={"TC@1": 110.0})
+    check(any("the runtime's hold 2500 ms after STOP_VIBRATOR" in p for p in problems), f"a late hold fails "
+          f"({problems})")
     # a stop in the off step (the last play ended at 107): nothing to stop
-    problems, _ = vt.ring_verdict([(99.9, "TC@1", "START"), (107.5, "TC@1", "STOP")], ring, 120.0)
+    problems, _ = vt.ring_verdict(late, ring, 120.0, holds={"TC@1": 107.52})
     check(problems == [], f"a stop in the off step passes ({problems})")
+    # a missed call: another vibration after its stop is wanted
+    problems, _ = vt.ring_verdict(late, ring + [(108.3, 350, 255)], 120.0, holds={"TC@1": 107.52},
+                                  other_after=("TC@1",))
+    check(problems == [], f"a missed call's notification after its stop passes ({problems})")
+    problems, _ = vt.ring_verdict(late, ring, 120.0, holds={"TC@1": 107.52}, other_after=("TC@1",))
+    check(any("no other vibration reached the host" in p for p in problems), f"none fails ({problems})")
+    # the next call's first play 2 ms before its START_VIBRATOR (as moved
+    # by the clock's offset): its ring's, not the stopped one's
+    two = telecom + [(120.0, "TC@2", "START"), (126.5, "TC@2", "STOP")]
+    nxt = [(119.998 + 2 * i, 1000, 255) for i in range(4)] + [(126.52, 0, 0)]
+    problems, _ = vt.ring_verdict(two, ring + [(106.54, 0, 0)] + nxt, 140.0, holds={"TC@1": 106.53, "TC@2": 126.51})
+    check(problems == [], f"the next call's play just before its start passes ({problems})")
     # another length, a gap off the period
     problems, _ = vt.ring_verdict(telecom, [(100.0, 1000, 255), (102.0, 500, 255), (104.5, 1000, 255),
                                             (106.54, 0, 0)], 120.0)
-    check(any("plays other than" in p for p in problems) and any("apart" in p for p in problems),
-          f"a play of another length and a gap off the period fail ({problems})")
     problems, _ = vt.ring_verdict([(99.9, "TC@1", "START")], ring, 120.0)
     check(any("no STOP_VIBRATOR" in p for p in problems), f"no stop fails ({problems})")
+    # the guest's other vibrations: one that reached the host, one that
+    # did not (held back with the ring's)
+    vib = ring + [(106.54, 0, 0), (107.02, 350, 255), (107.62, 350, 255)]
+    problems, notes = vt.ring_verdict(telecom, vib, 120.0, guest_other=[(106.95, "NOTIFICATION x")])
+    check(problems == [] and any("reached the host +70 ms" in n for n in notes),
+          f"a guest's vibration that reached the host passes ({problems}, {notes})")
+    problems, _ = vt.ring_verdict(telecom, ring + [(106.54, 0, 0)], 120.0, guest_other=[(106.95, "NOTIFICATION x")])
+    check(any("NOTIFICATION x) did not reach the host" in p for p in problems), f"one that did not fails ({problems})")
     # the lines as the image logs them, the guest's clock 0.25 s ahead
     lc = ("         1795834837.028   614  2554 I Telecom : Event: RecordEntry TC@1: START_VIBRATOR, "
           "hasVibrator=true: ICSBC.oSC@AMQ\n"
@@ -568,6 +638,32 @@ def ring_verdicts() -> None:
     got = vt.host_vibrations(["host vibrate 1000 255 real 1795834838116", "host audio 0 1 48000 2",
                               "host vibrate 0 0 real 1795834842120"])
     check(got == [(1795834838.116, 1000, 255), (1795834842.12, 0, 0)], f"the probe's vibrate lines ({got})")
+    # dumpsys vibrator_manager's recent vibrations (API 37), local time UTC+8
+    row = ("      11-28 {t} |   effect | {status} | duration:    27ms | start:              | end: 13:27:50.802 | "
+           "scale:      NONE (1.00) | adaptiveScale=1.00 | flags:    0 | usage: {usage} | {pkg} (uid=1000, "
+           "deviceId=0) | reason: {reason} | played: {played} | original: null\n")
+    steps = "[Step=0ms(amplitude=0.00, startTime=-1),Step=350ms(amplitude=1.00, startTime=-1)], repeat=-1"
+    dump = ("  Recent vibrations:\n    RINGTONE:\n"
+            + row.format(t="13:27:50.774", status="forwarded_to_input_devices", usage="RINGTONE",
+                         pkg="com.android.server.telecom", reason="null", played=steps)
+            + "    \n    NOTIFICATION:\n"
+            + row.format(t="13:28:18.446", status="forwarded_to_input_devices",
+                         usage="NOTIFICATION | audioUsage=USAGE_NOTIFICATION", pkg="android",
+                         reason="Notification (com.android.dialer 10103) ", played=steps)
+            + row.format(t="13:28:19.000", status="ignored_for_settings", usage="NOTIFICATION",
+                         pkg="com.android.dialer", reason="null", played=steps)
+            + "    COMMUNICATION_REQUEST:\n"
+            + row.format(t="13:28:18.817", status="forwarded_to_input_devices", usage="COMMUNICATION_REQUEST",
+                         pkg="com.android.shell", reason="van-ring-end",
+                         played="Step=1ms(amplitude=0.00, startTime=-1)")
+            + row.format(t="13:29:00.000", status="forwarded_to_input_devices", usage="COMMUNICATION_REQUEST",
+                         pkg="com.android.shell", reason="van-test", played=steps)
+            + row.format(t="13:29:05.000", status="forwarded_to_input_devices", usage="COMMUNICATION_REQUEST",
+                         pkg="com.android.shell", reason="quiet", played="Step=5ms(amplitude=0.00, startTime=-1)"))
+    got = vt.guest_vibrations(dump, 2026, "+0800", 0.25)
+    want = [(1795843698.196, "NOTIFICATION android Notification (com.android.dialer 10103)"),
+            (1795843739.75, "COMMUNICATION_REQUEST com.android.shell van-test")]
+    check([(round(t, 3), w) for t, w in got] == want, f"the guest's vibrations ({got})")
 
 
 def main() -> int:

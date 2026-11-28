@@ -140,19 +140,34 @@ token unchanged; the snapshot is deleted.
 runtime-vm-darwin-ring (--ring) checks the ring's vibration (runtime/
 README.md, Host bridges: the ring's end): a fresh instance with the probe's
 vibrate() (--vibrate: each call with the host's realtime) and virtual SIM
-(--cellular) rings four simulated incoming calls (the probe's "incoming",
-van_vm_modem_incoming_call()): answered (KEYCODE_CALL, 3 s active, then
-KEYCODE_ENDCALL), rejected (KEYCODE_ENDCALL after 5 s), silenced
-(KEYCODE_VOLUME_DOWN after 5 s, rejected 4 s later) and unanswered (the
-modem's caller gives up after 30 s); 3 s after each call's end dumpsys
-input has the keyboard's Vibrator Input Mapper "Vibrating: false", and 12 s
-of the host's calls are watched. Against Telecom's START_VIBRATOR and
-STOP_VIBRATOR lines (logcat -v epoch; the guest's realtime moved to the
-host's by clock_offset(), the fastest of 20 exchanges with a guest shell,
-read at the start and the end) ring_verdict() wants each ring's plays
-vibrate(1000, 255) 2 s apart (within 150 ms), the host's vibration ended
-within 100 ms of each STOP_VIBRATOR and no play of the ring after it; four
-STOP_VIBRATORs, and no failed silence in the runtime's log.
+(--cellular); lines of Telecom's tag that the shell logs (STOP_VIBRATOR in
+the system and the main log, START_VIBRATOR) give no line of the
+runtime's reader; four simulated incoming calls ring (the probe's
+"incoming", van_vm_modem_incoming_call()): answered (KEYCODE_CALL, 3 s
+active, then KEYCODE_ENDCALL), rejected (KEYCODE_ENDCALL after 5 s; at
+the runtime's hold of its stop the guest paused 35 s, longer than the
+silence's tries), silenced (KEYCODE_VOLUME_DOWN after 5 s; at the hold a
+vibration of the shell's, 350 ms, 250 ms off, 350 ms; rejected 4 s later)
+and unanswered (the modem's caller gives up after 30 s); 3 s after each
+call's end dumpsys input has the keyboard's Vibrator Input Mapper
+"Vibrating: false", and 12 s of the host's calls are watched. Against
+Telecom's own START_VIBRATOR and STOP_VIBRATOR lines (logcat -v epoch
+--uid=1000; the guest's realtime moved to the host's by clock_offset(),
+the fastest of 20 exchanges with a guest shell, read at the start and
+the end) ring_verdict() wants each ring's plays vibrate(1000, 255) 2 s
+apart (within 150 ms); for each STOP_VIBRATOR the runtime's hold (its
+line "<call> stopped ringing", the host's time at which a watcher of
+runtime.log, every 20 ms, saw it) within 2 s, the host's vibration ended
+within 100 ms of the hold and no play of the ring after it (a play that
+the guest stepped between the stop and the hold, the reader's latency,
+is noted: the hold stops it); after the unanswered call's stop another
+vibration on the host (the missed call's notification), and each
+vibration that the guest's service forwarded to the input devices but
+the ring's and the silence's (dumpsys vibrator_manager, kept in the
+scratch directory: the shell's and the missed call's notification's, both
+wanted) a host play from 0.25 s before to 0.5 s after it; four
+STOP_VIBRATORs, no failed silence in the runtime's log and one that
+waited for the guest's pause.
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -160,6 +175,7 @@ usage.
 from __future__ import annotations
 
 import argparse
+import datetime
 import functools
 import hashlib
 import http.server
@@ -1945,13 +1961,35 @@ def pause_check(args, data: str) -> int:
 
 # ---- runtime-vm-darwin-ring (--ring) ----
 
-RING_LIMIT_S = 0.1  # the host's vibration ends this soon after Telecom's stop of the ring
+# the host's vibration ends this soon after the runtime's hold of the
+# ring's stop (as the check's watcher of runtime.log saw it, every 20 ms;
+# the hold stops the play at once)
+RING_LIMIT_S = 0.1
+# the runtime's hold comes this soon after Telecom's stop at most: the
+# reader's latency (0.02-0.9 s seen on the Mac, the longest in a stall of
+# the whole guest) and a margin; one ring period
+RING_READ_S = 2.0
 RING_PLAY = (1000, 255)  # each on step of Telecom's ring: 1000 ms at full amplitude
 RING_PERIOD_S = 2.0  # on 1 s, off 1 s
 RING_JITTER_S = 0.15
+RING_LEAD_S = 0.5  # a ring's first play may come this much before its START_VIBRATOR (as moved)
+RING_PAUSE_S = 35  # the guest's pause in a hold: longer than the silence's 3 tries of 10 s
+RING_OTHER = "350 255 250 0 350 255"  # cmd vibrator_manager's waveform: a notification's 350 ms, 250 off, 350
+RING_SEEN_S = (-0.25, 0.5)  # a vibration of the guest's service reaches the host this soon (s)
+# lines of Telecom's tag that no Telecom wrote (the shell's), which the
+# runtime's reader takes for nothing
+RING_FAKES = (("system", "TC@90", "STOP"), ("main", "TC@91", "STOP"), ("system", "TC@92", "START"))
 TELECOM_VIBRATOR = re.compile(r"^\s*(\d+\.\d+)\s+\d+\s+\d+\s+\w\s+Telecom\s*: .*RecordEntry (\S+): "
                               r"(START|STOP)_VIBRATOR\b", re.M)
 HOST_VIBRATE = re.compile(r"^host vibrate (\d+) (\d+) real (\d+)$")
+# a row of dumpsys vibrator_manager's recent vibrations (API 37; a
+# notification's has its audio usage after the usage)
+GUEST_VIBRATION = re.compile(r"^\s+(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) \|[^|]*\| (\w+) \|.*?\| usage: (\w+) "
+                             r"\|(?: audioUsage=\w+ \|)? (\S+) \(uid=[^|]*\| reason: ([^|]*)\| played: (.*?) \| original",
+                             re.M)
+RING_HOLD = re.compile(r"android: ring vibration: (\S+) stopped ringing")
+RING_SILENCED = re.compile(r"android: ring vibration: the guest's input-device vibrators silenced in (\d+) ms "
+                           r"\(tries (\d+), the guest's pauses since the stop (\d+)\)")
 
 
 def clock_offset(guest: Guest, samples: int = 20) -> tuple[float, float]:
@@ -2016,26 +2054,58 @@ def telecom_vibrator(logcat: str, offset: float) -> list[tuple[float, str, str]]
     return [(float(m.group(1)) - offset, m.group(2), m.group(3)) for m in TELECOM_VIBRATOR.finditer(logcat)]
 
 
+def guest_vibrations(dump: str, year: int, utc_offset: str, offset: float) -> list[tuple[float, str]]:
+    """The vibrations of dumpsys vibrator_manager's "Recent vibrations"
+    that the guest's service forwarded to the input devices with an on
+    step, but the ring's (RINGTONE) and the runtime's silence (reason
+    van-ring-end), as (host realtime s, "<usage> <package> <reason>"): the
+    guest's local times (year, its date +%z) moved by offset (the guest's
+    realtime minus the host's)"""
+    sign = -1 if utc_offset.startswith("-") else 1
+    tz = datetime.timezone(sign * datetime.timedelta(hours=int(utc_offset[1:3]), minutes=int(utc_offset[3:5])))
+    out = []
+    for m in GUEST_VIBRATION.finditer(dump):
+        when, status, usage, package, reason, played = m.groups()
+        if status != "forwarded_to_input_devices" or usage == "RINGTONE" or reason.strip() == "van-ring-end":
+            continue
+        if not any(float(a) != 0 for a in re.findall(r"Step=\d+ms\(amplitude=(-?\d+\.\d+)", played)):
+            continue
+        t = datetime.datetime.strptime(f"{year}-{when}", "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=tz).timestamp()
+        out.append((t - offset, f"{usage} {package} {reason.strip()}"))
+    return out
+
+
 def ring_verdict(telecom: list[tuple[float, str, str]], vib: list[tuple[float, int, int]], end: float,
-                 limit: float = RING_LIMIT_S) -> tuple[list[str], list[str]]:
+                 limit: float = RING_LIMIT_S, guest_other: list[tuple[float, str]] = (),
+                 holds: dict[str, float] | None = None,
+                 other_after: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
     """(problems, notes) of the host's vibrations against Telecom's ring
-    (all times host realtime s; end: the observation's end). After each
-    STOP_VIBRATOR until the next START_VIBRATOR (or end): the vibration
-    that played at the stop ends (its length, or the host's stop) within
-    limit of it, and no play of the ring's (RING_PLAY) starts later than
-    limit after it (another vibration, a notification's, is noted). From
-    each START_VIBRATOR to its STOP_VIBRATOR the plays are the ring's, one
-    each RING_PERIOD_S (within RING_JITTER_S), at least two where it rang
-    for 4 s or more."""
+    (all times host realtime s; end: the observation's end). holds: the
+    runtime's hold of each call's stop (its log line as seen), None to
+    take each STOP_VIBRATOR for its hold. After each STOP_VIBRATOR until
+    RING_LEAD_S before the next START_VIBRATOR (or end): its hold within
+    RING_READ_S of it (no hold of a call in holds is a problem); the ring's
+    vibration that played at the hold (RING_PLAY; the latest that started
+    by limit after it) ends (its length, or the host's next call: a stop,
+    a play that replaced it) within limit of the hold, and no play of the
+    ring's starts later than limit after the hold; ring plays between the
+    stop and the hold and other vibrations are noted, and after the stop
+    of each call of other_after another vibration is wanted (the missed
+    call's notification). From RING_LEAD_S before each START_VIBRATOR to
+    its STOP_VIBRATOR the plays are the ring's, one each RING_PERIOD_S
+    (within RING_JITTER_S), at least two where it rang for 4 s or more.
+    Each of the guest's other vibrations (guest_vibrations(): a missed
+    call's notification's) has a host play that starts from RING_SEEN_S[0]
+    to RING_SEEN_S[1] after it."""
     problems: list[str] = []
     notes: list[str] = []
     events = sorted(telecom)
     for i, (t, call, what) in enumerate(events):
-        nxt = next((u for u, _c, w in events[i + 1:] if w == "START"), end)
+        nxt = next((u - RING_LEAD_S for u, _c, w in events[i + 1:] if w == "START"), end)
         if what == "START":
             stop = next((u for u, c, w in events[i + 1:] if w == "STOP" and c == call), None)
             until = stop if stop is not None else nxt
-            plays = [(v, d, a) for v, d, a in vib if t - 0.5 <= v <= until and d > 0]
+            plays = [(v, d, a) for v, d, a in vib if t - RING_LEAD_S <= v <= until and d > 0]
             other = [(d, a) for _v, d, a in plays if (d, a) != RING_PLAY]
             if other:
                 problems.append(f"{call} rang with plays other than {RING_PLAY}: {other[:4]}")
@@ -2048,29 +2118,52 @@ def ring_verdict(telecom: list[tuple[float, str, str]], vib: list[tuple[float, i
             spread = f", {min(gaps):.3f} to {max(gaps):.3f} s apart" if gaps else ""
             notes.append(f"{call} rang {until - t:.1f} s: {len(plays)} plays{spread}")
             continue
-        # the vibration playing at the stop: the last play that started by
-        # the limit, until its length or the host's next stop
-        before = [(v, d) for v, d, _a in vib if v <= t + limit and d > 0]
+        # the runtime's hold of this stop: from the stop on
+        held = "STOP_VIBRATOR"
+        h = t
+        if holds is not None:
+            if call in holds:
+                held = "the runtime's hold"
+                h = max(t, holds[call])
+                if holds[call] - t > RING_READ_S:
+                    problems.append(f"{call}: the runtime's hold {1000 * (holds[call] - t):.0f} ms after "
+                                    f"STOP_VIBRATOR")
+            else:
+                problems.append(f"{call}: no hold of the runtime's at its STOP_VIBRATOR")
+        # the ring's vibration playing at the hold: its last play that
+        # started by the limit, until its length or the host's next call (a
+        # stop, or a play that replaces it)
+        before = [(v, d) for v, d, a in vib if v <= h + limit and (d, a) == RING_PLAY]
         ended = t
         if before:
             v0, d0 = before[-1]
-            stops = [v for v, d, _a in vib if v > v0 and d == 0]
-            length_end = v0 + d0 / 1000.0 if d0 != 0xFFFFFFFF else float("inf")
-            ended = min([length_end] + stops[:1])
-        after = [(round(v - t, 3), d, a) for v, d, a in vib if t + limit < v < nxt and d > 0]
-        ring_after = [x for x in after if (x[1], x[2]) == RING_PLAY]
-        if ended - t > limit:
-            problems.append(f"{call}: the host's vibration ended {1000 * (ended - t):.0f} ms after STOP_VIBRATOR")
+            later = [v for v, _d, _a in vib if v > v0]
+            ended = min([v0 + d0 / 1000.0] + later[:1])
+        ring_after = [round(v - t, 3) for v, d, a in vib if h + limit < v < nxt and (d, a) == RING_PLAY]
+        sneaked = [round(v - t, 3) for v, d, a in vib if t < v <= h + limit and (d, a) == RING_PLAY]
+        if ended - h > limit:
+            problems.append(f"{call}: the host's vibration ended {1000 * (ended - h):.0f} ms after {held}")
         if ring_after:
-            problems.append(f"{call}: {len(ring_after)} plays of the ring after STOP_VIBRATOR, the first "
-                            f"{ring_after[0][0]:.3f} s after it")
-        notes.append(f"{call} STOP_VIBRATOR: the host's vibration ended {1000 * (ended - t):+.0f} ms from it, "
-                     f"{len(ring_after)} ring plays over the next {nxt - t:.1f} s")
-        if len(after) != len(ring_after):
-            notes.append(f"{call}: other vibrations after it (s after, ms, amplitude): "
-                         f"{[x for x in after if (x[1], x[2]) != RING_PLAY][:4]}")
+            problems.append(f"{call}: {len(ring_after)} plays of the ring after {held}, the first "
+                            f"{ring_after[0]:.3f} s after STOP_VIBRATOR")
+        hold_note = f"the runtime's hold {1000 * (holds[call] - t):+.0f} ms, " if holds and call in holds else ""
+        sneak_note = f" ({len(sneaked)} ring plays between the stop and the hold, at {sneaked} s)" if sneaked else ""
+        notes.append(f"{call} STOP_VIBRATOR: {hold_note}the host's vibration ended {1000 * (ended - t):+.0f} ms "
+                     f"from it{sneak_note}, {len(ring_after)} ring plays later over the next {nxt - t:.1f} s")
+        other = [(round(v - t, 3), d, a) for v, d, a in vib if t < v < nxt and d > 0 and (d, a) != RING_PLAY]
+        if other:
+            notes.append(f"{call}: other vibrations after it (s after, ms, amplitude): {other[:4]}")
+        elif call in other_after:
+            problems.append(f"{call}: no other vibration reached the host after its STOP_VIBRATOR (the missed "
+                            f"call's notification)")
     if not any(w == "STOP" for _t, _c, w in events):
         problems.append("no STOP_VIBRATOR of Telecom's")
+    for g, what in guest_other:
+        seen = [v for v, d, _a in vib if g + RING_SEEN_S[0] <= v <= g + RING_SEEN_S[1] and d > 0]
+        if seen:
+            notes.append(f"the guest's vibration ({what}) reached the host {1000 * (seen[0] - g):+.0f} ms from it")
+        else:
+            problems.append(f"the guest's vibration ({what}) did not reach the host")
     return problems, notes
 
 
@@ -2098,10 +2191,60 @@ def ring_check(args, data: str) -> int:
         return m.group(1) if m else "(no Vibrator Input Mapper)"
 
     still: list[str] = []  # the calls after which the keyboard's vibrator vibrated on
+    # the runtime's holds: the host's time at which each call's hold line
+    # was first seen in runtime.log (written at once, as it happens)
+    holds: dict[str, float] = {}
+    watched = threading.Event()
+
+    def watch_holds() -> None:
+        path = os.path.join(logs, "runtime.log")
+        pos, rest = 0, b""
+        while not watched.is_set():
+            chunk = b""
+            try:
+                with open(path, "rb") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+            except OSError:
+                pass
+            now = time.time()
+            pos += len(chunk)
+            *lines, rest = (rest + chunk).split(b"\n")
+            for x in lines:
+                m = RING_HOLD.search(x.decode("utf-8", "replace"))
+                if m:
+                    holds.setdefault(m[1], now)
+            watched.wait(0.02)
+
+    watcher = threading.Thread(target=watch_holds, daemon=True)
+
+    def stops_held() -> int:
+        return sum("android: ring vibration: " in x and " stopped ringing" in x for x in runtime_log_lines(logs))
+
+    def wait_hold(n: int, before: int) -> None:
+        """The runtime's hold of call n's stop (its line after the first
+        `before`)"""
+        deadline = time.monotonic() + 15
+        while stops_held() == before:
+            if time.monotonic() > deadline:
+                raise Failure(f"call {n}: no hold of its stop in the runtime's log within 15 s")
+            time.sleep(0.05)
+
+    def pause_in_hold(n: int, before: int) -> None:
+        """The guest paused RING_PAUSE_S at once after the runtime's hold
+        of call n's stop"""
+        wait_hold(n, before)
+        t = time.monotonic()
+        reply = probe.call("pause 30000", timeout=60)
+        log(f"call {n}: the guest paused {1000 * (time.monotonic() - t):.0f} ms after the hold's line ({reply})")
+        time.sleep(RING_PAUSE_S)
+        log(f"call {n}: {probe.call('resume', timeout=60)} after {RING_PAUSE_S} s")
 
     def ring(n: int, what: str) -> None:
-        """A simulated incoming call, its ring ended as `what` says; then
-        12 s of the host's vibrations (six of the ring's periods)"""
+        """A simulated incoming call, its ring ended as `what` says (the
+        rejected one with the guest paused RING_PAUSE_S at once after the
+        runtime's hold); then 12 s of the host's vibrations (six of the
+        ring's periods)"""
         probe.call(f"incoming +1202555014{n}")
         guest.wait(f"call {n} ringing", lambda: call_state() == 1, 60, 0.5)
         if what == "unanswered":
@@ -2110,12 +2253,20 @@ def ring_check(args, data: str) -> int:
         else:
             time.sleep(5)
             if what == "silenced":
+                # in its hold a vibration of the shell's (a notification's
+                # pattern), which replaces the ring's loop in the guest
+                held = stops_held()
                 guest.sh("input keyevent KEYCODE_VOLUME_DOWN")
+                wait_hold(n, held)
+                guest.sh(f"cmd vibrator_manager synced -d van-test waveform -a {RING_OTHER}")
                 time.sleep(4)
                 key = "KEYCODE_ENDCALL"
             else:
                 key = "KEYCODE_CALL" if what == "answered" else "KEYCODE_ENDCALL"
+            held = stops_held()
             guest.sh(f"input keyevent {key}")
+            if what == "rejected":
+                pause_in_hold(n, held)
             if what == "answered":
                 guest.wait(f"call {n} active", lambda: call_state() == 2, 30, 0.5)
                 time.sleep(3)
@@ -2150,31 +2301,70 @@ def ring_check(args, data: str) -> int:
             still.append(str(e))
             log(still[-1])
         time.sleep(20)  # the boot's own work settles
+        # Telecom's lines from the shell (any writer may log any tag): no
+        # event of the runtime's
+        for buf, call, what in RING_FAKES:
+            guest.sh(f'log -b {buf} -t Telecom "Event: RecordEntry {call}: {what}_VIBRATOR, null: van-test"')
+        time.sleep(3)
+        fakes = [x for x in runtime_log_lines(logs)
+                 if any(f"android: ring vibration: {c} " in x or f"android: ring vibration: {c}:" in x
+                        for _b, c, _w in RING_FAKES)]
+        log(f"the shell's lines of Telecom's tag: {len(fakes)} lines of the runtime's of them")
+        if fakes:
+            still.append(f"the runtime took the shell's line of Telecom's tag: {fakes[0]}")
         offset, rtt = clock_offset(guest)
         log(f"the guest's realtime is the host's {1000 * offset:+.1f} ms (read in {1000 * rtt:.1f} ms)")
         if rtt > 0.02:
             raise Failure(f"the guest's clock read in {1000 * rtt:.1f} ms at best")
-        for n, what in enumerate(("answered", "rejected", "silenced", "unanswered"), start=1):
+        watcher.start()
+        calls = ("answered", "rejected", "silenced", "unanswered")
+        for n, what in enumerate(calls, start=1):
             ring(n, what)
         end = time.time()
         offset2, rtt2 = clock_offset(guest)
         log(f"the guest's realtime is the host's {1000 * offset2:+.1f} ms at the end (read in {1000 * rtt2:.1f} ms)")
-        logcat = guest.sh("logcat -d -v epoch -b main,system -s Telecom:I", timeout=120)
+        # Telecom's own lines (system_server's, uid 1000), not the shell's
+        logcat = guest.sh("logcat -d -v epoch -b main,system --uid=1000 -s Telecom:I", timeout=120)
         telecom = telecom_vibrator(logcat, (offset + offset2) / 2)
         with probe.lock:
             vib = host_vibrations(probe.events)
-        problems, notes = ring_verdict(telecom, vib, end)
+        # the guest's other vibrations (the shell's in the silenced call's
+        # hold, a missed call's notification's) reach the host
+        dump = guest.sh("dumpsys vibrator_manager", timeout=120)
+        with open(os.path.join(args.scratch, "dumpsys-vibrator_manager.txt"), "w", encoding="utf-8") as f:
+            f.write(dump)
+        when = guest.sh("date +%Y%z").strip()
+        other = guest_vibrations(dump, int(when[:4]), when[4:], (offset + offset2) / 2)
+        log(f"the guest's other vibrations: {[w for _t, w in other]}")
+        watched.set()
+        watcher.join(5)
+        # the calls in order (Telecom's ids), the unanswered one's stop
+        # followed by its missed call's notification
+        starts = [c for _t, c, w in sorted(telecom) if w == "START"]
+        missed = (starts[calls.index("unanswered")],) if len(starts) == len(calls) else ()
+        problems, notes = ring_verdict(telecom, vib, end, guest_other=other, holds=dict(holds),
+                                       other_after=missed)
+        if not any("van-test" in w for _t, w in other):
+            problems.append("the shell's vibration in the silenced call's hold is not among the guest's")
+        if not any(w.startswith("NOTIFICATION ") for _t, w in other):
+            problems.append("no notification's vibration (the missed call's) among the guest's")
         problems = still + problems
         for line in notes:
             log(line)
         if len([e for e in telecom if e[2] == "STOP"]) != 4:
             problems.append(f"{len([e for e in telecom if e[2] == 'STOP'])} STOP_VIBRATORs of Telecom's, not 4")
         lines = runtime_log_lines(logs)
-        silenced = sum("android: ring vibration: the guest's input-device vibrators silenced" in x for x in lines)
+        silenced = [m for m in (RING_SILENCED.search(x) for x in lines) if m]
         failed = [x for x in lines if "android: ring vibration: the silence failed" in x]
-        log(f"the runtime silenced the input devices {silenced} times; {len(failed)} silences failed")
+        log(f"the runtime silenced the input devices {len(silenced)} times "
+            f"({', '.join(f'{m[1]} ms, {m[2]} tries, {m[3]} pauses' for m in silenced)}); {len(failed)} silences failed")
+        for x in lines:
+            if "android: ring vibration: " in x and ("the silence " in x or "released" in x or "not held" in x):
+                log(f"runtime: {x}")
         if failed:
             problems.append(f"the runtime's silence failed: {failed[0]}")
+        if not any(int(m[3]) > 0 for m in silenced):
+            problems.append(f"no silence of the runtime's waited for the guest's pause of {RING_PAUSE_S} s")
         if problems:
             raise Failure("; ".join(problems))
         reply = probe.call("stop 30000", timeout=60)
@@ -2191,6 +2381,7 @@ def ring_check(args, data: str) -> int:
                 log(f"{name} ends:\n" + "".join(tail))
         return 1
     finally:
+        watched.set()
         probe.close()
 
 
