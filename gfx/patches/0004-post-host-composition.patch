@@ -1,0 +1,105 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Post host composition's result outside the emulator, bound the compose buffer
+
+FrameBuffer::compose() posted the composed target only under CONFIG_AEMU
+(the emulator's window), so in the standalone build a guest whose HWC
+composes on the host (rcCompose, rcComposeAsync: host composition v1/v2)
+showed no frame: no post, no onPost readback, no FrameReady. It now posts
+display 0's target after the composition finished, as a guest rcFBPost
+of it would (the WithoutPost variants still do not post), and returns
+false when that post fails.
+
+composeWithCallback() read the guest's version, target and numLayers
+layers without checking the buffer's size: a buffer shorter than its
+header, or a numLayers past its end, made the post worker read host heap
+past the copied buffer. A buffer that does not hold its header and layers
+(version 1 or 2) is now refused before anything reads it.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env after 0003-composition-flag-past-output.patch.
+---
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include "frame_buffer.h"
+ 
++#include <stddef.h>
+ #include <stdio.h>
+ #include <string.h>
+ #if defined(__linux__)
+@@ -3307,13 +3308,72 @@ bool FrameBuffer::Impl::compose(uint32_t bufferSize, void* buffer, bool needPost
+             }
+         }
+     }
++#else
++    // VirtualAndroidNext: without the emulator's window the composed target of
++    // display 0 is posted as a guest rcFBPost of it would be, so the frame
++    // reaches the post hook, the readback (onPost) and FrameReady.
++    if (needPost) {
++        uint32_t version = 0;
++        memcpy(&version, buffer, sizeof(version));
++        uint32_t displayId = 0;
++        uint32_t targetHandle = 0;
++        if (version == 1) {
++            memcpy(&targetHandle,
++                   static_cast<const char*>(buffer) + offsetof(ComposeDevice, targetHandle),
++                   sizeof(targetHandle));
++        } else {
++            memcpy(&displayId,
++                   static_cast<const char*>(buffer) + offsetof(ComposeDevice_v2, displayId),
++                   sizeof(displayId));
++            memcpy(&targetHandle,
++                   static_cast<const char*>(buffer) + offsetof(ComposeDevice_v2, targetHandle),
++                   sizeof(targetHandle));
++        }
++        if (displayId == 0 && !post(targetHandle, true)) {
++            return false;
++        }
++    }
+ #endif
+ 
+     return true;
+ }
+ 
++// VirtualAndroidNext: a guest's compose buffer must hold its header and its
++// numLayers layers (version 1 or 2) before anything reads it.
++static bool composeBufferFits(uint32_t bufferSize, const void* buffer) {
++    uint32_t version = 0;
++    if (!buffer || bufferSize < sizeof(version)) {
++        return false;
++    }
++    memcpy(&version, buffer, sizeof(version));
++    size_t header = 0;
++    size_t numLayersOffset = 0;
++    switch (version) {
++        case 1:
++            header = sizeof(ComposeDevice);
++            numLayersOffset = offsetof(ComposeDevice, numLayers);
++            break;
++        case 2:
++            header = sizeof(ComposeDevice_v2);
++            numLayersOffset = offsetof(ComposeDevice_v2, numLayers);
++            break;
++        default:
++            return false;
++    }
++    if (bufferSize < header) {
++        return false;
++    }
++    uint32_t numLayers = 0;
++    memcpy(&numLayers, static_cast<const char*>(buffer) + numLayersOffset, sizeof(numLayers));
++    return numLayers <= (bufferSize - header) / sizeof(ComposeLayer);
++}
++
+ AsyncResult FrameBuffer::Impl::composeWithCallback(uint32_t bufferSize, void* buffer,
+                                                    Post::CompletionCallback callback) {
++    if (!composeBufferFits(bufferSize, buffer)) {
++        GFXSTREAM_ERROR("compose buffer of %u bytes does not hold its layers", bufferSize);
++        return AsyncResult::FAIL_AND_CALLBACK_NOT_SCHEDULED;
++    }
+     ComposeDevice* p = (ComposeDevice*)buffer;
+     AutoLock mutex(m_lock);
+ 

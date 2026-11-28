@@ -753,11 +753,12 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   `van-kernel --host-page <n> --vcpus <N> <image> ...` without the host-file console
   arguments (engine mode only), and `kernel.log` is the kernel's hostlog
   console.
-- Host composition is turned off (`HostComposition:disabled`): the
-  standalone gfxstream build composes HWC's layers without posting the
-  result, so neither the readback (`screenshot`, `van_gfx_read_screen()`)
-  nor `present` would see a frame; without it the composer posts
-  SurfaceFlinger's client target with `rcFBPost`.
+- These runs turn host composition off (`HostComposition:disabled`):
+  SurfaceFlinger composes every frame itself (client composition) and the
+  composer posts its client target with `rcFBPost`. With host composition
+  (the renderer's default, the in-process guest's) the composer hands the
+  layers to the renderer, which composes them and posts the result on
+  display 0 (`gfx/README.md`, Frames).
 - The renderer's EGL driver is chosen by glvnd: Mesa's llvmpipe with
   `__EGL_VENDOR_LIBRARY_FILENAMES` as above (CPU, deterministic), otherwise
   the first vendor (the NVIDIA EGL device on the build server).
@@ -826,8 +827,8 @@ An application that cannot fork or exec (iOS) runs the guest inside its
 own process: `libvan_vm` (a dylib on macOS, `VanVM.framework` on iOS,
 exporting only `van_vm_*`)
 plans an instance as van-run does (`src/instance.*`: boot.json, the option
-file with the logs, the Android extension with the renderer and
-`HostComposition:disabled`) and runs `van_kernel_host_run()` on a boot
+file with the logs, the Android extension with the renderer, whose host
+composition is on) and runs `van_kernel_host_run()` on a boot
 thread of its own. One guest per process. Its paths may have whitespace
 (an application's "Application Support"): the initrd and the option file
 go on the kernel's command line quoted, as van-run's.

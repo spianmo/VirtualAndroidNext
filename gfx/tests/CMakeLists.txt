@@ -86,7 +86,7 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
         "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp:print_suppressions=0")
 endif()
 
-foreach(case protocol processes display update_color_buffer_yuv teardown_open teardown_racing_opens environment
+foreach(case protocol processes display compose update_color_buffer_yuv teardown_open teardown_racing_opens environment
         dma dma_bounds dma_buffers sync_lifetime)
     string(REPLACE "_" "-" name "${case}")
     set(case_env ${gfx_env})
