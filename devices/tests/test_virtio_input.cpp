@@ -413,3 +413,50 @@ TEST(keyboard_rumble_plays_and_stops)
     gt.status(in::kEvFf, 0, 100);
     CHECK_EQ(rumbles, 0);
 }
+
+// Android's EventHub on the keyboard's evdev, as our kernel passes it on:
+// each vibration step uploads the device's one effect again (EVIOCSFF with
+// the same id, the step's length and a << 8 on both channels) and plays
+// it; an off step and a cancel write the effect's stop (only while it
+// plays); the file's close erases it (a stop as well). Telecom's ring
+// [0 ms off, 1000 ms at 255, 1000 ms off] repeating from the second step
+// is a play of 1000 ms and its stop every 2 s, in order, each once
+TEST(keyboard_rumble_android_sequences)
+{
+    FakeGuest g;
+    IrqController irqs;
+    VirtioKeyboard kb;
+    VirtioMmioTransport t(g.memory, IrqLine(&irqs, 98), &kb);
+    GuestInput gi(t, g);
+    std::vector<InputRumble> got;
+    kb.set_rumble_handler([&](const InputRumble& r) { got.push_back(r); });
+    REQUIRE(gi.probe());
+    // virtinput_ff_playback(): the magnitudes, then the id with the length
+    // times the count (-1 for a length of 0: until stopped); a stop is 0
+    auto play = [&](uint16_t id, uint8_t amplitude, int32_t ms) {
+        const uint32_t m = uint32_t{amplitude} << 8;
+        gi.status(in::kEvFf, in::kFfRumble, static_cast<int32_t>(m << 16 | m));
+        gi.status(in::kEvFf, id, ms);
+    };
+    auto stop = [&](uint16_t id) { gi.status(in::kEvFf, id, 0); };
+    for (int cycle = 0; cycle < 4; cycle++) {
+        play(0, 255, 1000);
+        stop(0);
+    }
+    const InputRumble on{true, 0, 1000, 0xff00, 0xff00}, off{false, 0, 0, 0, 0};
+    CHECK(got == (std::vector<InputRumble>{on, off, on, off, on, off, on, off}));
+    got.clear();
+    // a new vibration mid-play (the missed call's notification: 350 ms),
+    // the effect uploaded again while it plays, then the file's close
+    play(0, 255, 1000);
+    play(0, 255, 350);
+    stop(0);
+    stop(0);  // the erase at the close: a stop of the effect again
+    CHECK(got == (std::vector<InputRumble>{on, {true, 0, 350, 0xff00, 0xff00}, off, off}));
+    got.clear();
+    // EventHub's length 0 (until stopped): the kernel's -1; a second
+    // device's effect id
+    play(1, 200, -1);
+    stop(1);
+    CHECK(got == (std::vector<InputRumble>{{true, 1, -1, 0xc800, 0xc800}, {false, 1, 0, 0, 0}}));
+}
