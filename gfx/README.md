@@ -369,13 +369,14 @@ timer). The guest's vsync stays at `refresh_hz` (60).
   ANGLE Metal Renderer: <GPU>, ...)`.
 - GLES only; Vulkan off. The guest's GLES version is the dispatch maximum
   (`van_gfx_get_info().opengles_version`: 3.1 = 196609 on llvmpipe and NVIDIA
-  at the pinned revision, 3.0 = 196608 on ANGLE Metal, whose maximum is
-  3.0 at every ANGLE revision; the guest sees
+  at the pinned revision, 3.0 = 196608 on ANGLE Metal, whose Metal back
+  end's `kMaxSupportedGLVersion` is 3.0 at the pinned revision (and on
+  ANGLE main as of 2026-11); the guest sees
   `ANDROID_EMU_gles_max_version_3_0` and its EGL refuses an ES 3.1 context
-  with `EGL_BAD_CONFIG`). On ES 3.0 Android's WebView 145 ends an app's
-  process when a page asks for a WebGPU adapter (its in-process GPU thread
-  asks for ES 3.1 and aborts in `gl_version_info.cc`; fixed in Chromium
-  M146); the runtime's workaround is a guest setting, WebView's
+  with `EGL_BAD_CONFIG`). On ES 3.0 Android's WebView 143 to 145 ends an
+  app's process when a page asks for a WebGPU adapter (its in-process GPU
+  thread asks for ES 3.1 and aborts in `gl_version_info.cc`; fixed in
+  Chromium M146); the runtime's workaround is a guest setting, WebView's
   command-line file with WebGPU off (runtime/README.md, Guest settings),
   not a renderer change: a 3.1 claim on a 3.0 context would give every
   guest context wrong limits.
