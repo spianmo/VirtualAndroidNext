@@ -1048,6 +1048,19 @@ resume and the kernel's `host suspended for N s` with N the time paused,
 (virtio, devices, sound)`) and their run, and they run again; a tap
 brings a frame; a
 stop while paused stops the guest, and a pause after it is refused.
+`runtime-vm-darwin-ring` (integration, macOS, `vm-test.py --ring`) boots
+a fresh instance with the probe's `vibrate` (each call logged with the
+host's realtime) and virtual SIM, and rings four simulated incoming calls
+(`van_vm_modem_incoming_call()`): answered (`KEYCODE_CALL`, then hung up),
+rejected (`KEYCODE_ENDCALL`), silenced by `KEYCODE_VOLUME_DOWN` and then
+rejected, and unanswered (the modem's 30 s); 3 s after each call's end
+`dumpsys input` has the keyboard's vibrator not vibrating, and against
+Telecom's `START_VIBRATOR` and `STOP_VIBRATOR` (`logcat -v epoch`, the
+guest's realtime moved to the host's by the fastest of 20 exchanges with
+a guest shell's `$EPOCHREALTIME`, at most 20 ms each) the ring's plays
+are `vibrate(1000, 255)` 2 s apart (within 150 ms), the host's vibration
+ends within 100 ms of each `STOP_VIBRATOR` and no play of the ring comes
+after it (12 s watched); the runtime's silence never failed.
 `runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
 `tests/vm/test_vm_image.cpp`) check the same API on the kernel host's
 stand-in image: refused before a start, `LOADING` or held right after

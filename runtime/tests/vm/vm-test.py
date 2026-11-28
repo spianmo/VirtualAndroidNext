@@ -61,7 +61,7 @@ tools over the runtime's adb forward (runtime/scripts/adb.py):
 
     vm-test.py --probe <van-vm-probe> --kernel <package> --image <store dir>
                --vanimg <vanimg> --gfx <libvan_gfx> [--vcpus N] [--scratch <dir>] [--timeout S]
-               [--display-change | --files | --grow | --snapshots]
+               [--display-change | --files | --grow | --snapshots | --ring]
 
 runtime-vm-darwin-display (--display-change) checks instead the display
 across starts of one process: the instance prepared at 720x1280 boots
@@ -136,6 +136,23 @@ its own); the instance boots with the marker, the marker is deleted and
 the guest stopped (on APFS the snapshot now holds blocks of its own); the
 snapshot is restored and the instance boots with the marker back, its
 token unchanged; the snapshot is deleted.
+
+runtime-vm-darwin-ring (--ring) checks the ring's vibration (runtime/
+README.md, Host bridges: the ring's end): a fresh instance with the probe's
+vibrate() (--vibrate: each call with the host's realtime) and virtual SIM
+(--cellular) rings four simulated incoming calls (the probe's "incoming",
+van_vm_modem_incoming_call()): answered (KEYCODE_CALL, 3 s active, then
+KEYCODE_ENDCALL), rejected (KEYCODE_ENDCALL after 5 s), silenced
+(KEYCODE_VOLUME_DOWN after 5 s, rejected 4 s later) and unanswered (the
+modem's caller gives up after 30 s); 3 s after each call's end dumpsys
+input has the keyboard's Vibrator Input Mapper "Vibrating: false", and 12 s
+of the host's calls are watched. Against Telecom's START_VIBRATOR and
+STOP_VIBRATOR lines (logcat -v epoch; the guest's realtime moved to the
+host's by clock_offset(), the fastest of 20 exchanges with a guest shell,
+read at the start and the end) ring_verdict() wants each ring's plays
+vibrate(1000, 255) 2 s apart (within 150 ms), the host's vibration ended
+within 100 ms of each STOP_VIBRATOR and no play of the ring after it; four
+STOP_VIBRATORs, and no failed silence in the runtime's log.
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -1926,6 +1943,252 @@ def pause_check(args, data: str) -> int:
         probe.close()
 
 
+# ---- runtime-vm-darwin-ring (--ring) ----
+
+RING_LIMIT_S = 0.1  # the host's vibration ends this soon after Telecom's stop of the ring
+RING_PLAY = (1000, 255)  # each on step of Telecom's ring: 1000 ms at full amplitude
+RING_PERIOD_S = 2.0  # on 1 s, off 1 s
+RING_JITTER_S = 0.15
+TELECOM_VIBRATOR = re.compile(r"^\s*(\d+\.\d+)\s+\d+\s+\d+\s+\w\s+Telecom\s*: .*RecordEntry (\S+): "
+                              r"(START|STOP)_VIBRATOR\b", re.M)
+HOST_VIBRATE = re.compile(r"^host vibrate (\d+) (\d+) real (\d+)$")
+
+
+def clock_offset(guest: Guest, samples: int = 20) -> tuple[float, float]:
+    """The guest's realtime minus the host's (s) and the round trip it was
+    read in (s): the fastest of `samples` exchanges with one shell of the
+    guest that answers each line with its $EPOCHREALTIME (mksh), the
+    guest's time at the middle of the exchange"""
+    conn = adb.Connection("127.0.0.1", guest.port(), time.monotonic() + 60)
+    best: tuple[float, float] | None = None
+    try:
+        conn.connect()
+        local = 1
+        conn.send(adb.A_OPEN, local, 0, b"shell:while read l; do echo $EPOCHREALTIME; done\0")
+        remote = 0
+        while not remote:
+            command, arg0, _arg1, _data = conn.recv()
+            if command == adb.A_OKAY:
+                remote = arg0
+            elif command == adb.A_CLSE:
+                raise Failure("the clock's shell was refused")
+        for _ in range(samples):
+            t1 = time.time()
+            conn.send(adb.A_WRTE, local, remote, b"x\n")
+            got = b""
+            while not got.endswith(b"\n"):
+                command, arg0, _arg1, data = conn.recv()
+                if command == adb.A_WRTE:
+                    got += data
+                    conn.send(adb.A_OKAY, local, arg0)
+                elif command == adb.A_CLSE:
+                    raise Failure("the clock's shell closed")
+            t2 = time.time()
+            try:
+                g = float(got.split()[-1])
+            except ValueError as e:
+                raise Failure(f"the guest's clock: {got[:80]!r}") from e
+            if best is None or t2 - t1 < best[1]:
+                best = (g - (t1 + t2) / 2, t2 - t1)
+        conn.send(adb.A_CLSE, local, remote)
+    except (adb.AdbError, OSError) as e:
+        raise Failure(f"the guest's clock: {e}") from e
+    finally:
+        conn.close()
+    assert best is not None
+    return best
+
+
+def host_vibrations(events: list[str]) -> list[tuple[float, int, int]]:
+    """The probe's host vibrate() lines as (host realtime s, duration ms, amplitude)"""
+    out = []
+    for e in events:
+        m = HOST_VIBRATE.match(e)
+        if m:
+            out.append((int(m.group(3)) / 1000.0, int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def telecom_vibrator(logcat: str, offset: float) -> list[tuple[float, str, str]]:
+    """Telecom's START_VIBRATOR and STOP_VIBRATOR lines of `logcat -v epoch`
+    as (host realtime s, call, START|STOP), the guest's times moved by
+    offset (the guest's realtime minus the host's)"""
+    return [(float(m.group(1)) - offset, m.group(2), m.group(3)) for m in TELECOM_VIBRATOR.finditer(logcat)]
+
+
+def ring_verdict(telecom: list[tuple[float, str, str]], vib: list[tuple[float, int, int]], end: float,
+                 limit: float = RING_LIMIT_S) -> tuple[list[str], list[str]]:
+    """(problems, notes) of the host's vibrations against Telecom's ring
+    (all times host realtime s; end: the observation's end). After each
+    STOP_VIBRATOR until the next START_VIBRATOR (or end): the vibration
+    that played at the stop ends (its length, or the host's stop) within
+    limit of it, and no play of the ring's (RING_PLAY) starts later than
+    limit after it (another vibration, a notification's, is noted). From
+    each START_VIBRATOR to its STOP_VIBRATOR the plays are the ring's, one
+    each RING_PERIOD_S (within RING_JITTER_S), at least two where it rang
+    for 4 s or more."""
+    problems: list[str] = []
+    notes: list[str] = []
+    events = sorted(telecom)
+    for i, (t, call, what) in enumerate(events):
+        nxt = next((u for u, _c, w in events[i + 1:] if w == "START"), end)
+        if what == "START":
+            stop = next((u for u, c, w in events[i + 1:] if w == "STOP" and c == call), None)
+            until = stop if stop is not None else nxt
+            plays = [(v, d, a) for v, d, a in vib if t - 0.5 <= v <= until and d > 0]
+            other = [(d, a) for _v, d, a in plays if (d, a) != RING_PLAY]
+            if other:
+                problems.append(f"{call} rang with plays other than {RING_PLAY}: {other[:4]}")
+            gaps = [round(b[0] - a[0], 3) for a, b in zip(plays, plays[1:])]
+            bad = [g for g in gaps if abs(g - RING_PERIOD_S) > RING_JITTER_S]
+            if bad:
+                problems.append(f"{call}: its plays {bad[:4]} s apart, not {RING_PERIOD_S} s")
+            if until - t >= 4 and len(plays) < 2:
+                problems.append(f"{call}: {len(plays)} plays in {until - t:.1f} s of ringing")
+            spread = f", {min(gaps):.3f} to {max(gaps):.3f} s apart" if gaps else ""
+            notes.append(f"{call} rang {until - t:.1f} s: {len(plays)} plays{spread}")
+            continue
+        # the vibration playing at the stop: the last play that started by
+        # the limit, until its length or the host's next stop
+        before = [(v, d) for v, d, _a in vib if v <= t + limit and d > 0]
+        ended = t
+        if before:
+            v0, d0 = before[-1]
+            stops = [v for v, d, _a in vib if v > v0 and d == 0]
+            length_end = v0 + d0 / 1000.0 if d0 != 0xFFFFFFFF else float("inf")
+            ended = min([length_end] + stops[:1])
+        after = [(round(v - t, 3), d, a) for v, d, a in vib if t + limit < v < nxt and d > 0]
+        ring_after = [x for x in after if (x[1], x[2]) == RING_PLAY]
+        if ended - t > limit:
+            problems.append(f"{call}: the host's vibration ended {1000 * (ended - t):.0f} ms after STOP_VIBRATOR")
+        if ring_after:
+            problems.append(f"{call}: {len(ring_after)} plays of the ring after STOP_VIBRATOR, the first "
+                            f"{ring_after[0][0]:.3f} s after it")
+        notes.append(f"{call} STOP_VIBRATOR: the host's vibration ended {1000 * (ended - t):+.0f} ms from it, "
+                     f"{len(ring_after)} ring plays over the next {nxt - t:.1f} s")
+        if len(after) != len(ring_after):
+            notes.append(f"{call}: other vibrations after it (s after, ms, amplitude): "
+                         f"{[x for x in after if (x[1], x[2]) != RING_PLAY][:4]}")
+    if not any(w == "STOP" for _t, _c, w in events):
+        problems.append("no STOP_VIBRATOR of Telecom's")
+    return problems, notes
+
+
+def ring_check(args, data: str) -> int:
+    """runtime-vm-darwin-ring: the ring's vibration ends with the ring"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                   "--vcpus", str(args.vcpus), "--host", "--vibrate", "--cellular"],
+                  os.path.join(args.scratch, "probe.err"))
+    guest = Guest(probe)
+
+    def call_state() -> int:
+        m = re.search(r"mCallState=(\d+)", guest.sh("dumpsys telephony.registry"))
+        return int(m.group(1)) if m else -1
+
+    def vibrating() -> str:
+        m = re.search(r"Vibrator Input Mapper:\n\s+Vibrating: (\w+)", guest.sh("dumpsys input"))
+        return m.group(1) if m else "(no Vibrator Input Mapper)"
+
+    still: list[str] = []  # the calls after which the keyboard's vibrator vibrated on
+
+    def ring(n: int, what: str) -> None:
+        """A simulated incoming call, its ring ended as `what` says; then
+        12 s of the host's vibrations (six of the ring's periods)"""
+        probe.call(f"incoming +1202555014{n}")
+        guest.wait(f"call {n} ringing", lambda: call_state() == 1, 60, 0.5)
+        if what == "unanswered":
+            # the modem's caller gives up after 30 s
+            guest.wait(f"call {n} missed", lambda: call_state() == 0, 60, 1)
+        else:
+            time.sleep(5)
+            if what == "silenced":
+                guest.sh("input keyevent KEYCODE_VOLUME_DOWN")
+                time.sleep(4)
+                key = "KEYCODE_ENDCALL"
+            else:
+                key = "KEYCODE_CALL" if what == "answered" else "KEYCODE_ENDCALL"
+            guest.sh(f"input keyevent {key}")
+            if what == "answered":
+                guest.wait(f"call {n} active", lambda: call_state() == 2, 30, 0.5)
+                time.sleep(3)
+                guest.sh("input keyevent KEYCODE_ENDCALL")
+            guest.wait(f"call {n} ended", lambda: call_state() == 0, 30, 0.5)
+        log(f"call {n}: {what}")
+        time.sleep(3)
+        state = vibrating()
+        if state != "false":
+            still.append(f"call {n} ({what}): 3 s after its end the keyboard's vibrator is vibrating: {state}")
+            log(still[-1])
+        time.sleep(9)
+
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        log(f"boot completed (state RUNNING) {time.monotonic() - t0:.0f} s after the start")
+        guest.boot(600)
+        guest.wait("the voice service", lambda: "mVoiceRegState=0(IN_SERVICE)" in guest.sh(
+            "dumpsys telephony.registry"), 300, 3)
+        guest.wait("vibrate_input_devices 1 (the runtime's guest setting)",
+                   lambda: guest.sh("settings get system vibrate_input_devices").strip() == "1", 180, 3)
+        guest.wait("the runtime's reader of Telecom's log",
+                   lambda: any("android: ring vibration: Telecom's log read" in line
+                               for line in runtime_log_lines(logs)), 180, 1)
+        time.sleep(20)  # the boot's own work settles
+        offset, rtt = clock_offset(guest)
+        log(f"the guest's realtime is the host's {1000 * offset:+.1f} ms (read in {1000 * rtt:.1f} ms)")
+        if rtt > 0.02:
+            raise Failure(f"the guest's clock read in {1000 * rtt:.1f} ms at best")
+        for n, what in enumerate(("answered", "rejected", "silenced", "unanswered"), start=1):
+            ring(n, what)
+        end = time.time()
+        offset2, rtt2 = clock_offset(guest)
+        log(f"the guest's realtime is the host's {1000 * offset2:+.1f} ms at the end (read in {1000 * rtt2:.1f} ms)")
+        logcat = guest.sh("logcat -d -v epoch -b main,system -s Telecom:I", timeout=120)
+        telecom = telecom_vibrator(logcat, (offset + offset2) / 2)
+        with probe.lock:
+            vib = host_vibrations(probe.events)
+        problems, notes = ring_verdict(telecom, vib, end)
+        problems = still + problems
+        for line in notes:
+            log(line)
+        if len([e for e in telecom if e[2] == "STOP"]) != 4:
+            problems.append(f"{len([e for e in telecom if e[2] == 'STOP'])} STOP_VIBRATORs of Telecom's, not 4")
+        lines = runtime_log_lines(logs)
+        silenced = sum("android: ring vibration: the guest's input-device vibrators silenced" in x for x in lines)
+        failed = [x for x in lines if "android: ring vibration: the silence failed" in x]
+        log(f"the runtime silenced the input devices {silenced} times; {len(failed)} silences failed")
+        if failed:
+            problems.append(f"the runtime's silence failed: {failed[0]}")
+        if problems:
+            raise Failure("; ".join(problems))
+        reply = probe.call("stop 30000", timeout=60)
+        log(f"stop: {reply}")
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", required=True)
@@ -1942,6 +2205,7 @@ def main() -> int:
     ap.add_argument("--profile-apk", default="", help="runtime-vm-darwin-files-profile's checks with this APK")
     ap.add_argument("--pause", type=float, default=0, help="runtime-vm-darwin-pause's checks, paused this long (s)")
     ap.add_argument("--snapshots", action="store_true", help="runtime-vm-darwin-snapshots' checks")
+    ap.add_argument("--ring", action="store_true", help="runtime-vm-darwin-ring's checks")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -1963,6 +2227,8 @@ def main() -> int:
         return pause_check(args, data)
     if args.snapshots:
         return snapshots_check(args, data)
+    if args.ring:
+        return ring_check(args, data)
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],

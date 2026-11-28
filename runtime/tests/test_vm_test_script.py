@@ -46,6 +46,13 @@ on a stand-in probe and guest with a simulated clock:
     and its devices in dumpsys media.camera of an AIDL and of 33's HIDL
     provider.
 
+  - ring_verdict() (runtime-vm-darwin-ring): a ring that ends with the
+    host's stop right after Telecom's STOP_VIBRATOR passes, as does a stop
+    in the ring's off step; plays of the ring after it, a stop 300 ms
+    late, a play of another length, a gap off the 2 s period and no
+    STOP_VIBRATOR fail; Telecom's lines of logcat -v epoch and the probe's
+    vibrate lines as the check reads them.
+
 Works in $VAN_TEST_SCRATCH (or a temporary directory).
 """
 from __future__ import annotations
@@ -518,6 +525,51 @@ def older_levels() -> None:
     check(vt.provider_devices(CAMERA_DUMPSYS_33, "internal/1") is None, "a provider the dump does not have")
 
 
+def ring_verdicts() -> None:
+    """ring_verdict(): a ring of 1 s plays every 2 s that ends with the
+    host's stop right after STOP_VIBRATOR passes; the loop that plays on
+    after it (the guest before the runtime's silence), a stop 300 ms late,
+    another play's length, a gap off the period and no STOP_VIBRATOR fail;
+    a later notification's vibration is noted, not a problem; Telecom's
+    lines of logcat -v epoch moved by the clock's offset"""
+    ring = [(100.0 + 2 * i, 1000, 255) for i in range(4)]  # 100, 102, 104, 106
+    # the ring stops at 106.5 mid-play: the host's stop 40 ms later
+    telecom = [(99.9, "TC@1", "START"), (106.5, "TC@1", "STOP")]
+    problems, notes = vt.ring_verdict(telecom, ring + [(106.54, 0, 0), (110.0, 350, 255)], 120.0)
+    check(problems == [], f"a ring that ends with its stop passes ({problems})")
+    check(any("other vibrations" in n for n in notes), f"a later notification is noted ({notes})")
+    # the loop plays on after the stop
+    loop = ring + [(100.0 + 2 * i, 1000, 255) for i in range(4, 10)]
+    problems, _ = vt.ring_verdict(telecom, loop, 120.0)
+    check(any("plays of the ring after STOP_VIBRATOR" in p for p in problems), f"the loop fails ({problems})")
+    check(any("ended 500 ms after" in p for p in problems), f"its play at the stop ends by its length ({problems})")
+    # a stop 300 ms late; the ring's play at the stop's moment within 100 ms
+    problems, _ = vt.ring_verdict(telecom, ring + [(106.8, 0, 0)], 120.0)
+    check(any("ended 300 ms after" in p for p in problems), f"a late stop fails ({problems})")
+    # a stop in the off step (the last play ended at 107): nothing to stop
+    problems, _ = vt.ring_verdict([(99.9, "TC@1", "START"), (107.5, "TC@1", "STOP")], ring, 120.0)
+    check(problems == [], f"a stop in the off step passes ({problems})")
+    # another length, a gap off the period
+    problems, _ = vt.ring_verdict(telecom, [(100.0, 1000, 255), (102.0, 500, 255), (104.5, 1000, 255),
+                                            (106.54, 0, 0)], 120.0)
+    check(any("plays other than" in p for p in problems) and any("apart" in p for p in problems),
+          f"a play of another length and a gap off the period fail ({problems})")
+    problems, _ = vt.ring_verdict([(99.9, "TC@1", "START")], ring, 120.0)
+    check(any("no STOP_VIBRATOR" in p for p in problems), f"no stop fails ({problems})")
+    # the lines as the image logs them, the guest's clock 0.25 s ahead
+    lc = ("         1795834837.028   614  2554 I Telecom : Event: RecordEntry TC@1: START_VIBRATOR, "
+          "hasVibrator=true: ICSBC.oSC@AMQ\n"
+          "         1795834840.000   614  2554 I Telecom : Event: RecordEntry TC@1: STOP_RINGER, null: x\n"
+          "         1795834842.346   614  1303 I Telecom : Event: RecordEntry TC@1: STOP_VIBRATOR, null: TSI@APE\n"
+          "         1795834842.400   614  1303 I Other   : Event: RecordEntry TC@1: STOP_VIBRATOR, null\n")
+    got = vt.telecom_vibrator(lc, 0.25)
+    check([(round(t, 3), c, w) for t, c, w in got] == [(1795834836.778, "TC@1", "START"),
+                                                        (1795834842.096, "TC@1", "STOP")], f"Telecom's lines ({got})")
+    got = vt.host_vibrations(["host vibrate 1000 255 real 1795834838116", "host audio 0 1 48000 2",
+                              "host vibrate 0 0 real 1795834842120"])
+    check(got == [(1795834838.116, 1000, 255), (1795834842.12, 0, 0)], f"the probe's vibrate lines ({got})")
+
+
 def main() -> int:
     older_levels()
     probe_ends()
@@ -572,6 +624,7 @@ def main() -> int:
     check("not 512" in got[0] and got[1] >= vt.SETTLE_S, f"RAM that stays fails after the settle ({got!r})")
     host_offs()
     keyboards()
+    ring_verdicts()
     if failures:
         print(f"{failures} failed", file=sys.stderr)
         return 1
