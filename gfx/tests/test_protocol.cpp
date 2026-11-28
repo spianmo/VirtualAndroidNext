@@ -2067,10 +2067,12 @@ float calibrate(Conn& c, std::chrono::milliseconds target)
 
 // The gate on a guest connection: the probe's context once a render thread
 // showed the display; while closed no render thread decodes (a round trip
-// of the guest's waits), the library's readback and upload are refused and
-// counted, a close waits for a batch inside and is bounded, a close waits
-// for a draw the GPU still runs (the probe's drain), an open lets the
-// guest's commands through. Hosts other than Apple's have no gate: refused.
+// of the guest's waits, a host composition), the library's readback and
+// upload are refused and counted, a close waits for a batch inside and is
+// bounded, a composition in a batch inside is composed and posted before
+// the close returns, a close waits for a draw the GPU still runs (the
+// probe's drain), an open lets the guest's commands through. Hosts other
+// than Apple's have no gate: refused.
 TEST(gpu_pause)
 {
     REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state && g_api.set_gpu_lost_callback);
@@ -2135,6 +2137,49 @@ TEST(gpu_pause)
     CHECK(near(px(green, kW, kW / 2, kH / 2), 0, 255, 0));
     CHECK(g_api.read_screen(rgba.data(), rgba.size(), &w, &h) == 0);
 
+    // host composition (patches/0004, apple/0004): a guest's rcCompose while
+    // closed waits at the gate with its render thread (nothing composed, no
+    // frame); after the open the post worker composes and the composed
+    // target is posted
+    const uint32_t target = a->gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(target);
+    GuestPipe ref_target;
+    REQUIRE(ref_target.connect("refcount") && ref_target.write_all(&target, 4));
+    ComposeLayerWire layer{};
+    layer.cb_handle = a->cb;
+    layer.compose_mode = 2;  // DEVICE
+    layer.frame[2] = static_cast<int32_t>(kW);
+    layer.frame[3] = static_cast<int32_t>(kH);
+    layer.crop[2] = static_cast<float>(kW);
+    layer.crop[3] = static_cast<float>(kH);
+    layer.blend_mode = 1;  // NONE
+    layer.alpha = 1.0f;
+    const std::vector<uint8_t> composition = compose_v2(target, {layer}, 1);
+    CHECK(g_api.set_gpu_paused(1, 2000) == 0);
+    uint64_t frames0 = frame_count();
+    std::atomic<int32_t> composed{-1};
+    std::thread composer([&] {
+        try {
+            composed.store(compose(a->gl, OP_rcCompose, composition));
+        } catch (const gfx_test::Abort&) {
+        }
+    });
+    std::this_thread::sleep_for(500ms);
+    st = gpu_state();
+    std::printf("closed: a composition %s, %u waiting at the gate, %u inside, frames %llu -> %llu\n",
+                composed.load() == -1 ? "waits" : "ANSWERED", st.held, st.busy,
+                static_cast<unsigned long long>(frames0), static_cast<unsigned long long>(frame_count()));
+    CHECK(composed.load() == -1);
+    CHECK(st.held >= 1 && st.busy == 0);
+    CHECK(frame_count() == frames0);
+    CHECK(g_api.set_gpu_paused(0, 0) == 0);
+    composer.join();
+    CHECK(composed.load() == 1);
+    CHECK(frame_after(frames0, 10s));
+    const std::vector<uint8_t> composed_green = a->gl.read_color_buffer(target, kW, kH);
+    CHECK(near(px(composed_green, kW, kW / 2, kH / 2), 0, 255, 0));
+    CHECK(last_frame() == composed_green);
+
     // a batch inside (a client wait for a slow draw's fence) is waited for,
     // and no longer than the bound
     const float n = calibrate(*a, 250ms);
@@ -2165,6 +2210,70 @@ TEST(gpu_pause)
     CHECK(destroy_sync(a->gl, s) == 0);
     CHECK(gpu_state().lost == 0);
 
+    // a host composition in the batch that a close finds inside (rcCompose
+    // behind a client wait, in one write; the wait's fence is a clear of
+    // A's that the GPU runs after a slow draw of another connection's, B,
+    // which is no layer): the post worker composes for the render thread
+    // inside the gate, and the close returns 0 once the batch, its
+    // composition and the post of the composed target ended
+    std::unique_ptr<Conn> b = open_conn(puid, kW, kH);
+    slow_draw(*b, n);
+    (void)b->gl.renderer_version();  // decoded: B's draw is on the GPU
+    a->gl.clear(0.0f, 0.0f, 1.0f);
+    CHECK(a->gl.call(OP_rcFlushWindowColorBuffer, {a->surf}, true) == 0);
+    const uint64_t s3 = create_sync(a->gl, false, false);
+    REQUIRE(s3);
+    {
+        Packet wait(OP_rcClientWaitSyncKHR);
+        wait.u64(s3).i32(EGL_SYNC_FLUSH_COMMANDS_BIT_KHR).u64(20000000000ull);
+        Packet comp(OP_rcCompose);
+        comp.u32(static_cast<uint32_t>(composition.size()))
+            .in(composition.data(), static_cast<uint32_t>(composition.size()));
+        std::vector<uint8_t> both = wait.data();
+        const std::vector<uint8_t>& second = comp.data();
+        both.insert(both.end(), second.begin(), second.end());
+        REQUIRE(a->pipe.write_all(both.data(), both.size()));
+    }
+    std::this_thread::sleep_for(50ms);
+    uint64_t surface0 = 0;
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        surface0 = g_surfaces.frame;
+    }
+    t0 = std::chrono::steady_clock::now();
+    CHECK(g_api.set_gpu_paused(1, 10000) == 0);
+    std::printf("close with a composition in the batch inside: %lld ms\n",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - t0)
+                                           .count()));
+    CHECK(gpu_state().last_close_quiet == 1);
+    // both answered before the close returned (the replies wait in the pipe)
+    CHECK(static_cast<int32_t>(a->gl.u32()) == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(static_cast<int32_t>(a->gl.u32()) == 1);
+    CHECK(g_api.set_gpu_paused(0, 0) == 0);
+    // the composed target's surface (blitted by the post on the render
+    // thread inside; the frame loop's readback for present is refused
+    // while the gate is closed, the surface is not)
+    {
+        std::unique_lock lock(g_surfaces.mu);
+        CHECK(g_surfaces.cv.wait_for(lock, 10s, [&] { return g_surfaces.frame > surface0; }));
+    }
+    const std::vector<uint8_t> composed_blue = a->gl.read_color_buffer(target, kW, kH);
+    CHECK(near(px(composed_blue, kW, kW / 2, kH / 2), 0, 0, 255));
+    {
+        std::lock_guard lock(g_surfaces.mu);
+        CHECK(g_surfaces.rgba == composed_blue);
+    }
+    CHECK(destroy_sync(a->gl, s3) == 0);
+    CHECK(b->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+    b->ref.close();
+    b->pipe.close();
+    {
+        const VanGfxGpuState gs = gpu_state();
+        if (gs.lost) std::printf("the GPU context is lost: %s\n", gs.reason);
+        CHECK(gs.lost == 0);
+    }
+
     // a slow draw committed (flushed, its fence made) and nothing inside
     // the gate: the close returns only once the GPU finished it (the
     // probe's clear and glFinish after it on the display's queue), and its
@@ -2184,6 +2293,7 @@ TEST(gpu_pause)
     CHECK(destroy_sync(a->gl, s2) == 0);
 
     CHECK(a->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+    ref_target.close();
     a->ref.close();
     a->pipe.close();
     proc.close();
@@ -2194,15 +2304,19 @@ TEST(gpu_pause)
 constexpr uint32_t OP_rcWaitSyncKHR = 10036;  // renderControl.in: (sync, flags), no reply
 
 // A guest's GPU work as Android's: A draws, fences its draw (rcCreateSyncKHR)
-// and posts; B waits on the GPU for A's latest fence (rcWaitSyncKHR:
-// glWaitSync, as the translator waits for an EGL image's fence) and draws.
-// A command buffer of A's that Metal refuses loses its fence's signal, and
-// B's next buffer then waits for it forever.
+// and posts, every other round through host composition (with
+// `composition` set: rcCompose of its color buffer into a target, which the
+// post worker composes and the renderer posts) instead of rcFBPost; B waits
+// on the GPU for A's latest fence (rcWaitSyncKHR: glWaitSync, as the
+// translator waits for an EGL image's fence) and draws. A command buffer of
+// A's that Metal refuses loses its fence's signal, and B's next buffer then
+// waits for it forever.
 struct GpuLoad {
     std::unique_ptr<Conn> a, b;
+    std::vector<uint8_t> composition;
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> fence{0};
-    std::atomic<uint64_t> a_rounds{0}, b_rounds{0};
+    std::atomic<uint64_t> a_rounds{0}, b_rounds{0}, composed{0}, compose_failed{0};
     std::atomic<bool> failed{false};
     std::thread ta, tb;
 
@@ -2215,7 +2329,15 @@ struct GpuLoad {
                     slow_draw(*a, 4);
                     const uint64_t s = create_sync(a->gl, false, false);
                     fence.store(s);
-                    a->gl.call(OP_rcFBPost, {a->cb}, false);
+                    if (!composition.empty() && a_rounds.load() % 2) {
+                        if (compose(a->gl, OP_rcCompose, composition) == 1) {
+                            composed.fetch_add(1);
+                        } else {
+                            compose_failed.fetch_add(1);
+                        }
+                    } else {
+                        a->gl.call(OP_rcFBPost, {a->cb}, false);
+                    }
                     if (last) destroy_sync(a->gl, last);
                     last = s;
                     a_rounds.fetch_add(1);
@@ -2267,9 +2389,10 @@ bool rounds_grow(const GpuLoad& load, std::chrono::milliseconds timeout)
 // refuses its command buffers (MTLCommandBufferErrorNotPermitted). Without
 // the gate the guest's GL work reaches Metal while refused; with the gate
 // closed first nothing does, through five background stays of the guest's
-// GPU load above (fences and GPU waits across connections), and afterwards
-// no command buffer failed, the GPU context is not lost, fences signal and
-// draws land.
+// GPU load above (fences and GPU waits across connections, host
+// composition's posts: no composition while closed), and afterwards no
+// command buffer failed, the GPU context is not lost, compositions went on
+// and none failed, fences signal and draws land.
 TEST(gpu_refusal)
 {
     REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state);
@@ -2280,6 +2403,21 @@ TEST(gpu_refusal)
     GpuLoad load;
     load.a = open_conn(puid, kW, kH);
     load.b = open_conn(puid, 64, 64);
+    // A's host composition: its color buffer as one device layer of a target
+    const uint32_t target = load.a->gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(target);
+    GuestPipe ref_target;
+    REQUIRE(ref_target.connect("refcount") && ref_target.write_all(&target, 4));
+    ComposeLayerWire layer{};
+    layer.cb_handle = load.a->cb;
+    layer.compose_mode = 2;  // DEVICE
+    layer.frame[2] = static_cast<int32_t>(kW);
+    layer.frame[3] = static_cast<int32_t>(kH);
+    layer.crop[2] = static_cast<float>(kW);
+    layer.crop[3] = static_cast<float>(kH);
+    layer.blend_mode = 1;  // NONE
+    layer.alpha = 1.0f;
+    load.composition = compose_v2(target, {layer}, 1);
 
     // the gate open: draws reach Metal while it refuses (draws and
     // flushes only: no fence of them is waited for)
@@ -2313,8 +2451,10 @@ TEST(gpu_refusal)
         van_mtl_refuse_set(VAN_MTL_ERROR_NOT_PERMITTED, 0);
         std::this_thread::sleep_for(100ms);
         const uint64_t r1 = load.rounds();
+        const uint64_t c1 = load.composed.load();
         std::this_thread::sleep_for(900ms);
         const uint64_t r2 = load.rounds();
+        const uint64_t c2 = load.composed.load();
         uint64_t refused2 = 0, failed2 = 0;
         van_mtl_refuse_counts(&refused2, &failed2);
         // active again: Metal takes buffers, then the gate opens
@@ -2322,16 +2462,25 @@ TEST(gpu_refusal)
         CHECK(!gate || g_api.set_gpu_paused(0, 0) == 0);
         const bool grew = rounds_grow(load, 10s);
         std::printf("cycle %d: closed in %lld ms, %llu buffers refused in the background, guest rounds %llu -> %llu "
-                    "while closed, %s after the open\n",
+                    "(compositions %llu -> %llu) while closed, %s after the open\n",
                     cycle, close_ms, static_cast<unsigned long long>(refused2 - refused1),
                     static_cast<unsigned long long>(r1), static_cast<unsigned long long>(r2),
+                    static_cast<unsigned long long>(c1), static_cast<unsigned long long>(c2),
                     grew ? "going on" : "STALLED");
         CHECK(refused2 == refused1);
         CHECK(r2 == r1);
+        CHECK(c2 == c1);
         CHECK(grew);
     }
     load.join();
     CHECK(!load.failed.load());
+    // host composition went on through the stays: composed and posted,
+    // none failed
+    std::printf("host compositions: %llu composed and posted, %llu failed\n",
+                static_cast<unsigned long long>(load.composed.load()),
+                static_cast<unsigned long long>(load.compose_failed.load()));
+    CHECK(load.composed.load() >= 10);
+    CHECK(load.compose_failed.load() == 0);
     // the GPU after the stays: a fence signals, a clear lands
     Conn& a = *load.a;
     if (gpu_state().lost) {
@@ -2362,6 +2511,7 @@ TEST(gpu_refusal)
     CHECK(g_fence_errors.load() == 0);
     CHECK(st.closes == 5);
 
+    ref_target.close();
     for (Conn* c : {load.a.get(), load.b.get()}) {
         CHECK(c->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
         c->ref.close();
