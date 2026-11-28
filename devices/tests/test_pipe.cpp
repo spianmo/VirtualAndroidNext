@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -145,6 +146,42 @@ const AndroidPipeFuncs kHostDriven = {
     HostDrivenService::poll, HostDrivenService::wake_on, nullptr,           nullptr,
 };
 
+// A test service that records the buffers each send and recv got (recv
+// fills them with 0x5a).
+struct CountingService {
+    static inline std::vector<std::vector<size_t>> sends, recvs;
+    static void* init(void* hwpipe, void*, const char*) { return hwpipe; }
+    static void close(void*) {}
+    static int send(void*, const AndroidPipeBuffer* b, int n)
+    {
+        std::vector<size_t> sizes;
+        int t = 0;
+        for (int i = 0; i < n; i++) {
+            sizes.push_back(b[i].size);
+            t += static_cast<int>(b[i].size);
+        }
+        sends.push_back(sizes);
+        return t;
+    }
+    static int recv(void*, AndroidPipeBuffer* b, int n)
+    {
+        std::vector<size_t> sizes;
+        int t = 0;
+        for (int i = 0; i < n; i++) {
+            sizes.push_back(b[i].size);
+            std::memset(b[i].data, 0x5a, b[i].size);
+            t += static_cast<int>(b[i].size);
+        }
+        recvs.push_back(sizes);
+        return t;
+    }
+    static unsigned poll(void*) { return PIPE_POLL_IN | PIPE_POLL_OUT; }
+    static void wake_on(void*, int) {}
+};
+const AndroidPipeFuncs kCounting = {
+    CountingService::init, CountingService::close, CountingService::send, CountingService::recv,
+    CountingService::poll, CountingService::wake_on, nullptr, nullptr,
+};
 struct Rig {
     FakeGuest g{8 << 20};
     IrqController irqs;
@@ -156,6 +193,7 @@ struct Rig {
         irqs.configure(kLine, IrqTrigger::Level);
         irqs.unmask(kLine);
         core.add_type("hostdriven", nullptr, &kHostDriven);
+        core.add_type("counting", nullptr, &kCounting);
     }
 };
 
@@ -224,6 +262,59 @@ TEST(scatter_gather_and_call)
     rig.g.memory.read(out1, got, 5);
     rig.g.memory.read(out2, got + 5, 4);
     CHECK(std::memcmp(got, "abcdefghi", 9) == 0);
+}
+
+// A transfer's buffers whose host memory is contiguous reach the service as
+// one buffer (the driver passes up to 336 pages); a CALL's two parts stay
+// apart, and a bad buffer in either part fails the command before the
+// service sees any of it.
+TEST(contiguous_buffers_reach_the_service_as_one)
+{
+    Rig rig;
+    REQUIRE(rig.guest.probe());
+    PipeDriver::Pipe p{};
+    REQUIRE(rig.guest.open(p) == 0);
+    int32_t consumed = 0;
+    CHECK(rig.guest.write_str(p, std::string("pipe:counting") + '\0', consumed) > 0);
+    CountingService::sends.clear();
+    CountingService::recvs.clear();
+
+    const uint64_t pages = rig.g.alloc(size_t{kMaxBuffers} * 4096, 4096);
+    std::vector<std::pair<uint64_t, uint32_t>> all;
+    for (uint32_t i = 0; i < kMaxBuffers; i++) all.emplace_back(pages + 4096 * i, 4096);
+    CHECK_EQ(rig.guest.rw(p, pipe_cmd::kWrite, all, consumed), static_cast<int32_t>(kMaxBuffers * 4096));
+    REQUIRE(CountingService::sends.size() == 1);
+    CHECK(CountingService::sends[0] == std::vector<size_t>{size_t{kMaxBuffers} * 4096});
+
+    // reads: two contiguous buffers and one after a gap
+    const std::vector<std::pair<uint64_t, uint32_t>> gap = {{pages, 4096}, {pages + 4096, 100}, {pages + 8192, 4096}};
+    CHECK_EQ(rig.guest.rw(p, pipe_cmd::kRead, gap, consumed), 4096 + 100 + 4096);
+    REQUIRE(CountingService::recvs.size() == 1);
+    CHECK((CountingService::recvs[0] == std::vector<size_t>{4196, 4096}));
+    CHECK_EQ(rig.g.get<uint8_t>(pages + 8192 + 4095), 0x5au);
+
+    // a call whose send part ends where its receive part starts
+    CHECK_EQ(rig.guest.rw(p, pipe_cmd::kCall, {{pages, 4096}, {pages + 4096, 4096}, {pages + 8192, 4096}}, consumed, 1),
+             0);
+    CHECK_EQ(consumed, 3 * 4096);
+    REQUIRE(CountingService::sends.size() == 2 && CountingService::recvs.size() == 2);
+    CHECK(CountingService::sends[1] == std::vector<size_t>{4096});
+    CHECK(CountingService::recvs[1] == std::vector<size_t>{8192});
+
+    // guest-contiguous pages in two host buffers stay two buffers
+    rig.g.add_ram(FakeGuest::kRamBase + (8 << 20), 1 << 20);
+    const uint64_t last = FakeGuest::kRamBase + (8 << 20) - 4096;
+    const bool host_contiguous = rig.g.host(last) + 4096 == rig.g.host(last + 4096);
+    CHECK_EQ(rig.guest.rw(p, pipe_cmd::kWrite, {{last, 4096}, {last + 4096, 4096}}, consumed), 8192);
+    REQUIRE(CountingService::sends.size() == 3);
+    CHECK(CountingService::sends[2].size() == (host_contiguous ? 1u : 2u));
+
+    // a bad buffer in the receive part: nothing sent, nothing received
+    CHECK_EQ(rig.guest.rw(p, pipe_cmd::kCall, {{pages, 4096}, {0x1000, 16}}, consumed, 1), PIPE_ERROR_INVAL);
+    CHECK_EQ(consumed, 0);
+    CHECK_EQ(rig.guest.rw(p, pipe_cmd::kRead, {{pages, 4096}, {pages + 4096, 0}}, consumed), PIPE_ERROR_INVAL);
+    CHECK(CountingService::sends.size() == 3 && CountingService::recvs.size() == 2);
+    CHECK_EQ(rig.guest.cmd(p, pipe_cmd::kClose), 0);
 }
 
 TEST(zero_service_and_unknown_services)

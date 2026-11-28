@@ -127,6 +127,40 @@ bool GuestMemory::host_ranges(uint64_t gpa, uint64_t len, bool for_write,
     return ok;
 }
 
+size_t GuestMemory::host_buffers(const uint64_t* gpas, const uint32_t* sizes, size_t count, bool for_write,
+                                 std::vector<HostRange>& out) const
+{
+    const size_t before = out.size();
+    std::shared_lock lock(mutex_);
+    long i = -1;
+    for (size_t k = 0; k < count; k++) {
+        const uint64_t gpa = gpas[k];
+        const uint64_t len = sizes[k];
+        // the previous buffer's region first: a transfer's pages are mostly in RAM
+        if (i < 0 || gpa < regions_[static_cast<size_t>(i)].gpa ||
+            gpa - regions_[static_cast<size_t>(i)].gpa >= regions_[static_cast<size_t>(i)].size) {
+            i = find_locked(gpa);
+        }
+        if (len == 0 || i < 0) {
+            out.resize(before);
+            return k;
+        }
+        const Region& r = regions_[static_cast<size_t>(i)];
+        const uint64_t off = gpa - r.gpa;
+        if ((for_write && r.access != Access::ReadWrite) || len > r.size - off) {
+            out.resize(before);
+            return k;
+        }
+        uint8_t* p = r.host + off;
+        if (out.size() > before && out.back().data + out.back().size == p) {
+            out.back().size += static_cast<size_t>(len);
+        } else {
+            out.push_back(HostRange{p, static_cast<size_t>(len)});
+        }
+    }
+    return count;
+}
+
 bool GuestMemory::read(uint64_t gpa, void* dst, size_t len) const
 {
     auto* d = static_cast<uint8_t*>(dst);

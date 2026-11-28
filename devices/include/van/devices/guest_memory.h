@@ -63,6 +63,15 @@ public:
     // unmapped or (for_write) read-only.
     bool host_ranges(uint64_t gpa, uint64_t len, bool for_write, std::vector<HostRange>& out) const;
 
+    // The host memory of `count` buffers (gpas[i], sizes[i]) at one lookup
+    // of the region set: each buffer must have a non-zero size and lie inside
+    // one region (writable when `for_write`); a buffer whose host memory
+    // continues the previous one's extends that range. Appends the ranges and
+    // returns `count`, or returns the index of the first buffer that fails,
+    // leaving `out` unchanged.
+    size_t host_buffers(const uint64_t* gpas, const uint32_t* sizes, size_t count, bool for_write,
+                        std::vector<HostRange>& out) const;
+
     bool read(uint64_t gpa, void* dst, size_t len) const;
     bool write(uint64_t gpa, const void* src, size_t len) const;
     bool fill(uint64_t gpa, uint8_t byte, size_t len) const;

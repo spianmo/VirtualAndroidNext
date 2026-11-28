@@ -161,36 +161,42 @@ void GoldfishPipe::do_rw(HwPipe& pipe, int32_t cmd)
     }
     memory_.read(cb + kRwPtrs, ptrs_.data(), count * sizeof(uint64_t));
     memory_.read(cb + rw_sizes(max), sizes_.data(), count * sizeof(uint32_t));
-    buffers_.clear();
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t* p = sizes_[i] ? memory_.host_pointer(ptrs_[i], sizes_[i], will_modify) : nullptr;
-        if (!p) {
-            log(LogLevel::GuestError, "goldfish_pipe", "bad buffer 0x%" PRIx64 "+%u", ptrs_[i], sizes_[i]);
-            memory_.store<int32_t>(cb + kRwConsumed, 0);
-            set_status(pipe, PIPE_ERROR_INVAL);
-            return;
-        }
-        buffers_.push_back(AndroidPipeBuffer{p, sizes_[i]});
-    }
 
     uint32_t read_index;
-    uint32_t send_count;
     if (is_call) {
         read_index = 0;
         memory_.load(cb + rw_read_index(max), read_index);
         read_index = std::min(read_index, count);
-        send_count = read_index;
     } else {
         read_index = will_modify ? 0 : count;
-        send_count = will_modify ? 0 : count;
     }
 
-    if (send_count) {
-        status = pipe.conn->send(buffers_.data(), static_cast<int>(send_count));
+    // The buffers to send [0, read_index) and to receive into the rest, each
+    // part looked up at once (a transfer is up to a page per buffer; pages
+    // whose host memory is contiguous become one buffer).
+    ranges_.clear();
+    size_t bad = memory_.host_buffers(ptrs_.data(), sizes_.data(), read_index, will_modify, ranges_);
+    const size_t send_ranges = ranges_.size();
+    if (bad == read_index) {
+        bad = memory_.host_buffers(ptrs_.data() + read_index, sizes_.data() + read_index, count - read_index,
+                                   will_modify, ranges_);
+        bad = bad == count - read_index ? count : read_index + bad;
+    }
+    if (bad != count) {
+        log(LogLevel::GuestError, "goldfish_pipe", "bad buffer 0x%" PRIx64 "+%u", ptrs_[bad], sizes_[bad]);
+        memory_.store<int32_t>(cb + kRwConsumed, 0);
+        set_status(pipe, PIPE_ERROR_INVAL);
+        return;
+    }
+    buffers_.clear();
+    for (const HostRange& r : ranges_) buffers_.push_back(AndroidPipeBuffer{r.data, r.size});
+
+    if (send_ranges) {
+        status = pipe.conn->send(buffers_.data(), static_cast<int>(send_ranges));
         if (status > 0) consumed += status;
     }
-    if (status >= 0 && read_index < count) {
-        status = pipe.conn->recv(buffers_.data() + read_index, static_cast<int>(count - read_index));
+    if (status >= 0 && send_ranges < buffers_.size()) {
+        status = pipe.conn->recv(buffers_.data() + send_ranges, static_cast<int>(buffers_.size() - send_ranges));
         if (status > 0) consumed += status;
     }
     if (is_call) {

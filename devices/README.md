@@ -354,7 +354,14 @@ memory the device does not own); the device calls it with its lock held.
   project's (aemu-compatible) ABI, so its services attach unchanged. Service
   callbacks run under the re-entrant pipe lock; `try_lock_for()` takes it
   within a time limit (polled; false while another thread holds it that
-  long), for a host that must not wait for a stuck callback.
+  long), for a host that must not wait for a stuck callback. A read, write
+  or call looks up its buffers (up to the driver's 336 pages) with one
+  `GuestMemory::host_buffers()` per part (a call's send part, then its
+  receive part); each buffer must lie in one region, and buffers whose host
+  memory continues the previous one's reach the service as one
+  `AndroidPipeBuffer` (never across a call's two parts); a bad buffer in
+  either part fails the command with `PIPE_ERROR_INVAL` before the service
+  sees any of it.
 - **goldfish_address_space**: blocks, handles, ping pages, and the
   emulator's host-memory sub-devices; `host_range(gpa, size)` for host
   accesses into the area (the renderer's DMA, the services' writes): the
