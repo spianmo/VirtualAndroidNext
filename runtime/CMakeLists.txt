@@ -1047,7 +1047,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
     # WebGPU in the guest's web views on ANGLE Metal's ES 3.0: a page's
     # adapter answered with the runtime's WebView command-line file
     # (ext.android.webview_webgpu=off), the file kept at the next start,
-    # removed with =on (and the page ends the app again), a user's file kept
+    # removed with =on (and the page ends the app again: WebView's abort,
+    # its process gone), the user's hand-written line kept with either value
     van_add_python_test(NAME runtime-vm-darwin-webview SUITE integration TIMEOUT 3600
         SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
