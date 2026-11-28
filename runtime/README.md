@@ -1542,7 +1542,7 @@ battery).
     loop's plays meanwhile are no call, and a play of another shape plays
     and ends the hold (it replaced the loop in the guest). 1 s after the
     stop (a vibration that comes in that time, a missed call's
-    notification's 0.4-0.5 s after the stop, ends the hold itself) the
+    notification's 0.4-0.8 s after the stop, ends the hold itself) the
     silence's thread vibrates the input devices once with one step of 1
     ms at amplitude 0 (`cmd vibrator_manager synced -f -d van-ring-end
     waveform -a 1 0`, as root before API 35), which replaces InputReader's
