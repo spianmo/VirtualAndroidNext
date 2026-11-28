@@ -1050,7 +1050,8 @@ probe's footprint falls by at least 512 MiB) and a start in the same
 process; every boot on all of its vCPUs (`--vcpus`, default the runtime's;
 the test runs with that default). `runtime-vm-test-script` (tooling) checks the script's frame
 windows, its reading of the search field, its retry rule and its end of a
-wait at once when the probe ended (a process that aborts) on stand-ins.
+wait at once when the probe ended (a process that aborts) or the run ended
+`FAILED` (with `van_vm_info.error`) on stand-ins.
 With `--host` the probe gives the guest a synthetic `van_vm_host` (Host
 bridges, below; with `--keyboard guest` its `keyboard` is the guest's),
 and the test also checks that the ranchu camera provider

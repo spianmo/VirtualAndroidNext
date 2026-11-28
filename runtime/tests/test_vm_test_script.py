@@ -30,7 +30,9 @@ on a stand-in probe and guest with a simulated clock:
   - a probe that ends (a process that aborts, as the app did when a
     kernel panic reached abort()): Probe.wait_state() and Guest.wait() fail
     within seconds with its exit status, not at their timeouts, and a state
-    among the probe's last lines still counts;
+    among the probe's last lines still counts; a run that ended FAILED (as
+    a GPU hang of another process ends it: the renderer's lost context)
+    while the probe lives: both fail within seconds with van_vm_info.error;
   - replies by sequence number (the probe's "bg" commands, as
     check_lanes() runs a push beside listings): a later command's reply
     that comes first is its own, the earlier one's is there once it came
@@ -406,6 +408,40 @@ def probe_ends() -> None:
     except vt.Failure as e:
         got = str(e)
     check(got == "3", f"a state among the last lines of a probe that ended counts ({got!r})")
+    probe.close()
+    error = "the renderer's GPU context was lost"
+    failing = "\n".join([
+        "import sys",
+        "print('ready', flush=True)",
+        "print('state 2 1', flush=True)",
+        "print('state 6 -1', flush=True)",
+        "for line in sys.stdin:",
+        "    seq, cmd = line.split()[:2]",
+        "    if cmd == 'quit':",
+        "        break",
+        f"    print('reply ' + seq + ' ok info state=6 adb=0 error={error.encode().hex()}', flush=True)",
+    ])
+    probe = vt.Probe([sys.executable, "-I", "-c", failing], err)
+    check(probe.replies.get(timeout=30) == "ready", "the failed run's stand-in started")
+    guest = vt.Guest(probe)
+    t0 = vt.time.monotonic()
+    try:
+        guest.wait("the launcher resumed", lambda: "com.android.launcher3/" in guest.resumed(), 60, 1)
+        got = "returned"
+    except vt.Failure as e:
+        got = str(e)
+    took = vt.time.monotonic() - t0
+    check(got == f"the guest failed: {error}" and took < 15,
+          f"Guest.wait() fails at once on a FAILED run, with its error ({got!r}, {took:.1f} s)")
+    t0 = vt.time.monotonic()
+    try:
+        probe.wait_state(3, 60)
+        got = "returned"
+    except vt.Failure as e:
+        got = str(e)
+    took = vt.time.monotonic() - t0
+    check(got == f"the guest failed: {error}" and took < 15,
+          f"wait_state() fails at once on a FAILED run, with its error ({got!r}, {took:.1f} s)")
     probe.close()
 
 

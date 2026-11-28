@@ -375,10 +375,24 @@ class Probe:
             states = self.states[-5:]
         return Failure(f"the probe ended with status {status} (states {states})")
 
+    def failed(self) -> Failure:
+        """The run's FAILED state with its reason (van_vm_info.error)"""
+        try:
+            info = self.info()
+            error = bytes.fromhex(info.get("error", "")).decode("utf-8", "replace")
+        except (Failure, ValueError) as e:
+            error = f"(no info: {e})"
+        return Failure(f"the guest failed: {error or '(no error)'}")
+
     def alive(self) -> None:
-        """A Failure at once when the probe ended"""
+        """A Failure at once when the probe ended or its run's latest state
+        is FAILED (nothing of the guest answers until a start)"""
         if self.ended.is_set():
             raise self.gone()
+        with self.lock:
+            failed = bool(self.states) and self.states[-1][1] == 6
+        if failed:
+            raise self.failed()
 
     def wait_state(self, state: int, timeout: float, after: float = 0.0) -> tuple[float, int, int]:
         deadline = time.monotonic() + timeout
@@ -393,7 +407,7 @@ class Probe:
             if ended:
                 raise self.gone()
             if bad:
-                raise Failure(f"the guest failed: {self.call('info')}")
+                raise self.failed()
             time.sleep(0.5)
         raise Failure(f"no state {state} in {timeout:.0f} s (states {self.states[-5:]})")
 
