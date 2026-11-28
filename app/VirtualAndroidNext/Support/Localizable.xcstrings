@@ -1768,6 +1768,17 @@
         }
       }
     },
+    "Android's graphics stopped working. Close the app and open it again to start Android." : {
+      "comment" : "Android failed: the renderer's GPU context was lost; the runtime's reason follows",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 的图形功能已停止工作。请关闭 App 并重新打开，以启动 Android。"
+          }
+        }
+      }
+    },
     "Android's notifications appear in this %@'s Notification Centre while Android's screen is not open, grouped by app; tapping one opens it in Android. For this, a helper app, VirtualAndroid notifications, is installed in Android and allowed to read its notifications: it has no icon on Android's home screen, but Android's Settings list it under Apps and Notification access. They arrive only while Android runs: iOS suspends this app in the background, and Android pauses soon after you leave it. Off: the helper is removed. Applies at once." : {
       "comment" : "Device features; the host device's model",
       "localizations" : {

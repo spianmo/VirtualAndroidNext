@@ -146,6 +146,10 @@ struct GuestFailure: Error, Equatable, Sendable {
         /// a vCPU did not leave the kernel on the stop request (and no
         /// kernel runs again in this process)
         case stuck
+        /// the renderer's GPU context was lost (iOS took the GPU from the
+        /// app): nothing draws again in this process, the app must be
+        /// opened again
+        case gpuLost
         /// the runtime has no network (a build without libslirp)
         case network
         /// another reason of the runtime's
@@ -187,6 +191,9 @@ struct GuestFailure: Error, Equatable, Sendable {
         if reason.contains("a vCPU did not leave the kernel") || starts("a kernel runs in this process") {
             return .stuck
         }
+        // the run a lost GPU context ended, and every later start in the
+        // process (runtime/README.md, The in-process guest)
+        if starts("the renderer's GPU context was lost") { return .gpuLost }
         if reason.contains("too little for a guest") || starts("cannot reserve the window", "mapping RAM failed",
                                                              "mem= leaves no RAM") { return .memory }
         if starts("the display "), reason.contains(" cannot start") { return .display }
@@ -259,6 +266,10 @@ struct GuestFailure: Error, Equatable, Sendable {
         case .stuck:
             String(localized: "Android did not stop. Close the app and open it again before the next start.",
                    bundle: bundle, locale: locale, comment: "Android failed; the runtime's reason follows")
+        case .gpuLost:
+            String(localized: "Android's graphics stopped working. Close the app and open it again to start Android.",
+                   bundle: bundle, locale: locale,
+                   comment: "Android failed: the renderer's GPU context was lost; the runtime's reason follows")
         case .network:
             String(localized: "This build has no network for Android. Turn off Wi-Fi network in Device features.",
                    bundle: bundle, locale: locale, comment: "Android's start failed; the runtime's reason follows")

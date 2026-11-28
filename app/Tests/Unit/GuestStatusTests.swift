@@ -102,6 +102,9 @@ final class GuestStatusTests: XCTestCase {
             ("the kernel panicked: Oops; a vCPU did not leave the kernel on the stop request", .stuck),
             ("the kernel's fatal end: x; a vCPU did not leave the kernel on the stop request", .stuck),
             ("a kernel runs in this process", .stuck),
+            // the run a lost GPU context ended, and a later start in the process
+            ("the renderer's GPU context was lost (the probe's context reports a reset: glGetGraphicsResetStatusEXT "
+             + "0x8255 (unknown)); Android cannot draw again in this process: open the app again", .gpuLost),
             ("network: this build has no network (libslirp)", .network),
             ("/data/instance/options: the kernel's command line cannot carry this path", .other),
             ("console port x has an endpoint", .other),
@@ -128,6 +131,11 @@ final class GuestStatusTests: XCTestCase {
         // a start after a vCPU that did not stop: the advice to reopen the app
         XCTAssertEqual(GuestFailure(runtime: "a kernel runs in this process").title(bundle: enB, locale: en),
                        "Android did not stop. Close the app and open it again before the next start.")
+        // a lost GPU context: the advice to reopen the app, in both languages
+        let lost = GuestFailure(runtime: "the renderer's GPU context was lost (x); Android cannot draw again")
+        XCTAssertEqual(lost.title(bundle: enB, locale: en),
+                       "Android's graphics stopped working. Close the app and open it again to start Android.")
+        XCTAssertEqual(lost.title(bundle: zhB, locale: zh), "Android 的图形功能已停止工作。请关闭 App 并重新打开，以启动 Android。")
         XCTAssertEqual(GuestFailure(runtime: kernel + ": bridge ABI 3, this host's is 4").title(bundle: zhB, locale: zh),
                        GuestFailure(.kernelLoad).title(bundle: zhB, locale: zh))
         // van_vm_set_host's refusals: a build without a network is its own kind

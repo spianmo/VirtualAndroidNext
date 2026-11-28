@@ -267,6 +267,9 @@ final class GuestSession: ObservableObject {
     let adbNetwork = GuestAdbNetwork()
     /// The guest's pause in the background (GuestPause.swift)
     let pause: GuestPauseController
+    /// The renderer's GPU gate, closed while the app is not active
+    /// (GuestGpuGate.swift)
+    let gpu: GuestGpuGate
 
     /// The display; one attached is shown the last frame at once (the guest
     /// screen opened again while the guest posts nothing)
@@ -281,6 +284,7 @@ final class GuestSession: ObservableObject {
 #if canImport(VanVM)
     private var sink: VMPeripheralSink?
     private var pauser: VMPauser?
+    private var gpuPauser: VMGpuPauser?
 #endif
     // a start's instance is being prepared (no boot yet), and a stop was
     // asked for meanwhile
@@ -309,6 +313,9 @@ final class GuestSession: ObservableObject {
     // display attached later and for the return from the background (whether
     // the display was shown it); and a clear asked for in the background
     private var foreground = true
+    // and only while the scene is active (not under Control Center or on
+    // the way to the background): the renderer's GPU gate is closed then
+    private var active = true
     private var last: SendableSurface?
     private var lastShown = true
     private var clearHeld = false
@@ -328,13 +335,18 @@ final class GuestSession: ObservableObject {
         return false
     }
 
-    init(pause: GuestPauseController = GuestPauseController()) {
+    init(pause: GuestPauseController = GuestPauseController(), gpu: GuestGpuGate = GuestGpuGate()) {
         let bridges = GuestBridges()
         self.bridges = bridges
         self.pause = pause
+        self.gpu = gpu
         box = CallbackBox(bridges: bridges)
         box.session = self
         pause.onLog = { [weak self] line in self?.log(line) }
+        gpu.onLog = { [weak self] line in self?.log(line) }
+        // iOS: the gate follows UIKit's notifications, the background's
+        // handler waiting for its close
+        gpu.observe()
         pause.onChange = { [weak self] on in
             guard let self else { return }
             self.paused = on
@@ -387,11 +399,14 @@ final class GuestSession: ObservableObject {
         adbNetwork.setRunning(phase == .running && !paused)
     }
 
-    /// The app's scene phase: the frames and the host bridges follow the
-    /// foreground (setForeground()), and the guest pauses 2 s into the
-    /// background and resumes when the app is active again (GuestPause)
+    /// The app's scene phase: the host bridges follow the foreground
+    /// (setForeground()), frames are presented only while it is active
+    /// (setActive()), and the guest pauses 2 s into the background and
+    /// resumes when the app is active again (GuestPause). The renderer's
+    /// GPU gate follows UIKit's own notifications (GuestGpuGate.observe()).
     func scenePhase(_ phase: GuestAppPhase) {
         setForeground(phase != .background)
+        setActive(phase == .active)
         pause.phaseChanged(phase)
     }
 
@@ -524,6 +539,9 @@ final class GuestSession: ObservableObject {
                 let p = VMPauser(vm.pointer)
                 pauser = p
                 pause.attach(p)
+                let g = VMGpuPauser(vm.pointer)
+                gpuPauser = g
+                gpu.attach(g)
             }
             adbNetwork.attach(vm)
         }
@@ -643,6 +661,9 @@ final class GuestSession: ObservableObject {
         pauser?.invalidate()
         pauser = nil
         pause.attach(nil)
+        gpuPauser?.invalidate()
+        gpuPauser = nil
+        gpu.attach(nil)
         van_vm_destroy(handle.pointer)
         vm = nil
     }
@@ -1005,7 +1026,7 @@ final class GuestSession: ObservableObject {
         if isActive || framesHeld > 0 {
             log("back in the foreground: \(framesHeld) frames came in the background, none presented")
         }
-        if clearHeld {
+        if clearHeld, active {
             clearHeld = false
             display?.clear()
         }
@@ -1018,9 +1039,23 @@ final class GuestSession: ObservableObject {
         showLast()
     }
 
-    /// The last frame to the display, unless it was shown it (foreground only)
+    /// The scene active (true) or not: frames are presented only while it
+    /// is; on return the last one that came is shown
+    func setActive(_ on: Bool) {
+        guard on != active else { return }
+        active = on
+        guard on, foreground else { return }
+        if clearHeld {
+            clearHeld = false
+            display?.clear()
+        }
+        showLast()
+    }
+
+    /// The last frame to the display, unless it was shown it (foreground
+    /// and active only)
     private func showLast() {
-        guard foreground, !lastShown, let l = last, let display else { return }
+        guard foreground, active, !lastShown, let l = last, let display else { return }
         lastShown = true
         display.show(l.surface)
     }
@@ -1035,7 +1070,7 @@ final class GuestSession: ObservableObject {
 
     private func clearDisplay() {
         keep(nil)
-        if foreground { display?.clear() } else { clearHeld = true }
+        if foreground, active { display?.clear() } else { clearHeld = true }
     }
 
     fileprivate func show(_ s: SendableSurface) {
@@ -1043,11 +1078,10 @@ final class GuestSession: ObservableObject {
         if !presentedSinceStart { presentedSinceStart = true }
         displaySize = CGSize(width: s.width, height: s.height)
         keep(s)
-        guard foreground, let display else {
-            if !foreground {
-                framesHeld += 1
-                clearHeld = false
-            }
+        guard foreground, active, let display else {
+            // a newer frame than a held clear: the frame on return
+            if !foreground || !active { clearHeld = false }
+            if !foreground { framesHeld += 1 }
             return
         }
         lastShown = true
