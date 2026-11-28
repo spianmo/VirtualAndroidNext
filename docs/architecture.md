@@ -299,7 +299,10 @@ README) on macOS 26 and on an iPhone (iOS 27.2).
   saved network joined again where validation had disabled it and the
   join changes nothing else of it), with the host's vibration
   Settings.System `vibrate_input_devices` 1 and the keyboard haptics
-  overlay (a resource overlay of LatinIME, in the guest's data); on a boot
+  overlay (a resource overlay of LatinIME, in the guest's data); with
+  the app's Web views switch (`ext.android.webview_webgpu`) WebView's
+  command-line file with WebGPU off where WebView 145 reads it, its own
+  file removed once the switch is off; on a boot
   that names them the display cutout's two emulation overlays
   (`com.android.internal.display.cutout.emulation.emu01`,
   `com.android.systemui.emulation.pixel_8_pro`), enabled early in it, at

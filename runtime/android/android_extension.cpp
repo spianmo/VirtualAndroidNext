@@ -20,6 +20,9 @@
 //   sensors_min_period   fastest sensor report period in ms (default 10)
 //   sim                  on: the modem's virtual SIM (its virtual network,
 //                        mobile data on eth0); off (default): no SIM card
+//   webview_webgpu       off: WebGPU off in the guest's web views (WebView's
+//                        command-line file written where it has an effect);
+//                        on: the runtime's file removed; absent: neither
 //
 // Runs: the pipe services belong to one run (a Runtime: from init to its
 // stop; destroyed at the next init, when that run's board is gone). The
@@ -60,7 +63,10 @@
 // Wi-Fi's access point has an uplink, or the virtual SIM has its mobile
 // data), then Settings.System vibrate_input_devices 1 where the host
 // vibrates, each where the guest's data never had it
-// (guest_settings_for(), ensure_guest_setting()); with the Wi-Fi's uplink
+// (guest_settings_for(), ensure_guest_setting()); with webview_webgpu,
+// WebView's command-line file written where the guest has none and it has
+// an effect (off) or the runtime's removed (on) (ensure_webview_webgpu());
+// with the Wi-Fi's uplink
 // and the mode 0, the Wi-Fi's saved network joined again where its
 // validation disabled it and the join changes nothing else of it
 // (rejoin_wifi_if_disabled()); then, where
@@ -449,6 +455,9 @@ struct State {
     // init): the settings it keeps, whether it sees to the Wi-Fi's saved
     // network and to the keyboard haptics overlay
     std::vector<van::runtime::android::GuestSettingSpec> settings;
+    // WebGPU in the guest's web views (ext.android.webview_webgpu): unset,
+    // the file neither written nor removed
+    std::optional<van::runtime::android::WebViewWebGpu> webview_webgpu;
     bool wifi_rejoin = false;
     bool haptics_overlay = false;
     std::thread settings_thread;
@@ -610,6 +619,45 @@ void rejoin_wifi(Runtime* rt, State* s, const GuestShell& shell, const PortalMod
     }
 }
 
+// WebView's command-line file up to kSettingTries tries, kSettingRetry apart
+void webview_webgpu(Runtime* rt, State* s, const GuestShell& shell)
+{
+    namespace ga = van::runtime::android;
+    using Outcome = ga::GuestWebView::Outcome;
+    const char* file = ga::kWebViewCommandLine;
+    const ga::WebViewWebGpu want = *s->webview_webgpu;
+    const auto r = ga::keep_webview_webgpu(
+        shell, want, kSettingTries, [s] { return settings_pause(s, kSettingRetry); },
+        [rt, s](int n, const ga::GuestWebView& f) {
+            if (!s->settings_cancel.load()) rt->log("android: guest WebView: try %d: %s", n, f.detail.c_str());
+        });
+    switch (r.outcome) {
+    case Outcome::Written:
+        rt->log("android: guest WebView: %s written (%s; %s is older than %u: WebGPU off in web views)", file,
+                ga::kWebViewNoWebGpu, r.detail.c_str(), ga::kWebViewFixedMajor);
+        break;
+    case Outcome::Kept:
+        rt->log("android: guest WebView: %s has the runtime's line (%s), kept", file, ga::kWebViewNoWebGpu);
+        break;
+    case Outcome::KeptOther:
+        rt->log("android: guest WebView: %s is not the runtime's (%s), kept as it is", file, r.detail.c_str());
+        break;
+    case Outcome::Removed:
+        rt->log("android: guest WebView: the runtime's %s removed (WebGPU in web views as WebView has it)", file);
+        break;
+    case Outcome::Absent:
+        rt->log("android: guest WebView: no %s, nothing to remove", file);
+        break;
+    case Outcome::Skipped:
+        rt->log("android: guest WebView: %s not written: %s", file, r.detail.c_str());
+        break;
+    case Outcome::Failed:
+        if (!s->settings_cancel.load())
+            rt->log("android: guest WebView: %s: nothing done after %d tries", file, kSettingTries);
+        break;
+    }
+}
+
 // The overlay up to kSettingTries tries, kSettingRetry apart; once a try
 // sent the install, the later ones enable the overlay they find disabled
 void haptics_overlay(Runtime* rt, State* s, const GuestShell& shell)
@@ -652,10 +700,10 @@ void haptics_overlay(Runtime* rt, State* s, const GuestShell& shell)
         rt->log("android: guest overlay %s: not installed after %d tries", name, kSettingTries);
 }
 
-// On its own thread, after the boot completed: the settings, the Wi-Fi's
-// saved network, then the overlay, through the guest's adbd where the
-// guest's data calls for them (guest_adb.h); bounded, cancelled by the
-// run's stop
+// On its own thread, after the boot completed: the settings, WebView's
+// command-line file, the Wi-Fi's saved network, then the overlay, through
+// the guest's adbd where the guest's data calls for them (guest_adb.h);
+// bounded, cancelled by the run's stop
 void guest_settings_job(Runtime* rt, State* s)
 {
     auto* vsock = rt->board().vsock();
@@ -669,6 +717,7 @@ void guest_settings_job(Runtime* rt, State* s)
                                                   why);
     };
     const PortalMode mode = keep_settings(rt, s, shell);
+    if (s->webview_webgpu && !s->settings_cancel.load()) webview_webgpu(rt, s, shell);
     if (s->wifi_rejoin && !s->settings_cancel.load()) rejoin_wifi(rt, s, shell, mode);
     if (s->haptics_overlay && !s->settings_cancel.load()) haptics_overlay(rt, s, shell);
 }
@@ -677,7 +726,7 @@ void guest_settings_job(Runtime* rt, State* s)
 // settings' thread, started from the device models' event loop
 void start_guest_settings(Runtime& rt)
 {
-    if (!g || g->settings.empty()) return;
+    if (!g || (g->settings.empty() && !g->webview_webgpu)) return;
     Runtime* r = &rt;
     State* s = g;
     rt.loop().post([r, s] {
@@ -2291,6 +2340,14 @@ bool android_init(Runtime& rt, std::string* error)
             return false;
         }
         g->sim = *v == "on";
+    }
+    if (const auto* v = option(rt, "webview_webgpu")) {
+        if (*v != "on" && *v != "off") {
+            if (error) *error = "android: webview_webgpu is on or off";
+            return false;
+        }
+        g->webview_webgpu = *v == "off" ? van::runtime::android::WebViewWebGpu::Off
+                                        : van::runtime::android::WebViewWebGpu::On;
     }
     if (const auto* v = option(rt, "screenshot")) g->screenshot = *v;
     if (const auto* v = option(rt, "screenshot_period")) {
