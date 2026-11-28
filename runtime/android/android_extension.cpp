@@ -368,6 +368,7 @@ struct Process {
     void* vib_opaque = nullptr;
     vmh::Vibrator vibrator;
     uint64_t vib_calls = 0;  // this run's
+    uint64_t vib_hold = 0;   // the number of the vibrator's last hold (RingEnd)
     // the guest's keyboard for every run (set_keyboard()), and the worker
     // of the run in progress that applies it: from the end of an init that
     // succeeded to the run's stop (or stop_host_peripherals() of a run that
@@ -420,6 +421,18 @@ Process& proc()
     return *p;
 }
 
+// The ring's end (ring_vibration.h, RingHolds; runtime/README.md, Host
+// bridges: the ring's end): the holds of the host's vibration and their
+// silences, under mu
+struct RingEnd {
+    std::mutex mu;
+    std::condition_variable cv;
+    van::runtime::android::RingHolds holds;
+    // the silence in progress is not wanted: set where its hold ends
+    // otherwise, cleared as the silence's thread takes the next
+    std::atomic<bool> abort{false};
+};
+
 // One run's: its options and its screenshot thread
 struct State {
     Runtime* rt = nullptr;
@@ -458,10 +471,13 @@ struct State {
     // the host takes them
     std::thread requests_thread;
     std::atomic<bool> requests_cancel{false};
-    // the ring's vibration (ring_vibration.h), read once the boot
-    // completed while the host vibrates
+    // the ring's vibration (ring_vibration.h): Telecom's lines read on
+    // ring_thread once the boot completed while the host vibrates, the
+    // holds' silences sent on ring_silence_thread
     std::thread ring_thread;
+    std::thread ring_silence_thread;
     std::atomic<bool> ring_cancel{false};
+    RingEnd ring;
     // the boot's default overlays, the display cutout (guest_cutout.h; set at init)
     cutout::Decision cutout;
     std::string cutout_record;    // <instance>/guest-cutout
@@ -492,18 +508,32 @@ uint64_t now_ms()
 
 // ---- vibration (the host's vibrate()) ----
 
+void ring_replaced(uint64_t hold);
+
 // A rumble of the guest's keyboard, on the device models' event loop: to
 // the host while the run forwards them
 void deliver_rumble(Runtime* rt, const van::devices::virtio::InputRumble& r, uint64_t at_ms)
 {
     Process& p = proc();
-    std::lock_guard lock(p.vib_mu);
-    if (!p.vib_forwarding) return;
-    const std::optional<vmh::Vibrator::Call> c = p.vibrator.rumble(r, at_ms);
-    if (!c) return;
-    p.vib_calls++;
-    rt->debug("android: host vibrate %u ms, amplitude %u", c->duration_ms, c->amplitude);
-    p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
+    uint64_t replaced = 0;
+    {
+        std::lock_guard lock(p.vib_mu);
+        if (!p.vib_forwarding) return;
+        const uint64_t before = p.vibrator.replaced();
+        const std::optional<vmh::Vibrator::Call> c = p.vibrator.rumble(r, at_ms);
+        if (p.vibrator.replaced() != before) {
+            replaced = p.vib_hold;
+            rt->log("android: ring vibration: the host's vibration released (a vibration of another shape replaced "
+                    "the ring's; %llu plays held back this run)",
+                    static_cast<unsigned long long>(p.vibrator.held_plays()));
+        }
+        if (c) {
+            p.vib_calls++;
+            rt->debug("android: host vibrate %u ms, amplitude %u", c->duration_ms, c->amplitude);
+            p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
+        }
+    }
+    if (replaced) ring_replaced(replaced);
 }
 
 // ---- the guest changes (guest_adb.h: the settings, the Wi-Fi, the overlay) ----
@@ -802,70 +832,257 @@ constexpr auto kRingOpen = std::chrono::seconds(60);
 constexpr auto kRingIdle = std::chrono::milliseconds(250);
 constexpr auto kRingRetry = std::chrono::seconds(5);
 constexpr auto kRingRetryMax = std::chrono::seconds(60);
-// the silence: a try of at most 10 s, 3 tries a second apart
+// the root's check before API 35: tries of at most 60 s, kRingRetry apart
+// and doubling
+constexpr auto kRingRootTimeout = std::chrono::seconds(60);
+constexpr int kRingRootTries = 5;
+// the silence: sent this long after the stop (a vibration that comes
+// meanwhile, the missed call's notification's, replaces the ring's loop
+// itself and ends the hold, and the silence is not sent), then tries of at
+// most 10 s, a second apart (RingHolds: 3 that count, at most 20; a
+// paused guest answers none, the next try waits for the resume)
+constexpr auto kSilenceDelay = std::chrono::seconds(1);
 constexpr auto kSilenceTimeout = std::chrono::seconds(10);
 constexpr auto kSilenceRetry = std::chrono::seconds(1);
-constexpr int kSilenceTries = 3;
+// the silence's thread: woken by a hold, a resume and the stop, else once
+// a second
+constexpr auto kSilenceSlice = std::chrono::seconds(1);
 
 // On the device models' event loop, at Telecom's stop of a call's ring
-// (at_ms): the host's vibration held, a vibration not yet at its end
-// stopped
-void hold_vibration(Runtime* rt, uint64_t at_ms, const std::string& call)
+// (at_ms; the hold's number): the host's vibration held, a vibration not
+// yet at its end stopped; no hold where a vibration of another shape
+// replaced the ring's loop already
+void hold_vibration(Runtime* rt, uint64_t at_ms, uint64_t hold, const std::string& call)
 {
     Process& p = proc();
-    std::lock_guard lock(p.vib_mu);
-    const std::optional<vmh::Vibrator::Call> c = p.vibrator.hold(at_ms);
-    const bool stop = c && p.vib_forwarding;
-    rt->log("android: ring vibration: %s stopped ringing, the host's vibration held%s", call.c_str(),
-            stop ? " (the one playing stopped)" : "");
-    if (!stop) return;
-    p.vib_calls++;
-    p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
+    bool replaced = false;
+    {
+        std::lock_guard lock(p.vib_mu);
+        p.vib_hold = hold;
+        const uint64_t before = p.vibrator.replaced();
+        const std::optional<vmh::Vibrator::Call> c = p.vibrator.hold(at_ms);
+        replaced = p.vibrator.replaced() != before;
+        const bool stop = c && p.vib_forwarding;
+        if (replaced) {
+            rt->log("android: ring vibration: %s stopped ringing; a vibration of another shape replaced the ring's "
+                    "already, the host's vibration not held",
+                    call.c_str());
+        } else {
+            rt->log("android: ring vibration: %s stopped ringing, the host's vibration held%s", call.c_str(),
+                    stop ? " (the one playing stopped)" : "");
+        }
+        if (stop) {
+            p.vib_calls++;
+            p.vib_fn(p.vib_opaque, c->duration_ms, c->amplitude);
+        }
+    }
+    if (replaced) ring_replaced(hold);
 }
 
 // On the device models' event loop: the guest's plays reach the host again
-void release_vibration(Runtime* rt, const char* why)
+// once the hold's silence was sent (or failed)
+void release_vibration(Runtime* rt, uint64_t hold, const char* why)
 {
     Process& p = proc();
     std::lock_guard lock(p.vib_mu);
-    if (!p.vibrator.held()) return;
+    if (!p.vibrator.held() || p.vib_hold != hold) return;
     p.vibrator.release();
     rt->log("android: ring vibration: the host's vibration released (%s; %llu plays held back this run)", why,
             static_cast<unsigned long long>(p.vibrator.held_plays()));
 }
 
-// After a stop: the input devices' vibrators silenced (the ring's loop
-// replaced), up to kSilenceTries tries of the command where it did not run;
-// then the host's vibration released, also when it failed (the guest's
-// ring may then vibrate on, logged)
-void silence_ring(Runtime* rt, State* s, van::devices::virtio::VirtioVsock& vsock, const std::string& command)
+// On the device models' event loop: a call rings (at_ms), which ends a hold
+void ring_started(Runtime* rt, uint64_t at_ms)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.vib_mu);
+    const bool held = p.vibrator.held();
+    p.vibrator.ring(at_ms);
+    if (held)
+        rt->log("android: ring vibration: the host's vibration released (a call rings; %llu plays held back this run)",
+                static_cast<unsigned long long>(p.vibrator.held_plays()));
+}
+
+// On the device models' event loop: a vibration of another shape than the
+// ring's replaced hold's loop in the guest (vm_host.h, Vibrator::hold()):
+// the hold ends, its silence not sent, or cancelled, where it was not yet
+// done
+void ring_replaced(uint64_t hold)
+{
+    if (!g) return;
+    RingEnd& r = g->ring;
+    {
+        std::lock_guard lock(r.mu);
+        if (!r.holds.replaced(hold)) return;
+        r.abort.store(true);
+    }
+    r.cv.notify_all();
+}
+
+// A pause or resume of the guest (the runtime's pause handler)
+void ring_paused(State* s, bool paused)
+{
+    RingEnd& r = s->ring;
+    {
+        std::lock_guard lock(r.mu);
+        r.holds.pause(paused);
+    }
+    r.cv.notify_all();
+}
+
+// On the reader's thread (it must not block): Telecom's start or stop of a
+// call's ring. A stop while no hold is in effect holds the host's
+// vibration at once, its silence due on the silence's thread; a start
+// ends a hold (the next call's ring replaces the loop)
+void ring_event(Runtime* rt, State* s, const van::runtime::android::RingLine& l)
+{
+    RingEnd& r = s->ring;
+    const uint64_t at = now_ms();
+    if (l.event == van::runtime::android::RingEvent::Stop) {
+        uint64_t hold = 0;
+        {
+            std::lock_guard lock(r.mu);
+            hold = r.holds.stop(l.call);
+        }
+        if (!hold) return;
+        r.cv.notify_all();
+        rt->loop().post([rt, at, hold, call = l.call] { hold_vibration(rt, at, hold, call); });
+        return;
+    }
+    {
+        std::lock_guard lock(r.mu);
+        if (r.holds.start()) r.abort.store(true);
+    }
+    r.cv.notify_all();
+    rt->log("android: ring vibration: %s rings", l.call.c_str());
+    rt->loop().post([rt, at] { ring_started(rt, at); });
+}
+
+// A hold's silence, kSilenceDelay after the stop: the input devices'
+// vibrators silenced (the ring's loop replaced), up to RingHolds::kTries
+// tries that count; then the host's vibration released, also when it
+// failed (the guest's ring may then vibrate on, logged). Not sent, or
+// cancelled, once the hold ended otherwise.
+void silence_ring(Runtime* rt, State* s, van::devices::virtio::VirtioVsock& vsock, const std::string& command,
+                  const van::runtime::android::RingHolds::Due& due)
 {
     namespace a = van::runtime::android;
-    const uint64_t t0 = now_ms();
+    RingEnd& r = s->ring;
+    const uint64_t n = due.hold;
+    const auto at = std::chrono::steady_clock::now() + kSilenceDelay;
+    // the guest's pauses from the hold on (its silence was taken at once)
+    uint64_t pauses0 = 0;
+    {
+        std::unique_lock lock(r.mu);
+        pauses0 = r.holds.pauses();
+        r.cv.wait_until(lock, at, [&] { return !r.holds.wanted(n); });
+    }
+    uint64_t t0 = 0;
+    int tries = 0;
     bool ok = false;
     std::string why, out;
-    for (int t = 1; t <= kSilenceTries && !s->ring_cancel.load(); t++) {
+    for (int counted = 0; counted < a::RingHolds::kTries && tries < a::RingHolds::kTriesMax;) {
+        uint64_t pauses = 0;
+        {
+            std::unique_lock lock(r.mu);
+            while (r.holds.wanted(n) && r.holds.paused()) r.cv.wait_for(lock, kSilenceSlice);
+            if (!r.holds.wanted(n)) break;
+            pauses = r.holds.pauses();
+        }
+        if (!tries) t0 = now_ms();
+        tries++;
         out.clear();
-        ok = a::guest_shell(vsock, rt->config().adb_port, command, kSilenceTimeout, s->ring_cancel, &out, &why);
+        ok = a::guest_shell(vsock, rt->config().adb_port, command, kSilenceTimeout, r.abort, &out, &why);
         if (ok) break;
-        std::unique_lock lock(s->mu);
-        if (s->cv.wait_for(lock, kSilenceRetry, [s] { return s->ring_cancel.load(); })) break;
+        std::unique_lock lock(r.mu);
+        if (r.holds.counts(pauses)) counted++;
+        if (r.cv.wait_for(lock, kSilenceRetry, [&] { return !r.holds.wanted(n); })) break;
     }
     // the command says nothing when the service took the vibration
     const size_t end = out.find_first_of("\r\n");
     const std::string said = out.substr(0, std::min<size_t>(end, 200));
-    if (ok && said.empty()) {
-        rt->log("android: ring vibration: the guest's input-device vibrators silenced in %llu ms",
-                static_cast<unsigned long long>(now_ms() - t0));
-    } else {
-        rt->log("android: ring vibration: the silence failed (%s): the guest's ring may vibrate on",
-                ok ? ("it said: " + said).c_str() : why.c_str());
+    const bool silenced = ok && said.empty();
+    bool in_effect = false;
+    std::string ended;
+    uint64_t paused = 0;
+    {
+        std::lock_guard lock(r.mu);
+        in_effect = r.holds.finish(n);
+        ended = r.holds.ended();
+        paused = r.holds.pauses() - pauses0;
     }
-    rt->loop().post([rt, ok] { release_vibration(rt, ok ? "silenced" : "the silence failed"); });
+    if (!in_effect) {
+        rt->log("android: ring vibration: %s: the silence %s (%s)", due.call.c_str(),
+                !tries ? "not sent" : ok ? "done after the hold's end" : "cancelled", ended.c_str());
+        return;
+    }
+    if (silenced) {
+        rt->log("android: ring vibration: the guest's input-device vibrators silenced in %llu ms (tries %d, the "
+                "guest's pauses since the stop %llu)",
+                static_cast<unsigned long long>(now_ms() - t0), tries, static_cast<unsigned long long>(paused));
+    } else {
+        rt->log("android: ring vibration: the silence failed (%s; tries %d, the guest's pauses since the stop "
+                "%llu): the guest's ring may vibrate on",
+                ok ? ("it said: " + said).c_str() : why.c_str(), tries, static_cast<unsigned long long>(paused));
+    }
+    rt->loop().post([rt, n, silenced] { release_vibration(rt, n, silenced ? "silenced" : "the silence failed"); });
+}
+
+// On its own thread, from the reader's start to the run's stop: each
+// hold's silence once it is due
+void ring_silence_job(Runtime* rt, State* s, van::devices::virtio::VirtioVsock* vsock)
+{
+    const std::string command = van::runtime::android::ring_silence_command(rt->config().api_level);
+    RingEnd& r = s->ring;
+    for (;;) {
+        std::optional<van::runtime::android::RingHolds::Due> due;
+        {
+            std::unique_lock lock(r.mu);
+            while (!r.holds.stopped() && !(due = r.holds.take_due())) r.cv.wait_for(lock, kSilenceSlice);
+            if (!due) return;
+            r.abort.store(false);
+        }
+        silence_ring(rt, s, *vsock, command, *due);
+    }
+}
+
+// Waits d unless the ring's threads stop (false then)
+template <typename D>
+bool ring_pause(State* s, D d)
+{
+    std::unique_lock lock(s->mu);
+    s->cv.wait_for(lock, d, [s] { return s->ring_cancel.load(); });
+    return !s->ring_cancel.load();
+}
+
+// Before API 35 the silence runs as root: whether su gives it (a user
+// build, the Play Store images, has no su)
+bool ring_root(Runtime* rt, State* s, van::devices::virtio::VirtioVsock& vsock)
+{
+    namespace a = van::runtime::android;
+    std::string out, why;
+    auto retry = kRingRetry;
+    for (int t = 1; t <= kRingRootTries; t++) {
+        out.clear();
+        if (a::guest_shell(vsock, rt->config().adb_port, a::kRingRootCommand, kRingRootTimeout, s->ring_cancel, &out,
+                           &why)) {
+            if (a::ring_root_answer(out)) return true;
+            const size_t end = out.find_first_of("\r\n");
+            rt->log("android: ring vibration: not read: before API 35 the ring's end needs root, which this "
+                    "image does not give (su 0 said: %s)",
+                    out.substr(0, std::min<size_t>(end, 200)).c_str());
+            return false;
+        }
+        if (!ring_pause(s, retry)) return false;
+        retry = std::min(retry * 2, kRingRetryMax);
+    }
+    rt->log("android: ring vibration: not read: the check for root did not run (%s)", why.c_str());
+    return false;
 }
 
 // On its own thread, from the boot's completion to the run's stop:
-// Telecom's log stream, made again when it ends
+// Telecom's log stream, made again when it ends; the silences' thread
+// started with it
 void ring_vibration_job(Runtime* rt, State* s)
 {
     namespace a = van::runtime::android;
@@ -874,34 +1091,26 @@ void ring_vibration_job(Runtime* rt, State* s)
         rt->log("android: ring vibration: no vsock, Telecom's log not read");
         return;
     }
-    const std::string silence = a::ring_silence_command(rt->config().api_level);
+    if (a::ring_silence_needs_root(rt->config().api_level) && !ring_root(rt, s, *vsock)) return;
+    {
+        std::lock_guard lock(s->mu);
+        if (s->stopping) return;
+        s->ring_silence_thread = van::runtime::start_host_thread([rt, s, vsock] { ring_silence_job(rt, s, vsock); });
+    }
     auto retry = kRingRetry;
     for (unsigned connection = 1; !s->ring_cancel.load(); connection++) {
         a::RingStream stream;
         bool told = false;
         a::ShellStream opts;
         opts.open_timeout = kRingOpen;
+        // the lines' events only: the silence is sent on its own thread
         opts.on_output = [&](std::string_view piece) {
-            // a stop holds the host's vibration at once; a start after it
-            // (the next call's ring replaced the loop) needs no silence
-            bool silence_due = false;
             const std::vector<a::RingLine> lines = stream.feed(piece);
             if (!told && stream.ready()) {
                 told = true;
                 rt->log("android: ring vibration: Telecom's log read (connection %u)", connection);
             }
-            for (const a::RingLine& l : lines) {
-                if (l.event == a::RingEvent::Stop) {
-                    const uint64_t at = now_ms();
-                    rt->loop().post([rt, at, call = l.call] { hold_vibration(rt, at, call); });
-                    silence_due = true;
-                } else {
-                    silence_due = false;
-                    rt->log("android: ring vibration: %s rings", l.call.c_str());
-                    rt->loop().post([rt] { release_vibration(rt, "a call rings"); });
-                }
-            }
-            if (silence_due) silence_ring(rt, s, *vsock, silence);
+            for (const a::RingLine& l : lines) ring_event(rt, s, l);
         };
         opts.idle_slice = kRingIdle;
         std::string why;
@@ -913,8 +1122,7 @@ void ring_vibration_job(Runtime* rt, State* s)
         if (now_ms() - t0 >= 60000) retry = kRingRetry;
         rt->log("android: ring vibration: Telecom's log stream %u ended (%s); again in %lld s", connection,
                 ended ? "the command ended" : why.c_str(), static_cast<long long>(retry.count()));
-        std::unique_lock lock(s->mu);
-        if (s->cv.wait_for(lock, retry, [s] { return s->ring_cancel.load(); })) break;
+        if (!ring_pause(s, retry)) break;
         retry = std::min(retry * 2, kRingRetryMax);
     }
 }
@@ -2584,6 +2792,11 @@ bool android_start(Runtime& rt, std::string* error)
 {
     Process& p = proc();
     {
+        // the ring's silence waits for a paused guest
+        State* s = g;
+        rt.add_pause_handler([s](bool paused) { ring_paused(s, paused); });
+    }
+    {
         std::unique_lock lock(p.rt_mu);
         p.rt = &rt;
     }
@@ -2668,15 +2881,22 @@ void android_stop(Runtime& rt)
         g->ring_cancel.store(true);
     }
     g->cv.notify_all();
+    {
+        std::lock_guard lock(g->ring.mu);
+        g->ring.holds.stopping();
+        g->ring.abort.store(true);
+    }
+    g->ring.cv.notify_all();
     // the file operations end while the board's vsock is still there
     van::runtime::android::files::run_stopping();
     if (g->screenshot_thread.joinable()) g->screenshot_thread.join();
-    // the guest settings', the requests', the ring's and the cutout's threads wait for
+    // the guest settings', the requests', the ring's two and the cutout's threads wait for
     // the guest in slices that see the cancel (guest_adb.h), and the board,
     // whose vsock they use, is still there
     if (g->settings_thread.joinable()) g->settings_thread.join();
     if (g->requests_thread.joinable()) g->requests_thread.join();
     if (g->ring_thread.joinable()) g->ring_thread.join();
+    if (g->ring_silence_thread.joinable()) g->ring_silence_thread.join();
     if (g->cutout_thread.joinable()) g->cutout_thread.join();
     if (g->grow_thread.joinable()) g->grow_thread.join();
     {
