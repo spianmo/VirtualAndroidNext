@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "ring_vibration.h"
 
+#include <algorithm>
+
 namespace van::runtime::android {
 
 namespace {
@@ -10,17 +12,27 @@ constexpr std::string_view kEntry = "RecordEntry ";
 constexpr std::string_view kStart = "START_VIBRATOR";
 constexpr std::string_view kStop = "STOP_VIBRATOR";
 
-// The tag of a "-v tag" line ("<priority>/<tag padded>: <message>"): the
-// message after it, or none
+// The message of a "-v brief -v uid" line of the tag written by uid
+// 1000 ("<priority>/<tag padded>(<uid>:<pid>): <message>", the uid and
+// the pid right-aligned), or none
 std::optional<std::string_view> message_of(std::string_view text, std::string_view tag)
 {
     if (text.size() < 2 || text[1] != '/') return std::nullopt;
     text.remove_prefix(2);
     if (text.substr(0, tag.size()) != tag) return std::nullopt;
     text.remove_prefix(tag.size());
-    const size_t pad = text.find_first_not_of(' ');
-    if (pad == std::string_view::npos || text.substr(pad, 2) != ": ") return std::nullopt;
-    return text.substr(pad + 2);
+    const size_t open = text.find_first_not_of(' ');
+    if (open == std::string_view::npos || text[open] != '(') return std::nullopt;
+    text.remove_prefix(open + 1);
+    const size_t close = text.find("): ");
+    if (close == std::string_view::npos) return std::nullopt;
+    const std::string_view inside = text.substr(0, close);
+    const size_t colon = inside.find(':');
+    if (colon == std::string_view::npos) return std::nullopt;
+    std::string_view uid = inside.substr(0, colon);
+    uid.remove_prefix(std::min(uid.size(), uid.find_first_not_of(' ')));
+    if (uid != "1000" && uid != "system") return std::nullopt;
+    return text.substr(close + 3);
 }
 
 }  // namespace
@@ -74,7 +86,64 @@ std::string ring_silence_command(int api_level)
 {
     const std::string cmd =
         std::string("cmd vibrator_manager synced -f -d ") + kSilenceTag + " waveform -a 1 0";
-    return api_level >= 35 ? cmd : "su 0 " + cmd;
+    return ring_silence_needs_root(api_level) ? "su 0 " + cmd : cmd;
+}
+
+bool ring_silence_needs_root(int api_level) { return api_level < 35; }
+
+bool ring_root_answer(std::string_view output)
+{
+    while (!output.empty() && (output.back() == '\n' || output.back() == '\r' || output.back() == ' '))
+        output.remove_suffix(1);
+    return output == "0";
+}
+
+uint64_t RingHolds::stop(std::string_view call)
+{
+    if (stopping_ || held_) return 0;
+    held_ = true;
+    due_ = true;
+    call_ = std::string(call);
+    return ++hold_;
+}
+
+bool RingHolds::end(const char* why)
+{
+    if (!held_) return false;
+    held_ = false;
+    due_ = false;
+    ended_ = why;
+    return true;
+}
+
+bool RingHolds::start() { return end("a call rings"); }
+
+bool RingHolds::replaced(uint64_t n) { return hold_ == n && end("a vibration of another shape replaced the ring's"); }
+
+void RingHolds::pause(bool paused)
+{
+    if (paused && !paused_) pauses_++;
+    paused_ = paused;
+}
+
+bool RingHolds::stopping()
+{
+    stopping_ = true;
+    return end("the run stops");
+}
+
+std::optional<RingHolds::Due> RingHolds::take_due()
+{
+    if (!due_ || stopping_) return std::nullopt;
+    due_ = false;
+    return Due{hold_, call_};
+}
+
+bool RingHolds::finish(uint64_t n)
+{
+    if (!wanted(n)) return false;
+    held_ = false;
+    return true;
 }
 
 }  // namespace van::runtime::android
