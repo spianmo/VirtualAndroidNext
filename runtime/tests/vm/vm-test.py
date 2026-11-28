@@ -143,16 +143,19 @@ runtime's WebView command-line file (runtime/README.md, Guest settings):
 a fresh instance started with ext.android.webview_webgpu=off (the app's
 "Turn off WebGPU in web views" on) gets the file, its one line
 "virtualandroidnext --disable-features=WebGPUService", mode 644, and the
-runtime log says
-it was written; WebView Shell opens a page on the guest's own localhost
-(a secure context, served by toybox nc) that asks for a WebGPU adapter:
-the adapter is null and the app is alive 10 s later; the next start keeps
-the runtime's line (its log line); started with
-ext.android.webview_webgpu=on (the switch off) the runtime removes it and
-the same page ends WebView Shell's process again (WebView 145's
-gl_version_info.cc FATAL, SIGTRAP: the check needs that WebView on an ES
-3.0 host to prove anything, and fails otherwise); a file of the user's
-(another line) is kept as it is with the switch on, and said so.
+runtime log says it was written; WebView Shell opens a page on the
+guest's own localhost (a secure context, served by toybox nc) that asks
+for a WebGPU adapter: the adapter is null and the app is alive 10 s
+later; the next start keeps the runtime's line (its log line); started
+with ext.android.webview_webgpu=on (the switch off) the runtime removes it
+and the same page ends WebView Shell's process again: WebView 145's abort
+in the log (gl_version_info.cc's FATAL or the SIGTRAP in Chrome_InProcGp)
+and the process gone (the guest EGL's EGL_BAD_CONFIG refusal before it is
+logged, no verdict; an abort whose process stays fails; the check needs
+that WebView on an ES 3.0 host to prove anything, and fails otherwise); a
+file of the user's, the same switch written by hand with "_" for its
+first word, is kept as it is with the switch off and with it on, and
+said so.
 
 Every wait is bounded. Exit status 0 on success, 1 on a failed check, 2 on
 usage.
@@ -1819,15 +1822,36 @@ sleep 1
 WEBVIEW_FILE = "/data/local/tmp/webview-command-line"
 WEBVIEW_LINE = "virtualandroidnext --disable-features=WebGPUService"
 SHELL_PKG = "org.chromium.webview_shell"
-# what WebView 145 leaves when the page's adapter ends the app's process on
-# a guest whose GLES is 3.0 (gfx/README.md, ANGLE on Metal)
-WEBVIEW_CRASH = re.compile(r"gl_version_info\.cc|Fatal signal 5 \(SIGTRAP\)|EGL_BAD_CONFIG: no ES 3\.1")
+# WebView 145's abort when the page's adapter asks its in-process GPU
+# thread for ES 3.1 on a guest whose GLES is 3.0 (gfx/README.md, ANGLE on
+# Metal): the FATAL (Chromium's own line or debuggerd's abort message) and
+# the SIGTRAP in Chrome_InProcGp
+WEBVIEW_ABORT = re.compile(r"FATAL:\S*gl_version_info\.cc|Fatal signal 5 \(SIGTRAP\).*\(Chrome_InProcGp\)")
+# the guest EGL's refusal before it: logged, no verdict (a WebView with
+# M146's fix logs it too and gives the page no adapter)
+WEBVIEW_REFUSAL = re.compile(r"EGL_BAD_CONFIG: no ES 3\.1")
+
+
+def page_verdict(lines: list[str], alive: bool) -> str:
+    """load_webgpu_page()'s verdict of the log's lines and whether WebView
+    Shell's process is there: "crash" (WebView's abort and the process
+    gone), "aborting" (the abort, the process still there: debuggerd dumps
+    it, or it survived), "answered" (the page's adapter answered, the
+    process there), "gone" (answered, then the process gone without the
+    abort) or "" (nothing yet)"""
+    if any(WEBVIEW_ABORT.search(ln) for ln in lines):
+        return "aborting" if alive else "crash"
+    if any("VANTEST adapter=" in ln or "VANTEST error=" in ln for ln in lines):
+        return "answered" if alive else "gone"
+    return ""
 
 
 def load_webgpu_page(guest: Guest, label: str) -> tuple[bool, list[str]]:
     """The page loaded in WebView Shell: True when its WebView answered the
-    adapter (no crash, its process alive 10 s later), False when the app's
-    process died of WebView's abort; the log lines either way"""
+    adapter (no abort, its process there 10 s later), False when WebView
+    aborted and the app's process is gone; the log lines either way. A
+    Failure for an abort whose process stays (60 s after the line) or an
+    answer whose process went without one"""
     guest.sh("am force-stop " + SHELL_PKG + "; logcat -c; logcat -b crash -c")
     adb.push("127.0.0.1", guest.port(), WEBGPU_PAGE.encode(), "/data/local/tmp/vm-webgpu.html", 60)
     adb.push("127.0.0.1", guest.port(), PAGE_SERVER.encode(), "/data/local/tmp/vm-webgpu-server.sh", 60)
@@ -1848,19 +1872,19 @@ def load_webgpu_page(guest: Guest, label: str) -> tuple[bool, list[str]]:
         dump = guest.sh("logcat -d -v brief | grep -a -E 'VANTEST|gl_version_info|Fatal signal|EGL_BAD|WebGPU'"
                         " | grep -a -v -E 'crashpad|adbd'", timeout=60)
         lines[:] = [ln.strip() for ln in dump.splitlines() if ln.strip()]
-        if any(WEBVIEW_CRASH.search(ln) for ln in lines):
-            return "crash"
-        if any("VANTEST adapter=" in ln or "VANTEST error=" in ln for ln in lines):
-            return "answered"
-        return ""
-    got = guest.wait(f"{label}: the page's adapter or WebView's abort", outcome, 120, 2)
+        got = page_verdict(lines, bool(guest.sh("pidof " + SHELL_PKG).strip()))
+        if got == "aborting":
+            raise Failure("WebView's abort in the log, WebView Shell's process still there: "
+                          + next(ln for ln in lines if WEBVIEW_ABORT.search(ln))[:200])
+        return got
+    got = guest.wait(f"{label}: the page's adapter or WebView's abort with its process gone", outcome, 120, 2)
     if got == "answered":
         time.sleep(10)
-        if any(WEBVIEW_CRASH.search(ln) for ln in lines + guest.sh("logcat -d | grep -a -E 'gl_version_info|Fatal "
-                                                                     "signal'").splitlines()):
-            got = "crash"
-        elif not guest.sh("pidof " + SHELL_PKG).strip():
-            raise Failure(f"{label}: the page answered but WebView Shell is gone: {lines[-5:]}")
+        got = guest.wait(f"{label}: WebView Shell 10 s after the page's answer", outcome, 60, 2)
+    if got == "gone":
+        raise Failure(f"{label}: the page answered but WebView Shell is gone: {lines[-5:]}")
+    if any(WEBVIEW_REFUSAL.search(ln) for ln in lines):
+        log(f"{label}: the guest's EGL refused WebView's ES 3.1 context (EGL_BAD_CONFIG)")
     guest.sh("am force-stop " + SHELL_PKG + "; input keyevent KEYCODE_HOME")
     return got == "answered", lines
 
@@ -1958,13 +1982,16 @@ def webview_check(args, data: str) -> int:
         if alive:
             raise Failure("switch off: the page's adapter did not end the app: this WebView is not 145's or "
                           "this host's GLES is not 3.0, so the check proves nothing")
-        # a file of the user's: kept as it is with the switch on
-        own = "_ --enable-logging"
+        # a file of the user's, the same switch written by hand ("_" for
+        # the program's name): kept as it is with the switch off (never
+        # taken for the runtime's) and with the switch on
+        own = "_ --disable-features=WebGPUService"
         g.sh(f"echo '{own}' > {WEBVIEW_FILE} && sync")
-        g = boot("off", "user's file")
-        wait_line(g, f"{WEBVIEW_FILE} is not the runtime's (19 bytes: '{own}'), kept as it is", "user's file")
-        if g.sh(f"cat {WEBVIEW_FILE}") != own + "\n":
-            raise Failure(f"user's file: {WEBVIEW_FILE} is {g.sh(f'cat {WEBVIEW_FILE}')!r}")
+        for option, label in (("on", "user's file, switch off"), ("off", "user's file, switch on")):
+            g = boot(option, label)
+            wait_line(g, f"{WEBVIEW_FILE} is not the runtime's ({len(own) + 1} bytes: '{own}'), kept as it is", label)
+            if g.sh(f"cat {WEBVIEW_FILE}") != own + "\n":
+                raise Failure(f"{label}: {WEBVIEW_FILE} is {g.sh(f'cat {WEBVIEW_FILE}')!r}")
         assert probe
         probe.call("stop 60000", timeout=90)
         log("PASS")
