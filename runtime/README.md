@@ -901,14 +901,17 @@ go on the kernel's command line quoted, as van-run's.
   readback (`van_vm_read_screen()` fails), the host decoders' pictures are
   dropped (their uploads refused), and the call waits at most `timeout_ms`
   for what the GPU was given to finish: 0, `VAN_VM_GPU_E_BUSY` (closed,
-  the bound passed first) or `VAN_VM_GPU_E_NONE` (a renderer without the
-  gate: a host other than Apple's), with the reason. The guest runs on
+  the bound passed first) or `VAN_VM_GPU_E_NONE` (a renderer whose state
+  says it has no gate: a host other than Apple's; nothing paused, the
+  renderer not asked), with the reason. The guest runs on
   (its graphics wait: the guest's pipes fill and its writers wait). The
   gate holds across runs and before the renderer exists, which then
   starts with it closed (`runtime.log`: `android: the renderer starts
   with its GPU gate closed`). `van_vm_get_gpu_info()` gives whether it is
-  closed, its closes, the last close's time, the refused readbacks and
-  pictures, and a lost GPU context with its reason.
+  closed (or held for the renderer to come), its closes, the last close's
+  time, the refused readbacks and pictures, whether the renderer's probe
+  has its context (`probe`: without it the closes do not wait for the
+  GPU), and a lost GPU context with its reason.
 - A lost GPU context (the renderer's probe finds its context reset:
   ANGLE's Metal device lost, gfx/README.md, The GPU gate) cannot be
   restored in the process (the renderer is once per process): the
@@ -1091,7 +1094,8 @@ back after 2 s), even ones a background right after the foreground (0.4
 s, no pause); no command buffer reaches Metal in the background, none
 fails on the GPU, `runtime.log` has no `Failed to create EGL fence sync`,
 logcat no RenderThread crash, the crash buffer no new fatal signal, the
-GPU context is kept and the gate closed 10 times; then one command buffer
+GPU context is kept, the gate closed 10 times and the renderer's probe
+has its context (`probe=1`); then one command buffer
 that fails on the GPU ends the run `FAILED` with the lost GPU context's
 words and a later start is refused with them. `--no-gate` runs the stays
 without the gate: buffers reach Metal in the background and the check
@@ -1102,7 +1106,9 @@ the stand-in renderer: a pause before the renderer held and the renderer
 started with its gate closed, a resume, a close's bound and its reason
 (`VAN_VM_GPU_E_BUSY`), the state in `gpu_info()`, a lost GPU context to the
 run's log and the embedder once and in `gpu_lost()` for the rest of the
-process, and to the embedder again at a later run's start.
+process, and to the embedder again at a later run's start;
+`runtime-android-gpu-none` (unit) a renderer without the gate: never asked
+to close, a pause `VAN_VM_GPU_E_NONE` with that reason, nothing paused.
 `runtime-vm-run-end` (unit) checks how the boot thread ends a run: a
 halt, a reboot, a run the lost context ended, a stop meanwhile and a stuck
 vCPU with their states and errors.

@@ -633,7 +633,8 @@ int main(int argc, char** argv)
             van_vm_get_gpu_info(vm, &g);
             say("ok gpu paused=" + std::to_string(g.paused) + " lost=" + std::to_string(g.lost) +
                 " pauses=" + std::to_string(g.pauses) + " close_ms=" + std::to_string(g.close_ms) +
-                " refused=" + std::to_string(g.refused) + " reason=" + hex(g.reason, std::strlen(g.reason)));
+                " refused=" + std::to_string(g.refused) + " probe=" + std::to_string(g.probe) +
+                " reason=" + hex(g.reason, std::strlen(g.reason)));
         } else if (cmd == "cpu") {
             rusage ru{};
             getrusage(RUSAGE_SELF, &ru);

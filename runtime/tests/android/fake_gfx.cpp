@@ -119,6 +119,7 @@ __attribute__((visibility("default"))) int van_gfx_set_gpu_paused(int paused, ui
 {
     if (!g_state.inits || g_state.teardowns) return -1;
     g_state.gpu_calls++;
+    if (g_state.no_gate) return -1;
     g_state.gpu_timeout_ms = timeout_ms;
     if (paused && !g_state.gpu_closed) g_state.gpu_closes++;
     g_state.gpu_closed = paused != 0;
@@ -131,7 +132,8 @@ __attribute__((visibility("default"))) int van_gfx_get_gpu_state(VanGfxGpuState*
     const uint32_t size = state->struct_size;
     std::memset(state, 0, sizeof(*state));
     state->struct_size = size;
-    state->gate = 1;
+    state->gate = g_state.no_gate ? 0 : 1;
+    state->probe = g_state.no_gate ? 0 : 1;
     state->closed = g_state.gpu_closed ? 1 : 0;
     state->closes = g_state.gpu_closes;
     state->last_close_ms = 7;

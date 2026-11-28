@@ -807,6 +807,7 @@ VAN_VM_EXPORT int van_vm_get_gpu_info(van_vm* vm, van_vm_gpu_info* info)
     info->lost = g.lost ? 1 : 0;
     info->pauses = g.pauses;
     info->close_ms = g.close_ms;
+    info->probe = g.probe ? 1 : 0;
     info->refused = g.refused;
     std::snprintf(info->reason, sizeof(info->reason), "%s", g.reason.c_str());
     return 0;

@@ -2098,6 +2098,8 @@ def gpu_check(args, data: str) -> int:
             raise Failure(f"the GPU after the stays: {gpu}")
         if gate and int(gpu.get("pauses", "0")) < args.gpu_cycles:
             raise Failure(f"the gate closed {gpu.get('pauses')} times, not {args.gpu_cycles}")
+        if gpu.get("probe") != "1":
+            raise Failure(f"the renderer's GPU probe has no context (the closes did not wait for the GPU): {gpu}")
         if gate and not args.no_lost:
             # a command buffer that fails on the GPU (as one waiting for a
             # lost fence signal): the run ends FAILED with the reason, and a

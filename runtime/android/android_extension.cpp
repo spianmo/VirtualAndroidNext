@@ -345,6 +345,7 @@ struct Process {
     std::mutex gpu_calls;
     std::mutex gpu_mu;
     bool gpu_paused = false;
+    bool gpu_renderer = false;  // a renderer started (with the gate: gpu_ready)
     bool gpu_ready = false;
     bool gpu_lost = false;
     std::string gpu_lost_reason;
@@ -2207,16 +2208,25 @@ bool start_renderer(State& s, std::string* error)
     p.height = s.height;
     p.dpi = s.dpi;
     p.renderer_vulkan = van::runtime::android::renderer_has_vulkan(s.gfx_features, std::getenv("VAN_GFX_FEATURES"));
-    // the GPU gate: a pause the embedder asked before the renderer existed
-    // closes it now, before the guest runs (nothing is inside: at once)
+    // the GPU gate, where the renderer's state says it has one (Apple
+    // hosts; the functions are there on every host): a pause the embedder
+    // asked before the renderer existed closes it now, before the guest
+    // runs (nothing is inside: at once)
     if (x.set_gpu_lost_callback) x.set_gpu_lost_callback(gfx_gpu_lost, &p);
+    bool gate = false;
+    if (x.set_gpu_paused && x.get_gpu_state) {
+        VanGfxGpuState st{};
+        st.struct_size = sizeof(st);
+        gate = x.get_gpu_state(&st) == 0 && st.gate == 1;
+    }
     {
         std::lock_guard lock(p.gpu_mu);
-        if (x.set_gpu_paused && p.gpu_paused) {
+        if (gate && p.gpu_paused) {
             const int rc = x.set_gpu_paused(1, 1000);
             rt.log("android: the renderer starts with its GPU gate closed (%d)", rc);
         }
-        p.gpu_ready = x.set_gpu_paused != nullptr;
+        p.gpu_renderer = true;
+        p.gpu_ready = gate;
     }
     x.up = true;
     return true;
@@ -2765,7 +2775,7 @@ int gpu_pause(uint32_t timeout_ms, std::string* why)
         p.gpu_paused = true;
         // before the renderer: it starts closed (start_renderer())
         if (!p.gpu_ready) {
-            if (p.gfx.up || p.gfx.down) {
+            if (p.gpu_renderer) {
                 if (why) *why = "the renderer has no GPU gate (a host other than Apple's, or an older renderer)";
                 return VAN_VM_GPU_E_NONE;
             }
@@ -2805,7 +2815,9 @@ GpuInfo gpu_info()
     VanGfxGetGpuStateFn get = nullptr;
     {
         std::lock_guard lock(p.gpu_mu);
-        out.paused = p.gpu_paused;
+        // in force: closed, or held for the renderer to come (one without
+        // the gate holds nothing)
+        out.paused = p.gpu_paused && (p.gpu_ready || !p.gpu_renderer);
         out.lost = p.gpu_lost;
         out.reason = p.gpu_lost_reason;
         if (p.gpu_ready) get = p.gfx.get_gpu_state;
@@ -2816,6 +2828,7 @@ GpuInfo gpu_info()
         out.pauses = st.closes;
         out.close_ms = st.last_close_ms;
         out.refused = st.refused;
+        out.probe = st.probe == 1;
     }
     return out;
 }

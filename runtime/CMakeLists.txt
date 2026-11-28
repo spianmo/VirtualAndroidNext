@@ -724,8 +724,8 @@ if(TARGET van_runtime_android)
     van_add_test(NAME runtime-android-renderer SUITE unit COMMAND van-runtime-test-android-renderer)
 
     # The renderer's GPU gate through the extension (tests/test_android_gpu.cpp,
-    # a process of its own): a pause before the renderer, its bound and
-    # reason, a lost GPU context to the embedder
+    # a process of its own each): a pause before the renderer, its bound and
+    # reason, a lost GPU context to the embedder; a renderer without the gate
     add_executable(van-runtime-test-android-gpu tests/test_android_gpu.cpp)
     target_link_libraries(van-runtime-test-android-gpu PRIVATE
         "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
@@ -735,7 +735,9 @@ if(TARGET van_runtime_android)
         "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
     add_dependencies(van-runtime-test-android-gpu van_runtime_test_fake_gfx)
     van_target_defaults(van-runtime-test-android-gpu)
-    van_add_test(NAME runtime-android-gpu SUITE unit COMMAND van-runtime-test-android-gpu)
+    van_add_test(NAME runtime-android-gpu SUITE unit
+        COMMAND van-runtime-test-android-gpu gpu_gate_through_the_extension)
+    van_add_test(NAME runtime-android-gpu-none SUITE unit COMMAND van-runtime-test-android-gpu gpu_without_a_gate)
 
     # The host video decoders (android/host_codecs.h, a process of its own):
     # the plan from the boot properties, the media sub-device served on the

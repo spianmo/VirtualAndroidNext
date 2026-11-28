@@ -90,11 +90,12 @@ std::string renderer_name();
 int gpu_pause(uint32_t timeout_ms, std::string* why);
 int gpu_resume();
 struct GpuInfo {
-    bool paused = false;  // gpu_pause() is in force
+    bool paused = false;  // gpu_pause() is in force (closed, or held for the renderer; none without the gate)
     bool lost = false;    // the GPU context was lost (for the process)
     std::string reason;
     uint64_t pauses = 0;     // closes of the renderer's gate
     uint32_t close_ms = 0;   // the last close's wait
+    bool probe = false;      // the renderer's GPU probe has its context
     uint64_t refused = 0;    // readbacks and host decoders' pictures refused while closed
 };
 GpuInfo gpu_info();

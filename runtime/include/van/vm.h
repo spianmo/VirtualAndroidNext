@@ -252,9 +252,9 @@ int van_vm_pause(van_vm *vm, uint32_t timeout_ms, char *error, size_t error_size
  * nothing was paused; -1 for a bad argument */
 int van_vm_resume(van_vm *vm);
 
-/* van_vm_gpu_pause()'s failures (the gate is closed either way) */
+/* van_vm_gpu_pause()'s failures (BUSY: the gate is closed all the same) */
 #define VAN_VM_GPU_E_BUSY (-2)	/* the renderer's GPU work did not finish within timeout_ms */
-#define VAN_VM_GPU_E_NONE (-3)	/* the renderer has no GPU gate (a host other than Apple's) */
+#define VAN_VM_GPU_E_NONE (-3)	/* the renderer has no GPU gate (a host other than Apple's): nothing paused */
 
 /*
  * The renderer's GPU gate (runtime/README.md, The in-process guest; gfx/
@@ -283,11 +283,13 @@ int van_vm_gpu_resume(van_vm *vm);
 
 typedef struct van_vm_gpu_info {
 	uint64_t size;		/* sizeof(struct van_vm_gpu_info), set by the caller */
-	uint32_t paused;	/* van_vm_gpu_pause() is in force */
+	uint32_t paused;	/* van_vm_gpu_pause() is in force: closed, or held for the renderer to come */
 	uint32_t lost;		/* the GPU context was lost (for the process) */
 	uint64_t pauses;	/* closes of the renderer's gate */
 	uint32_t close_ms;	/* the last close's wait */
-	uint32_t reserved;
+	uint32_t probe;		/* the renderer's GPU probe has its context: the closes wait for the GPU and a lost
+				   context is found (0 before anything rendered, without the gate, or when it
+				   could not be made: runtime.log says so, and it is tried each second) */
 	uint64_t refused;	/* readbacks and host decoders' pictures refused while closed */
 	char reason[256];	/* why the GPU context was found lost ("" when it was not) */
 } van_vm_gpu_info;

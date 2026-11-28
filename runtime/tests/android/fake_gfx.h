@@ -46,6 +46,9 @@ struct FakeGfxState {
     uint64_t gpu_closes = 0;
     VanGfxGpuLostFn gpu_lost = nullptr;
     void* gpu_lost_opaque = nullptr;
+    // a renderer without the gate (a host other than Apple's): the state's
+    // gate 0, van_gfx_set_gpu_paused() -1 (counted)
+    bool no_gate = false;
 };
 
 // The library's state (dlsym "van_fake_gfx_state").
