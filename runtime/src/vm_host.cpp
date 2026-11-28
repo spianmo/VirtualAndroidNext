@@ -316,21 +316,75 @@ std::optional<Vibrator::Call> Vibrator::rumble(const dev::virtio::InputRumble& r
     // the high byte: Android's 0..255 amplitude a, which EventHub sends
     // as a << 8 (and a full-scale encoding as a << 8 | a), exactly
     const uint32_t amplitude = std::max<uint32_t>(1, magnitude >> 8);
+    const Call call{r.duration_ms < 0 ? UINT32_MAX : static_cast<uint32_t>(std::max<int32_t>(1, r.duration_ms)),
+                    amplitude};
+    if (held_) {
+        // the ring's repeating waveform that Android's input stack still
+        // steps after Telecom's stop; another shape is a new vibration,
+        // which replaced it in the guest
+        if (n_shapes_ == 0 || ring_shape(call)) {
+            held_plays_++;
+            return std::nullopt;
+        }
+        held_ = false;
+        replaced_++;
+    }
+    recent_[plays_++ % kRecent] = Play{now_ms, call};
     on_ = true;
     effect_ = r.effect;
-    if (r.duration_ms < 0) {
-        until_ms_ = UINT64_MAX;
-        return Call{UINT32_MAX, amplitude};
+    until_ms_ = r.duration_ms < 0 ? UINT64_MAX : now_ms + call.duration_ms;
+    return call;
+}
+
+bool Vibrator::ring_shape(const Call& c) const
+{
+    return std::any_of(shapes_, shapes_ + n_shapes_, [&c](const Call& s) {
+        return s.duration_ms == c.duration_ms && s.amplitude == c.amplitude;
+    });
+}
+
+void Vibrator::ring(uint64_t now_ms)
+{
+    held_ = false;
+    ringing_ = true;
+    ring_ms_ = now_ms;
+}
+
+std::optional<Vibrator::Call> Vibrator::hold(uint64_t now_ms)
+{
+    if (held_) return std::nullopt;
+    const uint64_t from = ringing_ ? (ring_ms_ > kRingLeadMs ? ring_ms_ - kRingLeadMs : 0)
+                                   : (now_ms > kRingShapesMs ? now_ms - kRingShapesMs : 0);
+    ringing_ = false;
+    const auto in = [from, now_ms](const Play& p) { return p.at_ms >= from && p.at_ms <= now_ms; };
+    n_shapes_ = 0;
+    const uint64_t first = plays_ > kRecent ? plays_ - kRecent : 0;
+    for (uint64_t i = first; i + 1 < plays_; i++) {
+        const Play& p = recent_[i % kRecent];
+        if (in(p) && !ring_shape(p.call)) shapes_[n_shapes_++] = p.call;
     }
-    const auto ms = static_cast<uint32_t>(std::max<int32_t>(1, r.duration_ms));
-    until_ms_ = now_ms + ms;
-    return Call{ms, amplitude};
+    if (plays_ > first && in(recent_[(plays_ - 1) % kRecent])) {
+        const Call& latest = recent_[(plays_ - 1) % kRecent].call;
+        if (n_shapes_ == 0) {
+            shapes_[n_shapes_++] = latest;
+        } else if (!ring_shape(latest)) {
+            replaced_++;
+            return std::nullopt;
+        }
+    }
+    held_ = true;
+    const bool playing = on_ && now_ms < until_ms_;
+    on_ = false;
+    if (!playing) return std::nullopt;
+    return Call{0, 0};
 }
 
 std::optional<Vibrator::Call> Vibrator::off(uint64_t now_ms)
 {
     const bool playing = on_ && now_ms < until_ms_;
     on_ = false;
+    held_ = false;
+    ringing_ = false;
     if (!playing) return std::nullopt;
     return Call{0, 0};
 }

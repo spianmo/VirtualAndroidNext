@@ -251,7 +251,11 @@ memory the device does not own); the device calls it with its lock held.
   (under the transport lock, on the thread that serves the queue's
   notification: the transport's executor, or the vCPU without one; an effect
   id without the magnitudes before it, or a length below -1, is a guest
-  error and dropped).
+  error and dropped). Android's EventHub uploads the device's one effect
+  again for each step of a vibration and plays it, and stops it for an
+  off step, a cancel and the file's close (an erase): each reaches the
+  handler once, in order (`devices-virtio_input`: Telecom's repeating
+  ring, a vibration that replaces one mid-play, an effect until stopped).
 - **virtio-snd** (`VirtioSound`, ID 25, the stock board's sound card from
   API 33 on): one output stream (id 0) and one input stream (id 1) of one
   function group (nid 0), so Linux's `sound/virtio` makes them card 0,

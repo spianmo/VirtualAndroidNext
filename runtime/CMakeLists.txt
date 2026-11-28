@@ -106,7 +106,7 @@ if(TARGET van_services)
     add_library(van_runtime_android STATIC android/android_extension.cpp android/apk_profile.cpp
         android/bluetooth.cpp android/fingerprint_requests.cpp android/guest_adb.cpp android/guest_cutout.cpp
         android/guest_files.cpp android/guest_keyboard.cpp android/guest_notifications.cpp
-        android/userdata_grow.cpp android/host_codecs.cpp)
+        android/userdata_grow.cpp android/host_codecs.cpp android/ring_vibration.cpp)
     # guest_adb.cpp includes the keyboard haptics overlay's APK, generated
     # by android/overlays/build-overlay.py, and guest_notifications.cpp the
     # notification helper's, by android/helpers/build-helper.py (checked in)
@@ -750,6 +750,15 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-fingerprint-requests)
     van_add_test(NAME runtime-fingerprint-requests SUITE unit COMMAND van-runtime-test-fingerprint-requests)
 
+    # Telecom's lines of its ring's vibration (android/ring_vibration.h), on
+    # the lines of the API 37 image, and the silence per API level
+    add_executable(van-runtime-test-ring-vibration tests/test_ring_vibration.cpp)
+    target_link_libraries(van-runtime-test-ring-vibration PRIVATE van_runtime_android)
+    target_include_directories(van-runtime-test-ring-vibration PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    van_target_defaults(van-runtime-test-ring-vibration)
+    van_add_test(NAME runtime-ring-vibration SUITE unit COMMAND van-runtime-test-ring-vibration)
+
     # The guest's files through its adbd (android/guest_files.h): the sync
     # protocol's records, paths and the tools' output, and the operations
     # over a guest's vsock driver with a fake adbd (sync: and shell:)
@@ -1034,6 +1043,14 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --pause 30
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # simulated incoming calls answered, rejected, silenced and unanswered:
+    # the host's vibration follows Telecom's ring and ends with it
+    van_add_python_test(NAME runtime-vm-darwin-ring SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --ring
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
     # a cold snapshot of the instance's storage (vanimg snapshot) refused
     # while the guest runs, taken, and restored after a change

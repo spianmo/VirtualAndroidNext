@@ -26,8 +26,8 @@ the fault hook).
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, the instance's lock, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
-| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its reader of Telecom's ring vibration (`ring_vibration.*`: Host bridges, the ring's end), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -1048,6 +1048,32 @@ resume and the kernel's `host suspended for N s` with N the time paused,
 (virtio, devices, sound)`) and their run, and they run again; a tap
 brings a frame; a
 stop while paused stops the guest, and a pause after it is refused.
+`runtime-vm-darwin-ring` (integration, macOS, `vm-test.py --ring`) boots
+a fresh instance with the probe's `vibrate` (each call logged with the
+host's realtime) and virtual SIM; the shell's lines of Telecom's tag
+(`STOP_VIBRATOR` in the system and the main log, `START_VIBRATOR`) give
+no line of the runtime's reader; it rings four simulated incoming calls
+(`van_vm_modem_incoming_call()`): answered (`KEYCODE_CALL`, then hung up),
+rejected (`KEYCODE_ENDCALL`; at the runtime's hold of its stop the guest
+paused 35 s), silenced by `KEYCODE_VOLUME_DOWN` (at the hold a vibration
+of the shell's, 350 ms, 250 ms off, 350 ms) and then rejected, and
+unanswered (the modem's 30 s); 3 s after each call's end `dumpsys input`
+has the keyboard's vibrator not vibrating, and against Telecom's own
+`START_VIBRATOR` and `STOP_VIBRATOR` (`logcat -v epoch --uid=1000`, the
+guest's realtime moved to the host's by the fastest of 20 exchanges with
+a guest shell's `$EPOCHREALTIME`, at most 20 ms each) the ring's plays
+are `vibrate(1000, 255)` 2 s apart (within 150 ms); the runtime's hold of
+each `STOP_VIBRATOR` (its log line, the host's time at which a watcher of
+`runtime.log` saw it, every 20 ms) comes within 2 s of it, the host's
+vibration ends within 100 ms of the hold and no play of the ring comes
+after the hold (12 s watched; a play that the guest stepped between the
+stop and the hold is noted), another vibration reaches the host after
+the unanswered call's stop (the missed call's notification), and each
+vibration that the guest's service forwarded to the input devices but
+the ring's and the silence's (`dumpsys vibrator_manager`: the shell's and
+the missed call's notification's, both wanted) has a host play from 0.25
+s before to 0.5 s after it; the runtime's silence never failed, and one
+waited for the guest's pause.
 `runtime-vm-darwin-image-pause` and `-pause-stuck` (integration, macOS,
 `tests/vm/test_vm_image.cpp`) check the same API on the kernel host's
 stand-in image: refused before a start, `LOADING` or held right after
@@ -1480,10 +1506,72 @@ battery).
     (Android's 0-255 amplitude, which EventHub sends as `a << 8`,
     exactly), replacing the one before; a
     stop of the vibration that plays, before its end, is `vibrate(0, 0)`
-    (Android's own stop at the end is no call). With `vibrate`, the
+    (Android's own stop at the end is no call). A step waveform reaches
+    the host step by step: each on step a play of its length, an off step
+    no call (the play before it ends by its length), so Telecom's ring (0
+    ms off, 1000 ms at 255, 1000 ms off, repeating from the second step)
+    is `vibrate(1000, 255)` every 2 s. With `vibrate`, the
     extension sets the guest's `vibrate_input_devices` to 1 where the
     guest's data never had it and installs the keyboard haptics overlay
     where it has none (Guest settings).
+  - the ring's end (`android/ring_vibration.h`; API 31 on, where Android
+    forwards vibrations to input devices): Android's vibrator service
+    ends its record of a vibration it forwarded at once, its cancel
+    (Telecom's stop of the ring among them) never reaches the input
+    device's vibrator, and InputReader steps a repeating waveform by
+    itself until another vibration of the input devices replaces it.
+    With `vibrate`, from the guest's boot completion one long-lived
+    logcat of Telecom's `START_VIBRATOR` and `STOP_VIBRATOR` lines is
+    read: the system log, only the lines that uid 1000 (system_server)
+    wrote (`--uid=1000 -v brief -v uid`: any app or the shell may log
+    Telecom's tag, which is no event), through the guest's adbd, on a
+    thread of its own, again after a stream that ended (5 s, doubling up
+    to 60 s). Before API 35 the silence below runs as root: where `su 0`
+    gives none (a user build, the Play Store images) the reader does not
+    start and the ring vibrates on after its stop as without it
+    (`android: ring vibration: not read: before API 35 the ring's end
+    needs root, ...`). At a stop (answered, rejected, missed, silenced by
+    a key, the caller gone) while no hold is in effect (`RingHolds`; a
+    stop while held is part of that hold) the host's vibration is held
+    (`Vibrator::hold()`): the ring's shapes are those of its plays before
+    the latest (since 2 s before its start was read; the latest's alone
+    where it is the only one); where the latest is of another shape, a
+    vibration that replaced the loop already (a missed call's
+    notification that came before the stop was read), nothing is held;
+    otherwise the ring's play in progress gets `vibrate(0, 0)`, its
+    loop's plays meanwhile are no call, and a play of another shape plays
+    and ends the hold (it replaced the loop in the guest). 1 s after the
+    stop (a vibration that comes in that time, a missed call's
+    notification's 0.4-0.8 s after the stop, ends the hold itself) the
+    silence's thread vibrates the input devices once with one step of 1
+    ms at amplitude 0 (`cmd vibrator_manager synced -f -d van-ring-end
+    waveform -a 1 0`, as root before API 35), which replaces InputReader's
+    loop: tries of at most 10 s, 1 s apart, 3 that count, at most 20 in
+    all; a try that the guest's pause (`van_vm_pause()`, the app in the
+    background) overlapped does not count and the next waits for the
+    resume. Then, or when the silence failed (logged: the guest's ring
+    may then vibrate on), plays reach the host again; a `START_VIBRATOR`
+    (the next call's ring replaces the loop), a play of another shape or
+    the run's stop end a hold before it, its silence then not sent, or
+    cancelled. The stop is read 0.02-0.9 s after Telecom wrote it on the
+    Mac (the longest in a stall of the whole guest; unmeasured on an
+    iPhone): a play of the ring's loop that the guest steps before that
+    reaches the host and the hold stops it. A ring-shaped vibration that
+    starts in the hold (from the stop as read to the silence's end: 1 s
+    and the silence's time, 0.15-0.55 s on the Mac, unmeasured on an
+    iPhone) is dropped with the loop's, and a vibration that starts while
+    the silence is in the guest's adbd (a late notification's, the next
+    call's ring) may be replaced by it. It changes no setting: the silence
+    is one vibration of the shell in `dumpsys vibrator_manager`'s recent
+    vibrations. The log has `android: ring vibration: <call> stopped
+    ringing, the host's vibration held` (or `...; a vibration of another
+    shape replaced the ring's already, the host's vibration not held`),
+    `...: the guest's input-device vibrators silenced in N ms (tries T,
+    the guest's pauses since the stop P)` and the release with the plays held
+    back, or `<call>: the silence not sent (<why>)`. Other repeating
+    vibrations whose only end is a cancel (an alarm's, an insistent
+    notification's) leave no trace in the guest's logs and still vibrate
+    until a later vibration replaces them.
   - the display cutout (`android/guest_cutout.h`): an embedder that
     draws the display under a sensor housing names overlays of the image
     in the boot's default overlays, boot.json's
@@ -2258,7 +2346,21 @@ Bluetooth pushes' values as the controller's (an advertisement, a GATT
 database, a reason, each bad one
 refused), the
 battery mapping, the fix and sensor checks, the latest-frame buffer (also
-from two threads) and the `Vibrator`'s calls; `runtime-guest-adb` (unit) the adb client's messages
+from two threads) and the `Vibrator`'s calls (also the rumbles of
+EventHub for Telecom's repeating ring: 1 s on, 1 s off; its hold at the
+ring's stop, in an on step and an off step, the release, an effect played
+until stopped, an erase, an effect uploaded again while it plays, the
+run's end while held; the ring's shapes: its plays before the latest
+since its start, a play of another shape before the hold, which makes
+none, and in it, which ends it, a ring stopped at its first play, none
+in the window); `runtime-ring-vibration` (unit) Telecom's
+`START_VIBRATOR` and `STOP_VIBRATOR` lines of the API 37 image as uid
+1000 wrote them (another writer's, other events and tags none), the
+stream's lines across pieces and its ready line, the reader's command,
+the silence per API level and the check for root before 35, and the
+holds (`RingHolds`: a stop while held part of the hold; a start, a
+replacement and the run's stop end it; a try that a pause overlapped
+does not count); `runtime-guest-adb` (unit) the adb client's messages
 and a shell command over a guest's vsock driver with a scripted adbd
 (refused, silent and cancelled too; a command longer than the adbd's
 maximum payload refused), a streamed command's pieces as they come, its

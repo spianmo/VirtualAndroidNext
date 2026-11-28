@@ -9,7 +9,7 @@
 // hex-encoded.
 //
 //   van-vm-probe --kernel <package> --instance <dir> --logs <dir> --gfx <libvan_gfx> [--vcpus N] [--host]
-//                [--keyboard default|host|guest] [--option <key>=<value>]...
+//                [--keyboard default|host|guest] [--vibrate] [--cellular] [--option <key>=<value>]...
 //
 // --host gives the guest a synthetic van_vm_host (van_vm_set_host()): a
 // back camera (640x480, 320x240) fed with red frames while the guest has it
@@ -18,15 +18,20 @@
 // the guest's GNSS HAL runs), the network (the Wi-Fi's access point on
 // the slirp network); each callback is an event line "host <what> ...".
 // --keyboard sets its keyboard (van_vm_host.keyboard; the default without
-// it). Each --option is a line of the runtime's option file
+// it). --vibrate gives it a vibrate() whose every call is a line "host
+// vibrate <duration_ms> <amplitude> real <the host's realtime, ms>";
+// --cellular the virtual SIM (van_vm_host.cellular 1, the guest's calls
+// simulated). Each --option is a line of the runtime's option file
 // (van_vm_options.options), such as engine_stats=true for measurements.
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
 // ...") repeats: start | info | frames | compare | tap X Y |
 // touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
 // keyup CODE | text HEX | paste HEX | clip HEX | footprint |
-// battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE | stop MS |
-// pause MS | resume | cpu | quit (footprint: the process's physical
+// battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE |
+// incoming NUMBER | stop MS |
+// pause MS | resume | cpu | quit (incoming: van_vm_modem_incoming_call();
+// footprint: the process's physical
 // footprint in bytes; keyboard: van_vm_set_keyboard() with VALUE as given:
 // 0 default, 1 host, 2 guest; pause: van_vm_pause() with MS, "ok paused in
 // N ms" or "err pause <code> <reason hex>"; cpu: the process's CPU time,
@@ -360,7 +365,18 @@ void host_audio(void*, int32_t dir, int32_t on, uint32_t rate, uint32_t channels
         std::to_string(channels));
 }
 
-van_vm_host make_host(uint32_t keyboard)
+// --vibrate: each call with the host's realtime (the guest's log times are
+// its own realtime)
+void host_vibrate(void*, uint32_t duration_ms, uint32_t amplitude)
+{
+    const auto real = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+    say("host vibrate " + std::to_string(duration_ms) + " " + std::to_string(amplitude) + " real " +
+        std::to_string(real));
+}
+
+van_vm_host make_host(uint32_t keyboard, bool vibrate, bool cellular)
 {
     van_vm_host h{};
     h.size = sizeof(h);
@@ -380,6 +396,9 @@ van_vm_host make_host(uint32_t keyboard)
     h.audio_stream = host_audio;
     h.network = 1;
     h.keyboard = keyboard;
+    if (vibrate) h.vibrate = host_vibrate;
+    h.cellular = cellular ? 1 : 0;
+    h.outgoing_calls = VAN_VM_OUTGOING_SIMULATED;
     return h;
 }
 
@@ -438,12 +457,12 @@ int main(int argc, char** argv)
     std::string kernel, instance, logs, gfx;
     std::vector<std::string> options;
     uint64_t vcpus = 0;
-    bool with_host = false;
+    bool with_host = false, vibrate = false, cellular = false;
     uint32_t keyboard = VAN_VM_KEYBOARD_DEFAULT;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
-        if (a == "--host") {
-            with_host = true;
+        if (a == "--host" || a == "--vibrate" || a == "--cellular") {
+            (a == "--host" ? with_host : a == "--vibrate" ? vibrate : cellular) = true;
             continue;
         }
         if (i + 1 >= argc) break;
@@ -460,7 +479,8 @@ int main(int argc, char** argv)
     }
     if (kernel.empty() || instance.empty() || logs.empty()) {
         std::fprintf(stderr, "usage: van-vm-probe --kernel <package> --instance <dir> --logs <dir> [--gfx <lib>] "
-                     "[--vcpus N] [--host] [--keyboard default|host|guest] [--option <key>=<value>]...\n");
+                     "[--vcpus N] [--host] [--keyboard default|host|guest] [--vibrate] [--cellular] "
+                     "[--option <key>=<value>]...\n");
         return 2;
     }
     van_vm_options o{};
@@ -488,7 +508,7 @@ int main(int argc, char** argv)
     }
     std::thread feeder;
     if (with_host) {
-        const van_vm_host h = make_host(keyboard);
+        const van_vm_host h = make_host(keyboard, vibrate, cellular);
         if (van_vm_set_host(vm, &h, error, sizeof(error)) != 0) {
             std::fprintf(stderr, "van-vm-probe: van_vm_set_host: %s\n", error);
             van_vm_destroy(vm);
@@ -590,6 +610,10 @@ int main(int argc, char** argv)
             int32_t id = 0;
             in >> id;
             say(van_vm_fingerprint_touch(vm, id) ? "err fingerprint" : "ok");
+        } else if (cmd == "incoming") {
+            std::string number;
+            in >> number;
+            say(van_vm_modem_incoming_call(vm, number.c_str()) ? "err incoming" : "ok");
         } else if (cmd == "keyboard") {
             uint32_t k = 0;
             in >> k;

@@ -1002,6 +1002,78 @@ final class GuestBridgesTests: XCTestCase {
         XCTAssertTrue(haptics.status.contains("played=2 dropped=1"), haptics.status)
     }
 
+    /// Telecom's ring as the runtime passes it on (runtime/README.md, Host
+    /// bridges: vibration): a 1000 ms play at 255 every 2 s, the off
+    /// step no call, and at the ring's stop the runtime's vibrate(0, 0) of
+    /// the play in progress and nothing after. Each call keeps its order
+    /// from the runtime's thread through the main queue to the bridge's
+    /// queue (a stop right behind its play stops it, not the other way
+    /// round); a stop after a play's end changes nothing that plays; the
+    /// background drops the plays and stops what plays once
+    @MainActor
+    func testHapticsRingPatternInOrder() throws {
+        let bridges = GuestBridges()
+        let haptics = bridges.haptics
+        let host = bridges.makeHost(GuestPeripheralPlan())
+        let vibrate = try XCTUnwrap(host.vibrate)
+        let opaque = UInt(bitPattern: host.opaque)
+        // calls on one thread of the runtime's, back to back, then the main
+        // queue and the bridge's queue drained up to them
+        func guestCalls(_ calls: [(UInt32, UInt32)]) {
+            let called = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                for (ms, amplitude) in calls { vibrate(UnsafeMutableRawPointer(bitPattern: opaque), ms, amplitude) }
+                called.signal()
+            }
+            XCTAssertEqual(called.wait(timeout: .now() + 5), .success)
+            let drained = expectation(description: "the main queue")
+            DispatchQueue.main.async { drained.fulfill() }
+            wait(for: [drained], timeout: 5)
+        }
+        haptics.begin()
+        // three periods of the ring: three continuous plays of 1 s at
+        // intensity 1, no stop (each ends by its length)
+        for _ in 0..<3 { guestCalls([(1000, 255)]) }
+        XCTAssertEqual(HapticsBridge.pulse(durationMs: 1000, amplitude: 255),
+                       HapticsBridge.Pulse(kind: .continuous, duration: 1, intensity: 1))
+        XCTAssertEqual(haptics.counts.played, 3)
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 3)
+        XCTAssertEqual(haptics.bridge.counts.stops, 0)
+        // the ring stops mid-play: the play and the runtime's stop right
+        // behind it, in that order: what plays stops, and nothing plays after
+        guestCalls([(1000, 255), (0, 0)])
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 4)
+        XCTAssertEqual(haptics.bridge.counts.stops, 1)
+        haptics.setForeground(false)
+        XCTAssertEqual(haptics.bridge.counts.stops, 1, "the stop came after the play: nothing played any more")
+        haptics.setForeground(true)
+        // a stop after the play's end (the guest's own at the end is no
+        // call; a late one stops nothing new)
+        guestCalls([(1000, 255)])
+        guestCalls([(0, 0)])
+        guestCalls([(0, 0)])
+        XCTAssertEqual(haptics.bridge.counts.stops, 2, "one stop per vibration that played")
+        // the background: the play in progress stopped once, the ring's
+        // plays dropped there, the next one in the foreground plays
+        guestCalls([(1000, 255)])
+        haptics.setForeground(false)
+        XCTAssertEqual(haptics.bridge.counts.stops, 3)
+        guestCalls([(1000, 255), (1000, 255)])
+        guestCalls([(0, 0)])
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 6)
+        XCTAssertEqual(haptics.bridge.counts.stops, 3, "nothing played in the background")
+        XCTAssertEqual(haptics.counts.dropped, 2)
+        haptics.setForeground(true)
+        guestCalls([(1000, 255)])
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 7)
+        // the run's end stops it; later calls drop
+        haptics.end()
+        XCTAssertEqual(haptics.bridge.counts.stops, 4)
+        guestCalls([(1000, 255)])
+        XCTAssertEqual(haptics.bridge.counts.vibrations, 7)
+        XCTAssertTrue(haptics.status.contains("continuous=7 skipped=0 played=7 dropped=3"), haptics.status)
+    }
+
     /// The session log names a start's first vibrations with their length
     /// and amplitude (played, or dropped and why), then every 100th
     @MainActor

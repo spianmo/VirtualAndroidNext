@@ -186,7 +186,9 @@ played one's start dropped, a burst played once per 15 ms, continuous
 ones not limited), the guest's vibrations
 through `vibrate` to the haptics on the main queue only while the runs
 last, with the vibration in the plan and in the foreground, a vibration still playing stopped once at the
-runs' end and in the background, the session log's lines with each
+runs' end and in the background, the ring's calls in their order (its
+1 s plays, the stop right behind a play, a stop after a play's end, the
+background's drops), the session log's lines with each
 vibration's kind, the switches in
 `settings.json`, the prepare's time zone, a bounded wait),
 `GuestNotificationsTests` (Android's notifications without a guest: one
@@ -1233,7 +1235,10 @@ to the run in progress.
   real vibrations (its oneshot and step waveform vibrations: an app's
   `Vibrator.vibrate` of a duration, `VibrationEffect.createOneShot` and
   `createWaveform` of steps, notifications' and alarms' patterns, the
-  charging ramp) and, through the overlay, the key presses of the
+  charging ramp, an incoming call's ring: 1 s on, 1 s off, ended with
+  the ring when the call is answered, rejected, missed or silenced, as
+  the runtime ends it: runtime/README.md, Host bridges, the ring's end)
+  and, through the overlay, the key presses of the
   guest's soft keyboard (12 ms at full amplitude, each a tap; also once
   when the keyboard's process first shows it). What does not: touch
   feedback (`View.performHapticFeedback`: the prebaked effects click, tick, heavy
