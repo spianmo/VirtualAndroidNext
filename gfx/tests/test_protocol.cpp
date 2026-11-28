@@ -1846,6 +1846,7 @@ VanGfxGpuState gpu_state()
     return st;
 }
 
+#ifdef __APPLE__
 // How many iterations make a draw on c take at least `target` (its fence's wait)
 float calibrate(Conn& c, std::chrono::milliseconds target)
 {
@@ -1867,6 +1868,7 @@ float calibrate(Conn& c, std::chrono::milliseconds target)
     REQUIRE(took >= target);
     return n;
 }
+#endif
 
 // The gate on a guest connection: while closed no render thread decodes
 // (a round trip of the guest's waits), the library's readback and upload
