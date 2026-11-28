@@ -715,6 +715,20 @@ if(TARGET van_runtime_android)
     van_target_defaults(van-runtime-test-android-renderer)
     van_add_test(NAME runtime-android-renderer SUITE unit COMMAND van-runtime-test-android-renderer)
 
+    # The renderer's GPU gate through the extension (tests/test_android_gpu.cpp,
+    # a process of its own): a pause before the renderer, its bound and
+    # reason, a lost GPU context to the embedder
+    add_executable(van-runtime-test-android-gpu tests/test_android_gpu.cpp)
+    target_link_libraries(van-runtime-test-android-gpu PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    target_include_directories(van-runtime-test-android-gpu PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    target_compile_definitions(van-runtime-test-android-gpu PRIVATE
+        "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
+    add_dependencies(van-runtime-test-android-gpu van_runtime_test_fake_gfx)
+    van_target_defaults(van-runtime-test-android-gpu)
+    van_add_test(NAME runtime-android-gpu SUITE unit COMMAND van-runtime-test-android-gpu)
+
     # The host video decoders (android/host_codecs.h, a process of its own):
     # the plan from the boot properties, the media sub-device served on the
     # board's goldfish_address_space, pictures to the renderer on a host
@@ -1035,6 +1049,17 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --pause 30
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    # the renderer's GPU gate across 10 background stays with Metal
+    # refusing the process's command buffers as iOS does (gfx/tests/
+    # metal_refuse.mm), then a lost GPU context failing the run
+    if(TARGET van-gfx-test-metal-refuse)
+        van_add_python_test(NAME runtime-vm-darwin-gpu SUITE integration TIMEOUT 3600
+            SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+            ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+                --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --gpu-cycles 10 --metal-refuse "$<TARGET_FILE:van-gfx-test-metal-refuse>"
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json")
+    endif()
     # a cold snapshot of the instance's storage (vanimg snapshot) refused
     # while the guest runs, taken, and restored after a change
     van_add_python_test(NAME runtime-vm-darwin-snapshots SUITE integration TIMEOUT 3600

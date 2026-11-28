@@ -73,6 +73,10 @@ struct van_vm {
     std::string clipboard;  // the host's, for the guest
     bool clipboard_set = false;
     std::atomic<bool> stop_requested{false};
+    // the renderer's GPU context was lost (on_gpu_lost()): the run in
+    // progress ends FAILED with this reason (mu)
+    bool gpu_failed = false;
+    std::string gpu_failure;
     std::atomic<uint64_t> frames{0};
     // a pause (van_vm_pause() to van_vm_resume() or the run's end): its
     // start and the pauses since the start with their time (mu); paused
@@ -156,6 +160,30 @@ void on_boot_completed(void*)
     if (g_vm) set_state(g_vm, VAN_VM_RUNNING, 0);
 }
 
+// The renderer's GPU context was lost (its probe thread, once per
+// process): the run ends with the reason, as a failure (the framework of a
+// guest whose GL answers nothing restarts in a loop); no run draws again
+std::string gpu_failure_text(const std::string& reason)
+{
+    return "the renderer's GPU context was lost (" + reason +
+           "); Android cannot draw again in this process: open the app again";
+}
+
+void on_gpu_lost(void*, const char* reason)
+{
+    std::shared_lock lock(g_vm_mu);
+    van_vm* vm = g_vm;
+    if (!vm) return;
+    {
+        std::lock_guard l(vm->mu);
+        if (!vm->booting || vm->gpu_failed) return;
+        vm->gpu_failed = true;
+        vm->gpu_failure = gpu_failure_text(reason ? reason : "");
+    }
+    // the run leaves the kernel; the boot thread reports it FAILED
+    van_kernel_host_request_stop();
+}
+
 // The host peripherals of the runs of the last start (its copy of
 // van_vm_set_host()'s), which the extension takes at each run's init
 van_vm_host g_host{};
@@ -172,6 +200,8 @@ android::Embedder g_embedder = {
     on_clipboard,
     on_boot_completed,
     nullptr,
+    true,
+    on_gpu_lost,
 };
 
 // ---- the kernel's log: <logs>/kernel.log (write(2) only: the vCPU's
@@ -229,6 +259,17 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
             vm->boots = run;
         }
         if (vm->stop_requested.load()) break;
+        {
+            // the GPU context was lost between two runs (a reboot)
+            std::unique_lock lock(vm->mu);
+            if (vm->gpu_failed) {
+                vm->error = vm->gpu_failure;
+                lock.unlock();
+                release_instance();
+                set_state(vm, VAN_VM_FAILED, -1);
+                break;
+            }
+        }
         set_state(vm, VAN_VM_BOOTING, run);
         // (a descriptor still open is a run's whose vCPU still runs: this
         // run is refused, and its log stays where it is)
@@ -259,12 +300,22 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
             vm->exit_status = rc;
             if (rc < 0) vm->error = error;
         }
-        if (rc == VAN_BRIDGE_REBOOT && !vm->stop_requested.load()) {
+        bool gpu_failed = false;
+        {
+            std::lock_guard lock(vm->mu);
+            gpu_failed = vm->gpu_failed;
+            if (gpu_failed) vm->error = vm->gpu_failure;
+        }
+        if (rc == VAN_BRIDGE_REBOOT && !vm->stop_requested.load() && !gpu_failed) {
             set_state(vm, VAN_VM_REBOOTING, run);
             continue;
         }
         release_instance();
-        if (rc < 0) {
+        if (gpu_failed && rc >= 0 && !vm->stop_requested.load()) {
+            // the run that the lost GPU context ended (a stop asked for
+            // meanwhile is a stop)
+            set_state(vm, VAN_VM_FAILED, -1);
+        } else if (rc < 0) {
             // a run that could not stop keeps its device runtime: its host
             // peripherals are called off here (a stopped run's were), within
             // 2 s (its stuck vCPU may hold the pipe lock in a callback)
@@ -514,6 +565,13 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         }
         if (cfg.display.density) vm->display_dpi = cfg.display.density;
     }
+    // a renderer whose GPU context was lost draws no more in this process
+    if (std::string lost; !vm->gfx.empty() && android::gpu_lost(&lost)) {
+        why = gpu_failure_text(lost);
+        set_error(error, error_size, why);
+        vm->error = why;
+        return -1;
+    }
     // a start the process's renderer cannot serve fails here, not in the
     // kernel's boot (the extension's start would refuse it there)
     if (!vm->gfx.empty() &&
@@ -545,6 +603,8 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     // and its notifications (van_vm_set_notifications() changes them)
     android::set_notifications(vm->has_host ? vm->host.notifications : uint32_t{VAN_VM_NOTIFICATIONS_DEFAULT});
     vm->stop_requested.store(false);
+    vm->gpu_failed = false;
+    vm->gpu_failure.clear();
     vm->booting = true;
     vm->boots = 0;
     vm->pauses = 0;
@@ -722,6 +782,37 @@ VAN_VM_EXPORT int van_vm_resume(van_vm* vm)
     });
     van_kernel_host_resume();
     end_pause(vm);
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_gpu_pause(van_vm* vm, uint32_t timeout_ms, char* error, size_t error_size)
+{
+    if (!vm) return -1;
+    std::string why;
+    const int rc = android::gpu_pause(timeout_ms, &why);
+    if (rc != 0) set_error(error, error_size, why);
+    return rc;
+}
+
+VAN_VM_EXPORT int van_vm_gpu_resume(van_vm* vm)
+{
+    if (!vm) return -1;
+    return android::gpu_resume();
+}
+
+VAN_VM_EXPORT int van_vm_get_gpu_info(van_vm* vm, van_vm_gpu_info* info)
+{
+    if (!vm || !info || info->size < sizeof(*info)) return -1;
+    const uint64_t size = info->size;
+    std::memset(info, 0, sizeof(*info));
+    info->size = size;
+    const android::GpuInfo g = android::gpu_info();
+    info->paused = g.paused ? 1 : 0;
+    info->lost = g.lost ? 1 : 0;
+    info->pauses = g.pauses;
+    info->close_ms = g.close_ms;
+    info->refused = g.refused;
+    std::snprintf(info->reason, sizeof(info->reason), "%s", g.reason.c_str());
     return 0;
 }
 

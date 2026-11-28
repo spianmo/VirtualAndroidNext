@@ -6,7 +6,8 @@
 // renderer starts threads in van_gfx_init() and van_gfx_teardown(), and the
 // displays van_gfx_set_display() set (refused when refuse_set_display, and
 // while open_pipes, the guest connections van_gfx_get_info() reports), and
-// the host decoders' pictures van_gfx_update_color_buffer() took.
+// the host decoders' pictures van_gfx_update_color_buffer() took, and its
+// GPU gate (van_gfx_set_gpu_paused(), van_gfx_set_gpu_lost_callback()).
 #pragma once
 
 #include "van/gfx/van_gfx.h"
@@ -34,6 +35,17 @@ struct FakeGfxState {
     uint32_t update_handle = 0, update_width = 0, update_height = 0;
     uint64_t update_sum = 0;
     FakeGfxMask update_caller;
+    // the GPU gate: van_gfx_set_gpu_paused() calls (the last one's
+    // arguments; busy: a close answers VAN_GFX_GPU_E_BUSY), the callback
+    // van_gfx_set_gpu_lost_callback() set (the test calls it as the probe
+    // would)
+    int gpu_calls = 0;
+    bool gpu_closed = false;
+    uint32_t gpu_timeout_ms = 0;
+    bool gpu_busy = false;
+    uint64_t gpu_closes = 0;
+    VanGfxGpuLostFn gpu_lost = nullptr;
+    void* gpu_lost_opaque = nullptr;
 };
 
 // The library's state (dlsym "van_fake_gfx_state").

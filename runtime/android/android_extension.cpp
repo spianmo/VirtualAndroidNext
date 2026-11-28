@@ -299,6 +299,10 @@ struct Gfx {
     // null: a renderer without host decoders' pictures (their colour
     // buffers stay as they are)
     VanGfxUpdateColorBufferFn update_color_buffer = nullptr;
+    // null: a renderer without the GPU gate (gfx/README.md, The GPU gate)
+    VanGfxSetGpuPausedFn set_gpu_paused = nullptr;
+    VanGfxGetGpuStateFn get_gpu_state = nullptr;
+    VanGfxSetGpuLostCallbackFn set_gpu_lost_callback = nullptr;
     bool up = false;
     bool down = false;  // torn down: the process cannot have another
 };
@@ -334,6 +338,16 @@ struct Process {
     // gfxstream's goldfish_sync handler, registered on each run's device
     std::atomic<VanGfxTriggerWaitFn> trigger_wait{nullptr};
     const van::runtime::android::Embedder* embedder = nullptr;
+    // The renderer's GPU gate (gpu_pause()): gpu_calls makes the pauses and
+    // resumes one at a time; under gpu_mu what the embedder wants (a pause
+    // asked before the renderer exists closes it at its start), whether the
+    // renderer takes it, and its lost GPU context (for the process)
+    std::mutex gpu_calls;
+    std::mutex gpu_mu;
+    bool gpu_paused = false;
+    bool gpu_ready = false;
+    bool gpu_lost = false;
+    std::string gpu_lost_reason;
     // the pipe services of the last run (until the next init): held
     // exclusively only by init, which replaces them while no guest runs,
     // shared by every host call into them, the host's callbacks' pushes
@@ -2076,6 +2090,27 @@ bool serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dp
     return true;
 }
 
+// The renderer found its GPU context lost (the probe's thread; once): the
+// run's log says so, the embedder ends the run (vm.cpp), and no run starts
+// again in this process (gpu_lost())
+void gfx_gpu_lost(void* opaque, const char* reason)
+{
+    auto* p = static_cast<Process*>(opaque);
+    const std::string why = reason && *reason ? reason : "no reason given";
+    {
+        std::lock_guard lock(p->gpu_mu);
+        if (p->gpu_lost) return;
+        p->gpu_lost = true;
+        p->gpu_lost_reason = why;
+    }
+    {
+        std::shared_lock lock(p->rt_mu);
+        if (p->rt) p->rt->log("android: the renderer's GPU context was lost (%s): the renderer cannot draw again "
+                              "in this process", why.c_str());
+    }
+    if (p->embedder && p->embedder->gpu_lost) p->embedder->gpu_lost(p->embedder->opaque, why.c_str());
+}
+
 // On a host thread (start_host_thread()): the library's static
 // constructors and every renderer thread inherit its mask.
 bool start_renderer(State& s, std::string* error)
@@ -2109,6 +2144,10 @@ bool start_renderer(State& s, std::string* error)
     x.set_display = reinterpret_cast<VanGfxSetDisplayFn>(dlsym(x.handle, "van_gfx_set_display"));
     x.update_color_buffer =
         reinterpret_cast<VanGfxUpdateColorBufferFn>(dlsym(x.handle, "van_gfx_update_color_buffer"));
+    x.set_gpu_paused = reinterpret_cast<VanGfxSetGpuPausedFn>(dlsym(x.handle, "van_gfx_set_gpu_paused"));
+    x.get_gpu_state = reinterpret_cast<VanGfxGetGpuStateFn>(dlsym(x.handle, "van_gfx_get_gpu_state"));
+    x.set_gpu_lost_callback =
+        reinterpret_cast<VanGfxSetGpuLostCallbackFn>(dlsym(x.handle, "van_gfx_set_gpu_lost_callback"));
     const auto& cfg = rt.config();
     VanGfxConfig c{};
     c.struct_size = sizeof(c);
@@ -2168,6 +2207,17 @@ bool start_renderer(State& s, std::string* error)
     p.height = s.height;
     p.dpi = s.dpi;
     p.renderer_vulkan = van::runtime::android::renderer_has_vulkan(s.gfx_features, std::getenv("VAN_GFX_FEATURES"));
+    // the GPU gate: a pause the embedder asked before the renderer existed
+    // closes it now, before the guest runs (nothing is inside: at once)
+    if (x.set_gpu_lost_callback) x.set_gpu_lost_callback(gfx_gpu_lost, &p);
+    {
+        std::lock_guard lock(p.gpu_mu);
+        if (x.set_gpu_paused && p.gpu_paused) {
+            const int rc = x.set_gpu_paused(1, 1000);
+            rt.log("android: the renderer starts with its GPU gate closed (%d)", rc);
+        }
+        p.gpu_ready = x.set_gpu_paused != nullptr;
+    }
     x.up = true;
     return true;
 }
@@ -2690,6 +2740,78 @@ int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height)
 }
 
 std::string renderer_name() { return proc().renderer_name; }
+
+int gpu_pause(uint32_t timeout_ms, std::string* why)
+{
+    Process& p = proc();
+    std::lock_guard calls(p.gpu_calls);
+    {
+        std::lock_guard lock(p.gpu_mu);
+        p.gpu_paused = true;
+        // before the renderer: it starts closed (start_renderer())
+        if (!p.gpu_ready) {
+            if (p.gfx.up || p.gfx.down) {
+                if (why) *why = "the renderer has no GPU gate (a host other than Apple's, or an older renderer)";
+                return VAN_VM_GPU_E_NONE;
+            }
+            return 0;
+        }
+        if (p.gpu_lost) return 0;  // nothing to hold any more
+    }
+    const int rc = p.gfx.set_gpu_paused(1, timeout_ms);
+    if (rc == VAN_GFX_GPU_E_BUSY) {
+        if (why) *why = "the renderer's GPU work did not finish within " + std::to_string(timeout_ms) + " ms";
+        return VAN_VM_GPU_E_BUSY;
+    }
+    if (rc != 0) {
+        if (why) *why = "the renderer is down";
+        return VAN_VM_GPU_E_NONE;
+    }
+    return 0;
+}
+
+int gpu_resume()
+{
+    Process& p = proc();
+    std::lock_guard calls(p.gpu_calls);
+    {
+        std::lock_guard lock(p.gpu_mu);
+        p.gpu_paused = false;
+        if (!p.gpu_ready) return 0;
+    }
+    (void)p.gfx.set_gpu_paused(0, 0);
+    return 0;
+}
+
+GpuInfo gpu_info()
+{
+    Process& p = proc();
+    GpuInfo out;
+    VanGfxGetGpuStateFn get = nullptr;
+    {
+        std::lock_guard lock(p.gpu_mu);
+        out.paused = p.gpu_paused;
+        out.lost = p.gpu_lost;
+        out.reason = p.gpu_lost_reason;
+        if (p.gpu_ready) get = p.gfx.get_gpu_state;
+    }
+    VanGfxGpuState st{};
+    st.struct_size = sizeof(st);
+    if (get && get(&st) == 0) {
+        out.pauses = st.closes;
+        out.close_ms = st.last_close_ms;
+        out.refused = st.refused;
+    }
+    return out;
+}
+
+bool gpu_lost(std::string* reason)
+{
+    Process& p = proc();
+    std::lock_guard lock(p.gpu_mu);
+    if (p.gpu_lost && reason) *reason = p.gpu_lost_reason;
+    return p.gpu_lost;
+}
 
 bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why)
 {

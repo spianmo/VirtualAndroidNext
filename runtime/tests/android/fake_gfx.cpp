@@ -115,4 +115,36 @@ __attribute__((visibility("default"))) int van_gfx_update_color_buffer(uint32_t 
     return 0;
 }
 
+__attribute__((visibility("default"))) int van_gfx_set_gpu_paused(int paused, uint32_t timeout_ms)
+{
+    if (!g_state.inits || g_state.teardowns) return -1;
+    g_state.gpu_calls++;
+    g_state.gpu_timeout_ms = timeout_ms;
+    if (paused && !g_state.gpu_closed) g_state.gpu_closes++;
+    g_state.gpu_closed = paused != 0;
+    return paused && g_state.gpu_busy ? VAN_GFX_GPU_E_BUSY : 0;
+}
+
+__attribute__((visibility("default"))) int van_gfx_get_gpu_state(VanGfxGpuState* state)
+{
+    if (!state || state->struct_size < sizeof(VanGfxGpuState) || !g_state.inits) return -1;
+    const uint32_t size = state->struct_size;
+    std::memset(state, 0, sizeof(*state));
+    state->struct_size = size;
+    state->gate = 1;
+    state->closed = g_state.gpu_closed ? 1 : 0;
+    state->closes = g_state.gpu_closes;
+    state->last_close_ms = 7;
+    state->refused = 3;
+    return 0;
+}
+
+__attribute__((visibility("default"))) int van_gfx_set_gpu_lost_callback(VanGfxGpuLostFn fn, void* opaque)
+{
+    if (!g_state.inits) return -1;
+    g_state.gpu_lost = fn;
+    g_state.gpu_lost_opaque = opaque;
+    return 0;
+}
+
 }  // extern "C"

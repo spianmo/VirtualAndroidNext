@@ -55,6 +55,11 @@ struct Embedder {
     // guest, which runs the kernel again in it); false: it is torn down at
     // each stop, as without an embedder (a process that ends after its run)
     bool keep_renderer = true;
+    // The renderer found its GPU context lost (gfx/README.md, The GPU
+    // gate): on the renderer's probe thread, once per process, after the
+    // run's log said so; it must not block (it may ask the run to stop).
+    // No run of this process can draw again (gpu_lost()).
+    void (*gpu_lost)(void* opaque, const char* reason) = nullptr;
 };
 
 // Before the first run of the process (the renderer is created then, with
@@ -71,6 +76,28 @@ bool clipboard_delivered();
 int read_screen(uint8_t* rgba, size_t size, uint32_t* width, uint32_t* height);
 // The renderer's strings ("" without one)
 std::string renderer_name();
+
+// The renderer's GPU gate (van/vm.h, van_vm_gpu_pause(); gfx/README.md, The
+// GPU gate), one call at a time, any thread but the embedder's callbacks.
+// gpu_pause() closes it and waits at most timeout_ms for the renderer's GPU
+// work to finish: 0, VAN_VM_GPU_E_BUSY (closed, the bound passed first) or
+// VAN_VM_GPU_E_NONE (a renderer without the gate), with the reason; before
+// the renderer exists it is held, and the renderer starts with it closed
+// (0). gpu_resume() opens it (0). They hold for every later run until the
+// next call.
+int gpu_pause(uint32_t timeout_ms, std::string* why);
+int gpu_resume();
+struct GpuInfo {
+    bool paused = false;  // gpu_pause() is in force
+    bool lost = false;    // the GPU context was lost (for the process)
+    std::string reason;
+    uint64_t pauses = 0;     // closes of the renderer's gate
+    uint32_t close_ms = 0;   // the last close's wait
+    uint64_t refused = 0;    // readbacks and host decoders' pictures refused while closed
+};
+GpuInfo gpu_info();
+// The renderer's GPU context was lost: no run of this process can draw
+bool gpu_lost(std::string* reason);
 // Whether a run of the renderer library gfx (its path as the option file
 // gives it; empty: no renderer) with that display (dpi 0: 320) can start in
 // this process, asked between runs (van_vm_start() before the boot): false

@@ -891,6 +891,34 @@ go on the kernel's command line quoted, as van-run's.
   guest runs on); a second pause returns 0.
   A stop while paused ends the run as from running, and the run's end
   ends the pause. Nothing of the guest's settings or data changes.
+- The renderer's GPU gate (`van_vm_gpu_pause(timeout_ms)`,
+  `van_vm_gpu_resume()`, `VAN_VM_ABI_VERSION` 13; gfx/README.md, The GPU
+  gate), independent of a pause and before it: an iOS application closes
+  it before iOS stops its GPU access (app/README.md, Background). The
+  Android extension passes it to the renderer (`android_host.h`,
+  `gpu_pause()`): no render thread takes another batch of the guest's
+  commands, the compositor and the process cleanup wait, no frame and no
+  readback (`van_vm_read_screen()` fails), the host decoders' pictures are
+  dropped (their uploads refused), and the call waits at most `timeout_ms`
+  for what the GPU was given to finish: 0, `VAN_VM_GPU_E_BUSY` (closed,
+  the bound passed first) or `VAN_VM_GPU_E_NONE` (a renderer without the
+  gate: a host other than Apple's), with the reason. The guest runs on
+  (its graphics wait: the guest's pipes fill and its writers wait). The
+  gate holds across runs and before the renderer exists, which then
+  starts with it closed (`runtime.log`: `android: the renderer starts
+  with its GPU gate closed`). `van_vm_get_gpu_info()` gives whether it is
+  closed, its closes, the last close's time, the refused readbacks and
+  pictures, and a lost GPU context with its reason.
+- A lost GPU context (the renderer's probe finds its context reset:
+  ANGLE's Metal device lost, gfx/README.md, The GPU gate) cannot be
+  restored in the process (the renderer is once per process): the
+  extension logs `android: the renderer's GPU context was lost (<reason>)`,
+  the run in progress leaves the kernel as at a stop and ends `FAILED`
+  with `the renderer's GPU context was lost (<reason>); Android cannot draw
+  again in this process: open the app again` in `van_vm_info.error`
+  (instead of a framework whose GL answers nothing restarting in a loop),
+  and every later `van_vm_start()` of the process fails with the same
+  words. A stop asked meanwhile is a stop.
 - Displays: each start's display is its instance's (boot.json's skin
   and density, as prepare made them); the process's renderer takes it at
   the run's start (Android extension, above), so a start after a stop, in

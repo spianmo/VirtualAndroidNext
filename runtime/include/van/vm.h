@@ -99,8 +99,11 @@ extern "C" {
  *    transfers' queue: VAN_VM_FILES_QUEUED)
  * 9: Bluetooth LE (van_vm_bluetooth_*)
  * 10: the modem's calls (van_vm_modem_*)
- * 11: notifications (van_vm_set_notifications, van_vm_notification_open) */
-#define VAN_VM_ABI_VERSION 11u
+ * 11: notifications (van_vm_set_notifications, van_vm_notification_open)
+ * 12: (reserved)
+ * 13: the renderer's GPU gate (van_vm_gpu_pause, van_vm_gpu_resume,
+ *     van_vm_get_gpu_info); a lost GPU context fails the run */
+#define VAN_VM_ABI_VERSION 13u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -248,6 +251,48 @@ int van_vm_pause(van_vm *vm, uint32_t timeout_ms, char *error, size_t error_size
 /* Ends a pause: the device loops, then the vCPUs run on. 0, also when
  * nothing was paused; -1 for a bad argument */
 int van_vm_resume(van_vm *vm);
+
+/* van_vm_gpu_pause()'s failures (the gate is closed either way) */
+#define VAN_VM_GPU_E_BUSY (-2)	/* the renderer's GPU work did not finish within timeout_ms */
+#define VAN_VM_GPU_E_NONE (-3)	/* the renderer has no GPU gate (a host other than Apple's) */
+
+/*
+ * The renderer's GPU gate (runtime/README.md, The in-process guest; gfx/
+ * README.md, The GPU gate), independent of van_vm_pause(): an iOS
+ * application must stop the GPU work of the guest before iOS stops its GPU
+ * access (a command buffer iOS refuses loses the fence signals in it, and
+ * the renderer's GPU context is then lost for the process). van_vm_gpu_pause()
+ * closes the gate (no render thread takes another batch of the guest's
+ * commands, the compositor waits, no frame and no readback,
+ * van_vm_read_screen() fails, the host decoders' pictures are dropped) and
+ * waits at most timeout_ms for what the GPU was given to finish: 0, or a
+ * VAN_VM_GPU_E_* code with the reason in error. The guest runs on meanwhile
+ * (its graphics wait). van_vm_gpu_resume() opens the gate (0). They hold
+ * across runs and before the renderer exists (it starts with the gate
+ * closed); any thread, one at a time (they serialize), not from the
+ * callbacks; -1 for a bad argument.
+ *
+ * A lost GPU context (the renderer's probe finds it reset) ends the run in
+ * progress: VAN_VM_FAILED with van_vm_info.error "the renderer's GPU
+ * context was lost (<reason>)...", and every later van_vm_start() in this
+ * process fails with an error of the same start (the renderer cannot be
+ * made again in the process).
+ */
+int van_vm_gpu_pause(van_vm *vm, uint32_t timeout_ms, char *error, size_t error_size);
+int van_vm_gpu_resume(van_vm *vm);
+
+typedef struct van_vm_gpu_info {
+	uint64_t size;		/* sizeof(struct van_vm_gpu_info), set by the caller */
+	uint32_t paused;	/* van_vm_gpu_pause() is in force */
+	uint32_t lost;		/* the GPU context was lost (for the process) */
+	uint64_t pauses;	/* closes of the renderer's gate */
+	uint32_t close_ms;	/* the last close's wait */
+	uint32_t reserved;
+	uint64_t refused;	/* readbacks and host decoders' pictures refused while closed */
+	char reason[256];	/* why the GPU context was found lost ("" when it was not) */
+} van_vm_gpu_info;
+
+int van_vm_get_gpu_info(van_vm *vm, van_vm_gpu_info *info);
 
 /* Input to the guest's virtio touchscreen and keyboard (-1 without a run
  * or for a key the stock layout does not have) */
