@@ -11,7 +11,7 @@ needs no Android SDK.
     adb.py --port N shell '<command>'            run a command, print its output
     adb.py --port N service <name>               open a service (root:, unroot:), print its answer
     adb.py --port N push <file> <guest path>     copy a file (mode 0755) to the guest
-    adb.py --port N wait-boot [--timeout S]      poll sys.boot_completed until 1
+    adb.py --port N [--timeout S] wait-boot      poll sys.boot_completed until 1 (within S)
     adb.py --runtime-log <runtime.log> ...       take the port from the runtime's log
 
 Every operation is bounded (--timeout, default 30 s; per-connection 20 s).

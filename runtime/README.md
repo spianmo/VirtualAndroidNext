@@ -729,7 +729,7 @@ runtime/scripts/run-android.sh --kernel <work>/kernel-build/android-run/linux --
     --logs <logs> --mode ptrace|engine --timeout <s> --extensions android \
     --ext android.gfx=<build>/gfx/libvan_gfx.so --ext android.gfx_features=HostComposition:disabled \
     --ext android.screenshot=<logs>/screen.png
-runtime/scripts/adb.py --runtime-log <logs>/runtime.log wait-boot --timeout <s>
+runtime/scripts/adb.py --runtime-log <logs>/runtime.log --timeout <s> wait-boot
 runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_completed'
 ```
 

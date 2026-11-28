@@ -2,12 +2,12 @@
 //
 // The GPU gate (gfx/README.md, The GPU gate): while it is closed no new GPU
 // work starts in the renderer. gfxstream's threads pass it at the points
-// gfx/patches/0004-gpu-gate.patch gives them, where they hold none of its
-// locks: a render thread before it decodes a batch of the guest's commands
-// and before it destroys its contexts at its end, the post worker before a
-// composition, a process cleanup before its GL objects go. The library's own
-// GPU users (the readbacks, the host decoders' uploads) are refused while it
-// is closed instead of waiting. close() waits, bounded, until nothing that
+// gfx/patches/apple/0003-gpu-gate.patch gives them (Apple hosts), where
+// they hold none of its locks: a render thread before it decodes a batch of
+// the guest's commands and before it destroys its contexts at its end, the
+// post worker before a composition, a process cleanup before its GL objects
+// go. The library's own GPU users (the readbacks, the host decoders'
+// uploads) are refused while it is closed instead of waiting. close() waits, bounded, until nothing that
 // passed the gate is still inside: from then on nothing submits GPU work
 // until open().
 //

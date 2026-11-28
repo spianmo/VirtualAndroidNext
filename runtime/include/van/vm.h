@@ -265,9 +265,9 @@ int van_vm_resume(van_vm *vm);
  * closes the gate (no render thread takes another batch of the guest's
  * commands, the compositor waits, no frame and no readback,
  * van_vm_read_screen() fails, the host decoders' pictures are dropped) and
- * waits at most timeout_ms for what the GPU was given to finish: 0, or a
- * VAN_VM_GPU_E_* code with the reason in error. The guest runs on meanwhile
- * (its graphics wait). van_vm_gpu_resume() opens the gate (0). They hold
+ * waits at most timeout_ms (0: the renderer's default, 2000 ms) for what
+ * the GPU was given to finish: 0, or a VAN_VM_GPU_E_* code with the reason
+ * in error. The guest runs on meanwhile (its graphics wait). van_vm_gpu_resume() opens the gate (0). They hold
  * across runs and before the renderer exists (it starts with the gate
  * closed); any thread, one at a time (they serialize), not from the
  * callbacks; -1 for a bad argument.
