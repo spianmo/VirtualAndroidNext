@@ -21,7 +21,12 @@
 // threads that push and read at once; the guest's rumbles as the host's
 // vibrate() calls (Android's 0..255 amplitude back exactly, until
 // stopped, a stop only of the effect that plays and before its end, the
-// run's end); version 5's Bluetooth LE (0 for a version 4 caller, 1 only
+// run's end), the rumbles of Android's EventHub for Telecom's repeating
+// ring and what comes after its stop (the hold: the play at the stop
+// stopped, the loop's plays and stops none until the release, then the
+// next vibration again; a hold in the ring's off step, of an effect
+// played until stopped, the erase of a file's close, an effect uploaded
+// again while it plays); version 5's Bluetooth LE (0 for a version 4 caller, 1 only
 // with its callbacks) and its pushes as the controller's values (an
 // advertisement, a GATT database, a reason; each bad value refused).
 #include <atomic>
@@ -292,6 +297,87 @@ TEST(vibrator_calls)
     CHECK(same(v.off(5199), call(0, 0)));
     CHECK(same(v.rumble(InputRumble{true, 4, 200, 0xffff, 0}, 6000), call(200, 255)));
     CHECK(same(v.off(6200), std::nullopt));  // at its end
+}
+
+// The rumbles our kernel's virtio_input sends for Android's EventHub
+// (devices' InputRumble): EventHub uploads one FF_RUMBLE effect per device
+// (id 0 here) again with each step's length and magnitudes (amplitude a as
+// a << 8 on both channels) and plays it; an off step, a cancel and the
+// file's close (an erase) are the effect's stop
+TEST(vibrator_ring_and_its_hold)
+{
+    using van::devices::virtio::InputRumble;
+    auto call = [](uint32_t d, uint32_t a) { return std::optional<Vibrator::Call>(Vibrator::Call{d, a}); };
+    auto same = [](const std::optional<Vibrator::Call>& a, const std::optional<Vibrator::Call>& b) {
+        return a.has_value() == b.has_value() && (!a || (a->duration_ms == b->duration_ms && a->amplitude == b->amplitude));
+    };
+    const InputRumble on{true, 0, 1000, 0xff00, 0xff00};  // the ring's on step: 1000 ms at 255
+    const InputRumble stop{false, 0, 0, 0, 0};
+    Vibrator v;
+    // Telecom's ring [0 ms off, 1000 ms at 255, 1000 ms off] repeating from
+    // the second step: InputReader's 0 ms step writes no stop (nothing
+    // plays), then a play every 2 s and the off step's stop at its end,
+    // which a host whose play ends by itself gets no call for: 1 s on,
+    // 1 s off on the host
+    for (uint64_t t = 10000; t < 20000; t += 2000) {
+        CHECK(same(v.rumble(on, t), call(1000, 255)));
+        CHECK(same(v.rumble(stop, t + 1000), std::nullopt));
+    }
+    // ... a stop that arrives a moment early (the guest's timer, the
+    // status queue) stops the host's play at the same time
+    CHECK(same(v.rumble(on, 20000), call(1000, 255)));
+    CHECK(same(v.rumble(stop, 20999), call(0, 0)));
+    // Telecom's stop in the on step: the play stops at once; the loop that
+    // Android's input stack steps on is held (its plays and stops none,
+    // counted), and so is a vibration started before the silence replaced
+    // it
+    CHECK(same(v.rumble(on, 22000), call(1000, 255)));
+    CHECK(!v.held() && v.held_plays() == 0);
+    CHECK(same(v.hold(22400), call(0, 0)));
+    CHECK(v.held());
+    CHECK(same(v.rumble(stop, 23000), std::nullopt));
+    CHECK(same(v.rumble(on, 24000), std::nullopt));
+    CHECK(same(v.rumble(InputRumble{true, 0, 350, 0xff00, 0xff00}, 24100), std::nullopt));
+    // the silence (one step at amplitude 0): InputReader's stop of the
+    // play, none
+    CHECK(same(v.rumble(stop, 24200), std::nullopt));
+    CHECK_EQ(v.held_plays(), 2u);
+    // the release: the next vibration plays again; a second hold in the
+    // off step (nothing plays) is no call
+    v.release();
+    CHECK(same(v.rumble(on, 30000), call(1000, 255)));
+    CHECK(same(v.rumble(stop, 31000), std::nullopt));
+    CHECK(same(v.hold(31500), std::nullopt));
+    CHECK(same(v.rumble(on, 32000), std::nullopt));
+    v.release();
+    CHECK(!v.held());
+    CHECK(same(v.rumble(stop, 33000), std::nullopt));  // the held play's stop: nothing plays
+    CHECK(same(v.rumble(InputRumble{true, 0, 50, 0xc800, 0xc800}, 34000), call(50, 200)));
+    CHECK_EQ(v.held_plays(), 3u);  // since the start
+    // a hold after a play's end, and of an effect played until stopped
+    // (EventHub's length 0, -1 from the kernel): its stop
+    CHECK(same(v.hold(34100), std::nullopt));
+    v.release();
+    CHECK(same(v.rumble(InputRumble{true, 0, -1, 0xff00, 0}, 35000), call(UINT32_MAX, 255)));
+    CHECK(same(v.hold(90000), call(0, 0)));
+    CHECK(same(v.hold(90001), std::nullopt));  // a second stop of the ring: nothing more
+    v.release();
+    // the erase of the file's close: the stop of the effect that plays,
+    // also after its end none
+    CHECK(same(v.rumble(on, 100000), call(1000, 255)));
+    CHECK(same(v.rumble(stop, 100500), call(0, 0)));
+    CHECK(same(v.rumble(stop, 100600), std::nullopt));
+    // the effect uploaded again while it plays (EVIOCSFF of the same id,
+    // then its play): the new length from now
+    CHECK(same(v.rumble(on, 110000), call(1000, 255)));
+    CHECK(same(v.rumble(InputRumble{true, 0, 300, 0x8000, 0x8000}, 110200), call(300, 128)));
+    CHECK(same(v.rumble(stop, 110450), call(0, 0)));
+    // the run's end while held: no call, and the hold is over
+    CHECK(same(v.hold(120000), std::nullopt));
+    CHECK(same(v.off(120100), std::nullopt));
+    CHECK(!v.held());
+    CHECK(same(v.rumble(on, 130000), call(1000, 255)));
+    CHECK(same(v.off(130500), call(0, 0)));
 }
 
 TEST(bad_hosts_refused)

@@ -188,8 +188,21 @@ public:
     // (Android's 0..255 amplitude, which EventHub sends as a << 8, comes
     // back exactly), replacing any; a
     // play with both magnitudes 0 is a stop. A stop: only of the effect
-    // that plays, before its end.
+    // that plays, before its end. While held, a play is none (counted in
+    // held_plays()) and nothing plays.
     std::optional<Call> rumble(const devices::virtio::InputRumble& r, uint64_t now_ms);
+    // The guest's ring vibration ended (Telecom stopped it), which
+    // Android's input stack never passes on to the input device's
+    // vibrator (runtime/README.md, Host bridges: vibration): the stop for
+    // a vibration not yet at its end, or none; from now until release()
+    // the guest's plays are none
+    std::optional<Call> hold(uint64_t now_ms);
+    // The guest's input-device vibrator took the vibration that replaced
+    // the ring's (or a new ring started): plays reach the host again
+    void release() { held_ = false; }
+    bool held() const { return held_; }
+    // The plays dropped while held, since the start
+    uint64_t held_plays() const { return held_plays_; }
     // The run ends: the stop for a vibration not yet at its end, or none;
     // nothing plays after it
     std::optional<Call> off(uint64_t now_ms);
@@ -198,6 +211,8 @@ private:
     bool on_ = false;
     uint16_t effect_ = 0;
     uint64_t until_ms_ = 0;  // UINT64_MAX: until stopped
+    bool held_ = false;
+    uint64_t held_plays_ = 0;
 };
 
 }  // namespace van::runtime::vm

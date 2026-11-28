@@ -313,6 +313,13 @@ std::optional<Vibrator::Call> Vibrator::rumble(const dev::virtio::InputRumble& r
         if (!playing || on_) return std::nullopt;
         return Call{0, 0};
     }
+    if (held_) {
+        // the ring's repeating waveform that Android's input stack still
+        // steps after Telecom's stop (or a vibration started in that
+        // moment, which the silence replaces as well)
+        held_plays_++;
+        return std::nullopt;
+    }
     // the high byte: Android's 0..255 amplitude a, which EventHub sends
     // as a << 8 (and a full-scale encoding as a << 8 | a), exactly
     const uint32_t amplitude = std::max<uint32_t>(1, magnitude >> 8);
@@ -327,10 +334,20 @@ std::optional<Vibrator::Call> Vibrator::rumble(const dev::virtio::InputRumble& r
     return Call{ms, amplitude};
 }
 
+std::optional<Vibrator::Call> Vibrator::hold(uint64_t now_ms)
+{
+    held_ = true;
+    const bool playing = on_ && now_ms < until_ms_;
+    on_ = false;
+    if (!playing) return std::nullopt;
+    return Call{0, 0};
+}
+
 std::optional<Vibrator::Call> Vibrator::off(uint64_t now_ms)
 {
     const bool playing = on_ && now_ms < until_ms_;
     on_ = false;
+    held_ = false;
     if (!playing) return std::nullopt;
     return Call{0, 0};
 }

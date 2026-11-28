@@ -1233,7 +1233,10 @@ to the run in progress.
   real vibrations (its oneshot and step waveform vibrations: an app's
   `Vibrator.vibrate` of a duration, `VibrationEffect.createOneShot` and
   `createWaveform` of steps, notifications' and alarms' patterns, the
-  charging ramp) and, through the overlay, the key presses of the
+  charging ramp, an incoming call's ring: 1 s on, 1 s off, ended with
+  the ring when the call is answered, rejected, missed or silenced, as
+  the runtime ends it: runtime/README.md, Host bridges, the ring's end)
+  and, through the overlay, the key presses of the
   guest's soft keyboard (12 ms at full amplitude, each a tap; also once
   when the keyboard's process first shows it). What does not: touch
   feedback (`View.performHapticFeedback`: the prebaked effects click, tick, heavy
