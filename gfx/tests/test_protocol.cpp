@@ -1870,11 +1870,12 @@ float calibrate(Conn& c, std::chrono::milliseconds target)
 }
 #endif
 
-// The gate on a guest connection: while closed no render thread decodes
-// (a round trip of the guest's waits), the library's readback and upload
-// are refused and counted, a close waits for a batch inside and is bounded,
-// an open lets the guest's commands through. Hosts other than Apple's have
-// no gate: refused.
+// The gate on a guest connection: the probe's context once a render thread
+// showed the display; while closed no render thread decodes (a round trip
+// of the guest's waits), the library's readback and upload are refused and
+// counted, a close waits for a batch inside and is bounded, a close waits
+// for a draw the GPU still runs (the probe's drain), an open lets the
+// guest's commands through. Hosts other than Apple's have no gate: refused.
 TEST(gpu_pause)
 {
     REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state && g_api.set_gpu_lost_callback);
@@ -1883,14 +1884,21 @@ TEST(gpu_pause)
     CHECK(g_api.set_gpu_paused(1, 100) == -1);
     CHECK(g_api.set_gpu_paused(0, 0) == -1);
     CHECK(gpu_state().gate == 0);
+    CHECK(gpu_state().probe == 0);
 #else
     VanGfxGpuState st = gpu_state();
     CHECK(st.gate == 1 && st.closed == 0 && st.lost == 0);
+    CHECK(st.probe == 0);  // no display seen yet
     GuestPipe proc;
     const uint64_t puid = open_process(proc);
     std::unique_ptr<Conn> a = open_conn(puid, kW, kH);
     a->gl.clear(0.0f, 0.0f, 1.0f);
     CHECK(post_and_wait(a->gl, a->cb, 0));
+    // the probe's context, once a render thread showed it the display
+    for (const auto until = std::chrono::steady_clock::now() + 5s;
+         gpu_state().probe != 1 && std::chrono::steady_clock::now() < until;)
+        std::this_thread::sleep_for(20ms);
+    CHECK(gpu_state().probe == 1);
 
     // closed: nothing inside, so at once
     auto t0 = std::chrono::steady_clock::now();
@@ -1961,6 +1969,24 @@ TEST(gpu_pause)
     CHECK(g_api.set_gpu_paused(0, 0) == 0);
     CHECK(destroy_sync(a->gl, s) == 0);
     CHECK(gpu_state().lost == 0);
+
+    // a slow draw committed (flushed, its fence made) and nothing inside
+    // the gate: the close returns only once the GPU finished it (the
+    // probe's clear and glFinish after it on the display's queue), and its
+    // fence has signalled when the gate opens
+    slow_draw(*a, n);
+    const uint64_t s2 = create_sync(a->gl, false, false);
+    REQUIRE(s2);
+    t0 = std::chrono::steady_clock::now();
+    CHECK(g_api.set_gpu_paused(1, 5000) == 0);
+    const auto drained = std::chrono::steady_clock::now() - t0;
+    std::printf("close after a committed slow draw: %lld ms\n",
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(drained).count()));
+    CHECK(gpu_state().last_close_quiet == 1);
+    CHECK(drained >= 100ms);
+    CHECK(g_api.set_gpu_paused(0, 0) == 0);
+    CHECK(client_wait_sync(a->gl, s2, 0) == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(destroy_sync(a->gl, s2) == 0);
 
     CHECK(a->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
     a->ref.close();
@@ -2146,6 +2172,97 @@ TEST(gpu_refusal)
         c->ref.close();
         c->pipe.close();
     }
+    proc.close();
+}
+
+// A guest connection and a guest process that go while the gate is closed
+// and Metal refuses (a guest app that dies while the iOS app is in the
+// background): the connection's render thread leaves with a draw it never
+// flushed, so its end (its context unbound and destroyed) would commit it;
+// the process's cleanup (its window surfaces and color buffers, the
+// cleanup's own contexts bound) comes after its render threads ended. Both
+// wait at the closed gate: no buffer refused while closed, the teardowns
+// done after the open, no buffer failed and the GPU context kept.
+// VAN_GFX_TEST_NO_GATE=1 skips the gate (the case then shows what reaches
+// Metal without it).
+TEST(gpu_refusal_teardown)
+{
+    REQUIRE(g_api.set_gpu_paused && g_api.get_gpu_state);
+    REQUIRE(van_mtl_refuse_install() == 1);
+    REQUIRE(start_renderer() == 0);
+    const bool gate = !std::getenv("VAN_GFX_TEST_NO_GATE");
+    const auto draw_unflushed = [](Conn& c) {
+        Packet u(OP_glUniform1f);
+        u.i32(c.loop).f32(4);
+        c.gl.send(u);
+        c.gl.call(OP_glDrawArrays, {GL_TRIANGLES, 0, 3}, false);
+        (void)c.gl.renderer_version();  // decoded (a round trip), not flushed
+    };
+    const auto refused = [] {
+        uint64_t r = 0, f = 0;
+        van_mtl_refuse_counts(&r, &f);
+        return r;
+    };
+
+    // 1. a connection's end: its thread unbinds a context with a draw in it
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    std::unique_ptr<Conn> x = open_conn(puid, kW, kH);
+    std::unique_ptr<Conn> keep = open_conn(puid, 64, 64);  // the process stays
+    draw_unflushed(*x);
+    CHECK(!gate || g_api.set_gpu_paused(1, 2000) == 0);
+    const uint64_t r0 = refused();
+    van_mtl_refuse_set(VAN_MTL_ERROR_NOT_PERMITTED, 0);
+    x->pipe.close();
+    std::this_thread::sleep_for(700ms);
+    const uint64_t r1 = refused();
+    van_mtl_refuse_set(0, 0);
+    CHECK(!gate || g_api.set_gpu_paused(0, 0) == 0);
+    std::printf("a connection gone while closed: %llu buffers refused\n", static_cast<unsigned long long>(r1 - r0));
+    CHECK(r1 == r0);
+    x->ref.close();
+
+    // 2. a process's cleanup: its connection went while open, its window
+    // surface and color buffers go with it
+    GuestPipe proc2;
+    const uint64_t puid2 = open_process(proc2);
+    std::unique_ptr<Conn> y = open_conn(puid2, kW, kH);
+    y->gl.clear(0.0f, 1.0f, 0.0f);
+    CHECK(post_and_wait(y->gl, y->cb, 0));
+    draw_unflushed(*y);
+    y->pipe.close();
+    std::this_thread::sleep_for(300ms);  // its render thread ended (the gate open)
+    CHECK(!gate || g_api.set_gpu_paused(1, 2000) == 0);
+    const uint64_t r2 = refused();
+    van_mtl_refuse_set(VAN_MTL_ERROR_NOT_PERMITTED, 0);
+    y->ref.close();
+    proc2.close();
+    std::this_thread::sleep_for(700ms);
+    const uint64_t r3 = refused();
+    van_mtl_refuse_set(0, 0);
+    CHECK(!gate || g_api.set_gpu_paused(0, 0) == 0);
+    std::printf("a process gone while closed: %llu buffers refused\n", static_cast<unsigned long long>(r3 - r2));
+    CHECK(r3 == r2);
+
+    // afterwards the GPU answers: a draw of the connection that stayed
+    std::this_thread::sleep_for(1500ms);  // the teardowns, a probe's check
+    keep->gl.clear(1.0f, 0.0f, 0.0f);
+    const uint64_t s = create_sync(keep->gl, false, false);
+    REQUIRE(s);
+    CHECK(client_wait_sync(keep->gl, s, 2000000000ull) == EGL_CONDITION_SATISFIED_KHR);
+    CHECK(destroy_sync(keep->gl, s) == 0);
+    uint64_t r = 0, failed = 0;
+    van_mtl_refuse_counts(&r, &failed);
+    const VanGfxGpuState st = gpu_state();
+    std::printf("afterwards: %llu buffers failed on the GPU, GPU context %s, %llu waits at the gate\n",
+                static_cast<unsigned long long>(failed), st.lost ? "LOST" : "kept",
+                static_cast<unsigned long long>(st.held_total));
+    CHECK(failed == 0);
+    CHECK(st.lost == 0);
+    CHECK(!gate || st.held_total >= 2);
+    CHECK(keep->gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+    keep->ref.close();
+    keep->pipe.close();
     proc.close();
 }
 

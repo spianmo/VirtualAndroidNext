@@ -257,10 +257,11 @@ int van_gfx_update_color_buffer(uint32_t handle, uint32_t width, uint32_t height
  * answer PIPE_ERROR_AGAIN. It waits at most timeout_ms (0: 2000) for what
  * already passed the gate to leave it, then for the GPU to finish what was
  * committed (a clear and glFinish of the library's own probe context on the
- * renderer's EGL display). 0 when both happened in time, VAN_GFX_GPU_E_BUSY
- * when the gate is closed but the bound passed first (logged), -1 without a
- * renderer or on a host without the gate (not Apple). Closed twice: waits
- * again.
+ * renderer's EGL display). 0 when both happened in time (also before
+ * anything rendered, and, logged, while the probe has no context: the
+ * state's probe 0, the GPU not waited for), VAN_GFX_GPU_E_BUSY when the
+ * gate is closed but the bound passed first (logged), -1 without a renderer
+ * or on a host without the gate (not Apple). Closed twice: waits again.
  * van_gfx_set_gpu_paused(0, 0) opens it (0; -1 without a renderer): the
  * waiting threads go on and the probe checks the GPU context at once.
  * Any thread but the library's callbacks, without the pipe lock, one call
@@ -285,6 +286,8 @@ typedef struct VanGfxGpuState {
     uint32_t held;        /* threads waiting at the closed gate now */
     uint32_t last_close_ms; /* the last close's wait (gate and GPU) */
     uint32_t last_close_quiet; /* 1: the last close returned 0 */
+    uint32_t probe;       /* 1: the probe has its context (closes wait for the GPU, a loss is found) */
+    uint32_t reserved;
     uint64_t closes;      /* closes of an open gate */
     uint64_t held_total;  /* waits at a closed gate */
     uint64_t refused;     /* readbacks and uploads refused while closed */

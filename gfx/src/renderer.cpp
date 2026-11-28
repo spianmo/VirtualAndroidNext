@@ -546,12 +546,26 @@ int Renderer::set_gpu_paused(bool paused, std::chrono::milliseconds timeout)
     const GpuGate::Closed closed = gate_.close(deadline);
     // what was committed before the gate closed finishes on the GPU: the
     // probe's buffer completes after it (one Metal queue per display)
-    const bool drained = closed.quiet && probe::drain(deadline);
+    const probe::Drain drain = closed.quiet ? probe::drain(deadline) : probe::Drain::Timeout;
+    const bool drained = closed.quiet && drain != probe::Drain::Timeout;
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(GpuGate::Clock::now() - start);
     last_close_ms_.store(static_cast<uint32_t>(std::min<int64_t>(took.count(), UINT32_MAX)));
     last_close_quiet_.store(drained ? 1 : 0);
-    if (drained) {
+    if (drain == probe::Drain::Done) {
         gfx_log(VAN_GFX_LOG_INFO, "gpu: the gate is closed, the GPU idle, in %lld ms (%u waiting at it)",
+                static_cast<long long>(took.count()), closed.held);
+        return 0;
+    }
+    if (drain == probe::Drain::Nothing) {
+        gfx_log(VAN_GFX_LOG_INFO, "gpu: the gate is closed in %lld ms (%u waiting at it), nothing rendered yet",
+                static_cast<long long>(took.count()), closed.held);
+        return 0;
+    }
+    if (drain == probe::Drain::NoContext) {
+        // (the state's probe 0)
+        gfx_log(VAN_GFX_LOG_ERROR,
+                "gpu: the gate is closed in %lld ms (%u waiting at it), but the probe has no context: the GPU was "
+                "not waited for",
                 static_cast<long long>(took.count()), closed.held);
         return 0;
     }
@@ -586,6 +600,7 @@ void Renderer::gpu_state(VanGfxGpuState& out)
     out.last_close_quiet = last_close_quiet_.load();
 #ifdef __APPLE__
     out.checks = probe::checks();
+    out.probe = has_gate_ && probe::has_context() ? 1 : 0;
 #endif
     std::lock_guard lock(lost_mu_);
     out.lost = lost_ ? 1 : 0;

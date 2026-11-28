@@ -63,9 +63,12 @@ struct State {
     bool started = false;
     bool stopping = false;
     bool exited = false;
-    // GPU checks (a clear and glFinish, then the status) asked for and done
+    // GPU checks (a clear and glFinish, then the status) asked for, done,
+    // and done with the context (its glFinish ran)
     uint64_t requested = 0;
     uint64_t done = 0;
+    uint64_t finished = 0;
+    std::atomic<bool> context{false};
     bool lost = false;
     std::string reason;
     std::atomic<uint64_t> checks{0};
@@ -123,8 +126,9 @@ void destroy(const Fns& f, Context& c)
     c = Context{};
 }
 
-// A 1x1 pbuffer context on the display, current on this thread
-bool make_context(const Fns& f, EGLDisplay display, Context& c)
+// A 1x1 pbuffer context on the display, current on this thread (a failure
+// logged unless quiet)
+bool make_context(const Fns& f, EGLDisplay display, Context& c, bool quiet)
 {
     const EGLint config_attribs[] = {EGL_RED_SIZE,     8, EGL_GREEN_SIZE,      8,
                                      EGL_BLUE_SIZE,    8, EGL_ALPHA_SIZE,      8,
@@ -133,7 +137,8 @@ bool make_context(const Fns& f, EGLDisplay display, Context& c)
     EGLConfig config = nullptr;
     EGLint n = 0;
     if (!f.ChooseConfig(display, config_attribs, &config, 1, &n) || n < 1) {
-        gfx_log(VAN_GFX_LOG_ERROR, "gpu probe: no pbuffer config (EGL error 0x%x)", f.EglGetError());
+        const EGLint e = f.EglGetError();
+        if (!quiet) gfx_log(VAN_GFX_LOG_ERROR, "gpu probe: no pbuffer config (EGL error 0x%x)", e);
         return false;
     }
     c.display = display;
@@ -151,8 +156,12 @@ bool make_context(const Fns& f, EGLDisplay display, Context& c)
         notified = false;
     }
     if (!c.surface || !c.context || !f.MakeCurrent(display, c.surface, c.surface, c.context)) {
-        gfx_log(VAN_GFX_LOG_ERROR, "gpu probe: no context on the renderer's display (EGL error 0x%x)",
-                f.EglGetError());
+        const EGLint e = f.EglGetError();
+        if (!quiet)
+            gfx_log(VAN_GFX_LOG_ERROR,
+                    "gpu probe: no context on the renderer's display (EGL error 0x%x): the closes do not wait for "
+                    "the GPU and no lost context is found until it can be made (tried each second)",
+                    e);
         destroy(f, c);
         return false;
     }
@@ -193,21 +202,36 @@ bool context_lost(const Fns& f, std::string* reason)
 void run(State& s)
 {
     Context c;
-    bool failed = false;
+    // the context's tries: the next one (each second after a failure)
+    uint64_t tries = 0;
+    Clock::time_point retry_at{};
     std::unique_lock lock(s.mu);
     for (;;) {
-        // each second (the status only), or at once for a GPU check
-        s.cv.wait_for(lock, std::chrono::seconds(1), [&s, &c, failed] {
-            return s.stopping || s.requested > s.done || (!c.context && !failed && s.display.load());
+        // each second (the status only; a context not made yet tried
+        // again), or at once for a GPU check
+        s.cv.wait_for(lock, std::chrono::seconds(1), [&s, &c, &retry_at] {
+            return s.stopping || s.requested > s.done ||
+                   (!c.context && s.display.load() && Clock::now() >= retry_at);
         });
         if (s.stopping) break;
         const uint64_t want = s.requested;
         const bool gpu = want > s.done;
         EGLDisplay display = s.display.load();
         lock.unlock();
-        if (!c.context && !failed && display) failed = !make_context(s.f, display, c);
+        if (!c.context && display && Clock::now() >= retry_at) {
+            // the first failure logged, then each minute's
+            if (make_context(s.f, display, c, tries % 60 != 0)) {
+                if (tries) gfx_log(VAN_GFX_LOG_INFO, "gpu probe: the context made at try %llu",
+                                   static_cast<unsigned long long>(tries + 1));
+                s.context.store(true);
+            } else {
+                retry_at = Clock::now() + std::chrono::seconds(1);
+            }
+            tries++;
+        }
         std::string why;
         bool lost = false;
+        bool finished = false;
         if (c.context) {
             if (gpu) {
                 // a buffer of this context, completed after every buffer
@@ -215,12 +239,14 @@ void run(State& s)
                 s.f.ClearColor(0, 0, 0, 0);
                 s.f.Clear(GL_COLOR_BUFFER_BIT);
                 s.f.Finish();
+                finished = true;
             }
             lost = context_lost(s.f, &why);
             s.checks.fetch_add(1, std::memory_order_relaxed);
         }
         lock.lock();
         if (s.done < want) s.done = want;
+        if (finished && s.finished < want) s.finished = want;
         s.cv.notify_all();
         if (lost && !s.lost) {
             s.lost = true;
@@ -232,6 +258,7 @@ void run(State& s)
         }
     }
     lock.unlock();
+    s.context.store(false);
     destroy(s.f, c);
     lock.lock();
     s.exited = true;
@@ -266,15 +293,19 @@ void see_current_display()
     if (s.display.compare_exchange_strong(none, d)) s.cv.notify_all();
 }
 
-bool drain(Clock::time_point deadline)
+Drain drain(Clock::time_point deadline)
 {
     State& s = state();
     std::unique_lock lock(s.mu);
-    if (!s.started || s.stopping || !s.display.load()) return true;  // nothing rendered (or no probe)
+    if (!s.started || s.stopping || !s.display.load()) return Drain::Nothing;  // nothing rendered (or no probe)
     const uint64_t mine = ++s.requested;
     s.cv.notify_all();
-    return s.cv.wait_until(lock, deadline, [&s, mine] { return s.done >= mine || s.stopping; });
+    if (!s.cv.wait_until(lock, deadline, [&s, mine] { return s.done >= mine || s.stopping; })) return Drain::Timeout;
+    if (s.finished >= mine) return Drain::Done;
+    return s.stopping ? Drain::Nothing : Drain::NoContext;
 }
+
+bool has_context() { return state().context.load(); }
 
 void check()
 {

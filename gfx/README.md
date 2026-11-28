@@ -37,7 +37,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on Apple hosts; `--sdk` for iOS) |
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -394,15 +394,20 @@ optional by `dlsym()`):
   for what passed the gate to leave it, then for the GPU to finish what
   was committed: the probe's clear and `glFinish` (ANGLE has one Metal
   queue per display, so the probe's buffer completes after every buffer
-  committed before it). 0 when both happened in time, `VAN_GFX_GPU_E_BUSY`
-  when the gate is closed but the bound passed first (logged), -1 without a
-  renderer or on a host without the gate.
+  committed before it). 0 when both happened in time (also before
+  anything rendered, and, logged as `gpu: the gate is closed ... but the
+  probe has no context: the GPU was not waited for`, while the probe has
+  no context), `VAN_GFX_GPU_E_BUSY` when the gate is closed but the bound
+  passed first (logged), -1 without a renderer or on a host without the
+  gate.
 - `van_gfx_set_gpu_paused(0, 0)` opens it: the waiting threads go on and
   the probe checks the GPU context at once.
 - The probe (`src/gpu_probe.cpp`): a 1x1 pbuffer context of the library's
   own on the renderer's display (taken from the first render thread that
-  passes the gate), with `EGL_LOSE_CONTEXT_ON_RESET`, current on a thread
-  of its own. It checks `glGetGraphicsResetStatusEXT` (and
+  passes the gate; a context that cannot be made is tried again each
+  second, its first failure and each minute's logged), with
+  `EGL_LOSE_CONTEXT_ON_RESET`, current on a thread of its own. Without it
+  the closes do not wait for the GPU and no loss is found. It checks `glGetGraphicsResetStatusEXT` (and
   `GL_CONTEXT_LOST`) each second and after each close and open. A reset is
   a lost GPU context for the process: `van_gfx_get_gpu_state()` says
   `lost` with the reason, and the callback of
@@ -410,7 +415,8 @@ optional by `dlsym()`):
   once on the caller's for a callback set afterwards).
 - `van_gfx_get_gpu_state()`: whether the host has the gate, closed, lost,
   inside and waiting now, closes, waits at the gate, refusals, the last
-  close's time and result, the probe's checks.
+  close's time and result, whether the probe has its context (`probe`),
+  the probe's checks.
 - Calls are serialized, from any thread but the library's callbacks,
   without the pipe lock. `van_gfx_teardown()` opens the gate for good
   (the renderer's threads must reach their end) and stops the probe.
@@ -418,6 +424,18 @@ optional by `dlsym()`):
 The runtime closes the gate through `van_vm_gpu_pause()` (runtime/README.md,
 The in-process guest), the app before its scene leaves the foreground
 (app/README.md, Background).
+
+What the Mac's tests show (Metal refusing as iOS does, `metal_refuse.mm`):
+the batch gate (kind 0) and the render thread's end (kind 1) each keep
+command buffers from Metal that reach it without them (`gfx-gpu-refusal`,
+`gfx-gpu-refusal-teardown`), and the close's wait for the GPU returns only
+after a draw already committed has finished (`gfx-gpu-pause`). The process
+cleanup (kind 3) is held at the closed gate (counted), but on the Mac it
+commits no command buffer even without the gate, and the post worker
+(kind 2) runs no task on Apple hosts at this pin (gfxstream hands its tasks
+to `run_on_ui_thread`, which does nothing): those two points are defence
+no test shows to be needed. Whether iOS also fails buffers already
+committed when the app goes to the background is not known.
 
 ## Renderer configuration
 
@@ -464,8 +482,9 @@ The in-process guest), the app before its scene leaves the foreground
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
 | `gfx-update-color-buffer-yuv` | integration | `van_gfx_update_color_buffer()` into a YUV_420_888 color buffer (`rcCreateColorBufferDMA` with framework format 2): `rcReadColorBuffer` reads white where Y was 235 and black where it was 16, red where the picture was red (Y 81, U 90, V 240) and blue where it was blue (Y 41, U 240, V 110), so the chroma planes are taken in I420's order; a zero handle, no pixels, a short size, an oversized width, an unknown handle and a stopped renderer are refused; an RGBA color buffer and a YV12 one of width 48 (padded chroma stride), each given a picture that ends right before an inaccessible page, are refused with nothing read past it (the RGBA one keeps its content) |
-| `gfx-gpu-pause` | integration | the gate on a guest connection: on Linux refused (-1, no gate); on macOS closed at once while idle, `van_gfx_read_screen()` and `van_gfx_update_color_buffer()` refused and counted, a guest's clear and round trip wait at the gate (one thread held, none inside) and finish after the open with the clear drawn; a close with a batch inside (a client wait for a draw of about 250 ms) answers `VAN_GFX_GPU_E_BUSY` within its 60 ms bound, a close with time enough then returns 0 after the batch ended; the GPU context is not lost |
+| `gfx-gpu-pause` | integration | the gate on a guest connection: on Linux refused (-1, no gate, no probe); on macOS no probe context before anything rendered and one after the first batch, closed at once while idle, `van_gfx_read_screen()` and `van_gfx_update_color_buffer()` refused and counted, a guest's clear and round trip wait at the gate (one thread held, none inside) and finish after the open with the clear drawn; a close with a batch inside (a client wait for a draw of about 250 ms) answers `VAN_GFX_GPU_E_BUSY` within its 60 ms bound, a close with time enough then returns 0 after the batch ended; a close right after a slow draw was committed (nothing inside) returns only after at least 100 ms, its fence signalled at the open (without the probe's drain: at once, the fence not signalled); the GPU context is not lost |
 | `gfx-gpu-refusal` | integration (macOS) | iOS's refusal of a background application's command buffers on the Mac (`metal_refuse.mm`, `MTLCommandBufferErrorNotPermitted`): with the gate open the guest's draws reach Metal while it refuses (thousands of buffers refused in 300 ms); a guest GPU load across two connections (A draws, fences and posts; B waits on the GPU for A's latest fence with `rcWaitSyncKHR` and draws) through five background stays with the gate closed first: no buffer refused and no guest round while closed, the load goes on after each open; afterwards no buffer failed on the GPU, the GPU context is not lost, no "Failed to create EGL fence sync", a fence signals and a clear lands |
+| `gfx-gpu-refusal-teardown` | integration (macOS) | teardowns while the gate is closed and Metal refuses: a guest connection that goes with a draw it never flushed (its render thread's end unbinds and destroys its context) and a guest process whose cleanup comes after its render thread ended; no buffer refused while closed, both held at the gate, nothing failed afterwards, the GPU context kept, a fence signals; without the gate (`VAN_GFX_TEST_NO_GATE=1`) the connection's end commits a buffer while refused |
 | `gfx-gpu-lost` | integration (macOS) | one command buffer failing on the GPU (`MTLCommandBufferErrorTimeout`, as a buffer that waits for a lost fence signal): the probe finds the GPU context lost within a second, the state says so with the reason, the lost callback runs once and at once for a callback set afterwards; a close and an open still answer, the loss stays |
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |

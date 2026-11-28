@@ -107,7 +107,7 @@ set(gfx_cases protocol processes display update_color_buffer_yuv teardown_open t
     dma dma_bounds dma_buffers sync_lifetime gpu_pause)
 if(VAN_PLATFORM STREQUAL "macos")
     # Metal's refusals and a failed command buffer (metal_refuse.h)
-    list(APPEND gfx_cases gpu_refusal gpu_lost)
+    list(APPEND gfx_cases gpu_refusal gpu_refusal_teardown gpu_lost)
 endif()
 foreach(case ${gfx_cases})
     string(REPLACE "_" "-" name "${case}")
