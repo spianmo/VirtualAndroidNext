@@ -209,7 +209,11 @@ pause). No command buffer may reach Metal in the background; afterwards
 none failed on the GPU, runtime.log has no "Failed to create EGL fence
 sync", logcat no RenderThread crash (bindTextureToScratchUnit) and the
 crash buffer no new fatal signal, the GPU context is kept, the gate
-closed N times, and a tap brings a frame. Then one command buffer fails
+closed N times, at least GPU_HOST_COMPOSED of the frames SurfaceFlinger
+presented through the stays were host composition's (the renderer's post
+worker composed and posted them: TimeStats' frames less its client
+composition's; the launcher's blurred drawer is the client's), and a tap
+brings a frame. Then one command buffer fails
 on the GPU ("2 once": a timeout, as a buffer that waits for a lost fence
 signal): the run ends FAILED within 60 s with "the renderer's GPU
 context was lost" in van_vm_info.error and runtime.log, and a start
@@ -2756,6 +2760,9 @@ GPU_SWIPES = [(360, 1150, 360, 300, 250), (360, 300, 360, 1150, 250), (600, 640,
 FENCE_ERROR = "Failed to create EGL fence sync"
 GPU_CRASH = re.compile(r"bindTextureToScratchUnit|Fatal signal \d+ \(SIG\w+\).*\(RenderThread\)")
 GPU_LOST = "the renderer's GPU context was lost"
+# frames that host composition composed and posted through the stays, at
+# least (SurfaceFlinger's frames less its client composition's)
+GPU_HOST_COMPOSED = 20
 
 
 def injector_counts(path: str) -> tuple[int, int]:
@@ -2828,6 +2835,10 @@ def gpu_check(args, data: str) -> int:
         guest.boot(600)
         time.sleep(20)
         crashes0 = guest.sh("logcat -d -b crash | grep -c 'Fatal signal' || true").strip()
+        # host composition through the stays (gfx/README.md, The GPU gate):
+        # SurfaceFlinger's TimeStats count what it composed itself
+        guest.sh("dumpsys SurfaceFlinger --timestats -disable -clear >/dev/null 2>&1; "
+                 "dumpsys SurfaceFlinger --timestats -enable >/dev/null 2>&1")
         stop.clear()
         swiping = threading.Thread(target=activity, daemon=True)
         swiping.start()
@@ -2867,6 +2878,10 @@ def gpu_check(args, data: str) -> int:
         stop.set()
         swiping.join(timeout=90)
         time.sleep(3)
+        total, client = composition_counts(guest)
+        guest.sh("dumpsys SurfaceFlinger --timestats -disable >/dev/null 2>&1")
+        log(f"host composition through the stays: {total} frames presented, {client} composed by SurfaceFlinger, "
+            f"{total - client} by the renderer")
         refused1, failed1 = injector_counts(err_path)
         gpu = dict(kv.split("=", 1) for kv in probe.call("gpu").split()[2:])
         frames_before, _ = probe.frames()
@@ -2896,6 +2911,9 @@ def gpu_check(args, data: str) -> int:
             raise Failure(f"the gate closed {gpu.get('pauses')} times, not {args.gpu_cycles}")
         if gpu.get("probe") != "1":
             raise Failure(f"the renderer's GPU probe has no context (the closes did not wait for the GPU): {gpu}")
+        if total - client < GPU_HOST_COMPOSED:
+            raise Failure(f"{total - client} of {total} frames through the stays were host composition's (the gate "
+                          f"was not checked with host composition)")
         if gate and not args.no_lost:
             # a command buffer that fails on the GPU (as one waiting for a
             # lost fence signal): the run ends FAILED with the reason, and a

@@ -1127,8 +1127,10 @@ back after 2 s), even ones a background right after the foreground (0.4
 s, no pause); no command buffer reaches Metal in the background, none
 fails on the GPU, `runtime.log` has no `Failed to create EGL fence sync`,
 logcat no RenderThread crash, the crash buffer no new fatal signal, the
-GPU context is kept, the gate closed 10 times and the renderer's probe
-has its context (`probe=1`); then one command buffer
+GPU context is kept, the gate closed 10 times, the renderer's probe
+has its context (`probe=1`) and at least 20 of the frames
+SurfaceFlinger presented through the stays were host composition's (its
+TimeStats' frames less its client composition's); then one command buffer
 that fails on the GPU ends the run `FAILED` with the lost GPU context's
 words and a later start is refused with them. `--no-gate` runs the stays
 without the gate: buffers reach Metal in the background and the check
