@@ -26,7 +26,10 @@
 // stopped, the loop's plays and stops none until the release, then the
 // next vibration again; a hold in the ring's off step, of an effect
 // played until stopped, the erase of a file's close, an effect uploaded
-// again while it plays); version 5's Bluetooth LE (0 for a version 4 caller, 1 only
+// again while it plays; the hold's ring shapes: the ring's plays before the
+// latest since its start, a vibration of another shape that came before
+// the hold, which makes none, and in it, which ends it, a ring stopped at
+// its first play, none in the window); version 5's Bluetooth LE (0 for a version 4 caller, 1 only
 // with its callbacks) and its pushes as the controller's values (an
 // advertisement, a GATT database, a reason; each bad value refused).
 #include <atomic>
@@ -329,35 +332,37 @@ TEST(vibrator_ring_and_its_hold)
     CHECK(same(v.rumble(stop, 20999), call(0, 0)));
     // Telecom's stop in the on step: the play stops at once; the loop that
     // Android's input stack steps on is held (its plays and stops none,
-    // counted), and so is a vibration started before the silence replaced
-    // it
+    // counted)
     CHECK(same(v.rumble(on, 22000), call(1000, 255)));
     CHECK(!v.held() && v.held_plays() == 0);
     CHECK(same(v.hold(22400), call(0, 0)));
     CHECK(v.held());
     CHECK(same(v.rumble(stop, 23000), std::nullopt));
     CHECK(same(v.rumble(on, 24000), std::nullopt));
-    CHECK(same(v.rumble(InputRumble{true, 0, 350, 0xff00, 0xff00}, 24100), std::nullopt));
     // the silence (one step at amplitude 0): InputReader's stop of the
     // play, none
     CHECK(same(v.rumble(stop, 24200), std::nullopt));
-    CHECK_EQ(v.held_plays(), 2u);
+    CHECK_EQ(v.held_plays(), 1u);
+    CHECK_EQ(v.replaced(), 0u);
     // the release: the next vibration plays again; a second hold in the
     // off step (nothing plays) is no call
     v.release();
     CHECK(same(v.rumble(on, 30000), call(1000, 255)));
     CHECK(same(v.rumble(stop, 31000), std::nullopt));
     CHECK(same(v.hold(31500), std::nullopt));
+    CHECK(v.held());
     CHECK(same(v.rumble(on, 32000), std::nullopt));
     v.release();
     CHECK(!v.held());
     CHECK(same(v.rumble(stop, 33000), std::nullopt));  // the held play's stop: nothing plays
     CHECK(same(v.rumble(InputRumble{true, 0, 50, 0xc800, 0xc800}, 34000), call(50, 200)));
-    CHECK_EQ(v.held_plays(), 3u);  // since the start
-    // a hold after a play's end, and of an effect played until stopped
-    // (EventHub's length 0, -1 from the kernel): its stop
+    CHECK_EQ(v.held_plays(), 2u);  // since the start
+    // a hold after a play of another shape than the plays before it (the
+    // loop replaced in the guest already): no hold
     CHECK(same(v.hold(34100), std::nullopt));
-    v.release();
+    CHECK(!v.held() && v.replaced() == 1u);
+    // a hold of an effect played until stopped (EventHub's length 0, -1
+    // from the kernel), the only play: its stop
     CHECK(same(v.rumble(InputRumble{true, 0, -1, 0xff00, 0}, 35000), call(UINT32_MAX, 255)));
     CHECK(same(v.hold(90000), call(0, 0)));
     CHECK(same(v.hold(90001), std::nullopt));  // a second stop of the ring: nothing more
@@ -378,6 +383,77 @@ TEST(vibrator_ring_and_its_hold)
     CHECK(!v.held());
     CHECK(same(v.rumble(on, 130000), call(1000, 255)));
     CHECK(same(v.off(130500), call(0, 0)));
+}
+
+// The hold's ring shapes (Vibrator::hold()): the plays of the ring before
+// the latest; a vibration of another shape, before or while held, replaced
+// the loop in the guest (the missed call's notification: 350 ms, 250 ms
+// off, 350 ms)
+TEST(vibrator_hold_of_the_ring_shapes)
+{
+    using van::devices::virtio::InputRumble;
+    auto call = [](uint32_t d, uint32_t a) { return std::optional<Vibrator::Call>(Vibrator::Call{d, a}); };
+    auto same = [](const std::optional<Vibrator::Call>& a, const std::optional<Vibrator::Call>& b) {
+        return a.has_value() == b.has_value() && (!a || (a->duration_ms == b->duration_ms && a->amplitude == b->amplitude));
+    };
+    const InputRumble on{true, 0, 1000, 0xff00, 0xff00};
+    const InputRumble note{true, 0, 350, 0xff00, 0xff00};
+    const InputRumble stop{false, 0, 0, 0, 0};
+    Vibrator v;
+    // a keyboard tap before the call is not the ring's: the ring's start
+    // (read 300 ms after its first play) bounds the shapes
+    CHECK(same(v.rumble(InputRumble{true, 0, 12, 0x5000, 0x5000}, 5000), call(12, 80)));
+    for (uint64_t t = 10000; t < 20000; t += 2000) {
+        if (t == 10000) v.ring(10300);
+        CHECK(same(v.rumble(on, t), call(1000, 255)));
+        CHECK(same(v.rumble(stop, t + 1000), std::nullopt));
+    }
+    // the stop of the missed call in the off step, read 500 ms late: the
+    // notification's first play came before the hold, which it replaced
+    // already: it plays on, no hold, and so does its second play
+    CHECK(same(v.rumble(note, 19450), call(350, 255)));
+    CHECK(same(v.hold(19500), std::nullopt));
+    CHECK(!v.held() && v.replaced() == 1u);
+    CHECK(same(v.rumble(stop, 19800), std::nullopt));  // its end
+    CHECK(same(v.rumble(note, 20050), call(350, 255)));
+    // the next ring; its stop read in time: held, the loop's next play
+    // none, the notification's plays play and end the hold
+    v.ring(30300);
+    CHECK(same(v.rumble(on, 30000), call(1000, 255)));
+    CHECK(same(v.rumble(stop, 31000), std::nullopt));
+    CHECK(same(v.rumble(on, 32000), call(1000, 255)));
+    CHECK(same(v.hold(32600), call(0, 0)));
+    CHECK(v.held());
+    CHECK(same(v.rumble(on, 34000), std::nullopt));
+    CHECK(same(v.rumble(note, 34400), call(350, 255)));
+    CHECK(!v.held() && v.replaced() == 2u && v.held_plays() == 1u);
+    CHECK(same(v.rumble(stop, 34700), call(0, 0)));  // the notification's own stop, early
+    CHECK(same(v.rumble(note, 35000), call(350, 255)));
+    // a ring stopped at its first play: that play's shape; a tap while held
+    // replaced the loop
+    v.ring(40300);
+    CHECK(same(v.rumble(on, 40000), call(1000, 255)));
+    CHECK(same(v.hold(40500), call(0, 0)));
+    CHECK(same(v.rumble(on, 42000), std::nullopt));
+    CHECK(same(v.rumble(InputRumble{true, 0, 12, 0x5000, 0x5000}, 42500), call(12, 80)));
+    CHECK(!v.held() && v.replaced() == 3u);
+    // a stop with no play in the window (none since 2 s before the ring's
+    // start): every play none while held
+    v.ring(60000);
+    CHECK(same(v.hold(60100), std::nullopt));
+    CHECK(v.held());
+    CHECK(same(v.rumble(note, 60200), std::nullopt));
+    CHECK(v.held() && v.held_plays() == 3u);
+    // a hold while held changes nothing; the release
+    CHECK(same(v.hold(60300), std::nullopt));
+    v.release();
+    CHECK(same(v.rumble(note, 61000), call(350, 255)));
+    // without the ring's start: the plays of the last 6 s before the stop
+    CHECK(same(v.rumble(on, 70000), call(1000, 255)));
+    CHECK(same(v.rumble(on, 72000), call(1000, 255)));
+    CHECK(same(v.hold(72500), call(0, 0)));
+    CHECK(same(v.rumble(note, 74000), call(350, 255)));  // the 61 s play is not the ring's
+    CHECK(!v.held() && v.replaced() == 4u);
 }
 
 TEST(bad_hosts_refused)

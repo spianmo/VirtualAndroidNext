@@ -188,31 +188,70 @@ public:
     // (Android's 0..255 amplitude, which EventHub sends as a << 8, comes
     // back exactly), replacing any; a
     // play with both magnitudes 0 is a stop. A stop: only of the effect
-    // that plays, before its end. While held, a play is none (counted in
-    // held_plays()) and nothing plays.
+    // that plays, before its end. While held, a play of one of the ring's
+    // shapes is none (counted in held_plays()) and nothing plays; a play of
+    // another shape plays and ends the hold (counted in replaced()).
     std::optional<Call> rumble(const devices::virtio::InputRumble& r, uint64_t now_ms);
+    // A call's ring started (Telecom's start of its vibration, as read,
+    // later than its first play): a hold ends, and the plays from
+    // kRingLeadMs before now_ms on are the ring's at the next hold
+    static constexpr uint64_t kRingLeadMs = 2000;
+    void ring(uint64_t now_ms);
     // The guest's ring vibration ended (Telecom stopped it), which
     // Android's input stack never passes on to the input device's
-    // vibrator (runtime/README.md, Host bridges: vibration): the stop for
-    // a vibration not yet at its end, or none; from now until release()
-    // the guest's plays are none
+    // vibrator (runtime/README.md, Host bridges: the ring's end). The
+    // ring's shapes: the durations and amplitudes of the plays, of the
+    // last kRecent, that started since kRingLeadMs before the ring's start
+    // (ring()), or without one in the kRingShapesMs before now_ms, but the
+    // latest of them (it may have started after Telecom's stop, as read);
+    // the latest's alone where it is the only one (Telecom's ring: a play
+    // every 2 s, each 1000 ms at 255). The latest of another shape is a
+    // vibration that replaced the ring's loop in the guest already: no
+    // hold (counted in replaced()), what plays plays on, none. Otherwise
+    // held: the stop for a vibration not yet at its end, or none; from
+    // now until release() a play of one of the ring's shapes is the loop,
+    // which the guest still steps, and none; a play of any other shape is
+    // a vibration that replaced the loop in the guest. No play: every play
+    // is none. A hold while held changes nothing.
+    static constexpr uint64_t kRingShapesMs = 6000;
     std::optional<Call> hold(uint64_t now_ms);
     // The guest's input-device vibrator took the vibration that replaced
-    // the ring's (or a new ring started): plays reach the host again
+    // the ring's: plays reach the host again
     void release() { held_ = false; }
     bool held() const { return held_; }
     // The plays dropped while held, since the start
     uint64_t held_plays() const { return held_plays_; }
+    // The holds a play of another shape ended or made none, since the
+    // start
+    uint64_t replaced() const { return replaced_; }
     // The run ends: the stop for a vibration not yet at its end, or none;
     // nothing plays after it
     std::optional<Call> off(uint64_t now_ms);
 
 private:
+    static constexpr size_t kRecent = 16;
+    // a play as the host got it, at its start
+    struct Play {
+        uint64_t at_ms = 0;
+        Call call;
+    };
+    // one of the hold's ring shapes
+    bool ring_shape(const Call& c) const;
     bool on_ = false;
     uint16_t effect_ = 0;
     uint64_t until_ms_ = 0;  // UINT64_MAX: until stopped
     bool held_ = false;
     uint64_t held_plays_ = 0;
+    uint64_t replaced_ = 0;
+    // the ring's start (ring()), until the next hold
+    bool ringing_ = false;
+    uint64_t ring_ms_ = 0;
+    // the last kRecent plays (recent_[i % kRecent] the i-th), and the
+    // hold's ring shapes
+    Play recent_[kRecent];
+    uint64_t plays_ = 0;
+    Call shapes_[kRecent];
+    size_t n_shapes_ = 0;
 };
 
 }  // namespace van::runtime::vm
