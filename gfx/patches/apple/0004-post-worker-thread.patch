@@ -1,0 +1,32 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Run the post worker's tasks on its own thread on Apple hosts
+
+On Apple hosts postOnlyOnMainThread() was true, for the emulator's
+NSOpenGL sub-window: the post worker handed every task (host composition,
+screenshots, clear, viewport) to the window operations' run_on_ui_thread,
+which without the emulator is the default that drops the task. A guest's
+rcCompose then waited for its composition forever and its render thread
+hung (the renderer could no longer stop). The renderer has no window: the
+tasks run on the post worker's thread, as on Linux, with its fake window
+surface's context (an ANGLE pbuffer).
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env after patches/*.patch and apple/0001 to 0003 (the GPU
+gate's user 2 holds these tasks while the gate is closed).
+---
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -124,7 +124,10 @@ using gfxstream::host::vk::PostWorkerVk;
+ 
+ bool postOnlyOnMainThread() {
+ #if defined(__APPLE__) && !defined(QEMU_NEXT)
+-    return true;
++    // VirtualAndroidNext: no window (no NSOpenGL sub-window) and no UI
++    // thread runner (run_on_ui_thread drops the task): the post worker's
++    // tasks run on its own thread, as on Linux.
++    return false;
+ #else
+     return false;
+ #endif

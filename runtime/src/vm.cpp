@@ -501,9 +501,9 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     io.adb_port = vm->options.adb_port;
     io.extensions = "android";
     if (!vm->gfx.empty()) {
+        // host composition on (the renderer's default): HWC composes the
+        // layers on the host and posts the result (gfx/README.md, Frames)
         io.ext.push_back("android.gfx=" + van::runtime::absolute_path(vm->gfx));
-        // HWC posts SurfaceFlinger's client target (rcFBPost; gfx/README.md)
-        io.ext.push_back("android.gfx_features=HostComposition:disabled");
     }
     io.working_set = vm->working_set;
     io.option = vm->option_lines;

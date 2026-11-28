@@ -25,16 +25,17 @@
 // (van_vm_options.options), such as engine_stats=true for measurements.
 //
 // Commands, each after a sequence number its reply ("reply <seq> ok|err
-// ...") repeats: start | info | frames | compare | tap X Y |
-// touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE | keydown CODE |
-// keyup CODE | text HEX | paste HEX | clip HEX | footprint |
+// ...") repeats: start | info | frames | compare | readback PATH |
+// tap X Y | touch ID DOWN X Y | swipe X0 Y0 X1 Y1 MS | key CODE |
+// keydown CODE | keyup CODE | text HEX | paste HEX | clip HEX | footprint |
 // battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE |
 // incoming NUMBER | stop MS |
 // pause MS | resume | gpu-pause MS | gpu-resume | gpu | cpu | quit
-// (incoming: van_vm_modem_incoming_call(); gpu-pause: van_vm_gpu_pause()
-// with MS, "ok gpu-paused in N ms" or "err gpu-pause <code> <reason
-// hex>"; gpu: van_vm_get_gpu_info()'s fields, its reason hex-encoded;
-// footprint: the process's physical
+// (readback: van_vm_read_screen()'s RGBA rows into the host file PATH
+// (hex), "ok readback WxH"; incoming: van_vm_modem_incoming_call();
+// gpu-pause: van_vm_gpu_pause() with MS, "ok gpu-paused in N ms" or "err
+// gpu-pause <code> <reason hex>"; gpu: van_vm_get_gpu_info()'s fields, its
+// reason hex-encoded; footprint: the process's physical
 // footprint in bytes; keyboard: van_vm_set_keyboard() with VALUE as given:
 // 0 default, 1 host, 2 guest; pause: van_vm_pause() with MS, "ok paused in
 // N ms" or "err pause <code> <reason hex>"; cpu: the process's CPU time,
@@ -282,6 +283,21 @@ std::string compare(van_vm* vm)
     (void)vm;
     return "err no surfaces on this host";
 #endif
+}
+
+// The renderer's readback of the last frame (RGBA, rows top down) into a
+// host file
+std::string readback(van_vm* vm, const std::string& path)
+{
+    std::vector<uint8_t> screen(size_t{4096} * 4096 * 4);
+    uint32_t w = 0, h = 0;
+    if (van_vm_read_screen(vm, screen.data(), screen.size(), &w, &h) != 0) return "err read_screen";
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return "err open";
+    const size_t n = size_t{w} * h * 4;
+    const bool ok = std::fwrite(screen.data(), 1, n, f) == n;
+    if (std::fclose(f) != 0 || !ok) return "err write";
+    return "ok readback " + std::to_string(w) + "x" + std::to_string(h);
 }
 
 // The process's physical footprint (what the system's memory limits
@@ -557,6 +573,10 @@ int main(int argc, char** argv)
             say(s);
         } else if (cmd == "compare") {
             say(compare(vm));
+        } else if (cmd == "readback") {
+            std::string h, path;
+            in >> h;
+            say(unhex(h, &path) ? readback(vm, path) : "err path");
         } else if (cmd == "tap") {
             float x = 0, y = 0;
             in >> x >> y;

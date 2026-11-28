@@ -137,7 +137,15 @@ InitContext 0, DestroyContext 1, DecodeImage 2, GetImage 3, Flush 4, Reset
   version 200 GetImage that names a colour buffer goes to the
   `ColorBufferWriter` (the runtime's renderer), which gets the picture
   itself (it may keep it past a late return) and answers once the colour
-  buffer holds it; else the picture goes into guest memory.
+  buffer holds it; else the picture goes into guest memory. The guest's
+  goldfish Codec2 components choose the version: 200 only when their
+  output pool's allocator id has `C2Allocator::GRAPHIC` set and the
+  block's usage no CPU read. A framework on the AIDL Codec2 HAL (API 37)
+  maps a surface's BUFFERQUEUE pool to IGBA, which has not, so every
+  playback there is version 100 and the component copies each picture
+  into its gralloc block, whose CPU lock and unlock read the host colour
+  buffer back and upload it again (`rcReadColorBufferYUV`,
+  `rcUpdateColorBufferDMA`; the runtime log's `to guest memory`).
 - `close(client)` (the codec process's handle or block went), `close_all()`
   (the run's end) and the destructor drop the decoders; `suspend()` (the
   guest paused) makes each decoder release its host session and turn held

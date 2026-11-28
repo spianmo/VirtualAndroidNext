@@ -754,11 +754,12 @@ runtime/scripts/adb.py --runtime-log <logs>/runtime.log shell 'getprop sys.boot_
   `van-kernel --host-page <n> --vcpus <N> <image> ...` without the host-file console
   arguments (engine mode only), and `kernel.log` is the kernel's hostlog
   console.
-- Host composition is turned off (`HostComposition:disabled`): the
-  standalone gfxstream build composes HWC's layers without posting the
-  result, so neither the readback (`screenshot`, `van_gfx_read_screen()`)
-  nor `present` would see a frame; without it the composer posts
-  SurfaceFlinger's client target with `rcFBPost`.
+- These runs turn host composition off (`HostComposition:disabled`):
+  SurfaceFlinger composes every frame itself (client composition) and the
+  composer posts its client target with `rcFBPost`. With host composition
+  (the renderer's default, the in-process guest's) the composer hands the
+  layers to the renderer, which composes them and posts the result on
+  display 0 (`gfx/README.md`, Frames).
 - The renderer's EGL driver is chosen by glvnd: Mesa's llvmpipe with
   `__EGL_VENDOR_LIBRARY_FILENAMES` as above (CPU, deterministic), otherwise
   the first vendor (the NVIDIA EGL device on the build server).
@@ -827,8 +828,8 @@ An application that cannot fork or exec (iOS) runs the guest inside its
 own process: `libvan_vm` (a dylib on macOS, `VanVM.framework` on iOS,
 exporting only `van_vm_*`)
 plans an instance as van-run does (`src/instance.*`: boot.json, the option
-file with the logs, the Android extension with the renderer and
-`HostComposition:disabled`) and runs `van_kernel_host_run()` on a boot
+file with the logs, the Android extension with the renderer, whose host
+composition is on) and runs `van_kernel_host_run()` on a boot
 thread of its own. One guest per process. Its paths may have whitespace
 (an application's "Application Support"): the initrd and the option file
 go on the kernel's command line quoted, as van-run's.
@@ -1024,7 +1025,12 @@ frames, but two of posts at a window's edges; none in a window of a
 static screen, in which neither count moved, or, when the guest never
 stayed still for four windows, none with the display off, where
 SurfaceFlinger's count is not checked: TimeStats count frames that reach
-no display; frames again after it); a tap on an empty spot of the home
+no display; frames again after it); host composition (scrolling
+Settings' list: at most a quarter of the frames SurfaceFlinger presented
+composed by its client, from TimeStats' `clientCompositionFrames`, and the
+host's composed frame of the settled list, `readback` of the probe, equal
+to the guest's `screencap` in 98 % of the pixels within 16 per channel);
+a tap on an empty spot of the home
 screen in `getevent` with the mapped units and BTN_TOUCH and in the
 dispatcher (`dumpsys input`) at its pixels; a tap on the launcher's Phone
 icon opening an activity; KEY_HOME from the keyboard; every key

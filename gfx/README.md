@@ -37,7 +37,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on Apple hosts; `--sdk` for iOS) |
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -196,6 +196,22 @@ the prefix needs rebuilding.
   output cast to a fence (one byte past its 16 bytes of output, at times
   past the end of the render channel's write buffer); no fence is marked
   for vsync-gated signaling, as none was before.
+- `0004-post-host-composition.patch` (Apache-2.0): host composition
+  (`rcCompose`, `rcComposeAsync`, versions 1 and 2) posts the composed
+  target of display 0 once the composition finished, as a guest
+  `rcFBPost` of it would (post hook, readback, `FrameReady`); the
+  `WithoutPost` variants do not post, and a failed post fails `rcCompose`
+  (the composed frame is dropped; logged for the 1st, 2nd, 4th, 8th ...
+  failure). Without it the standalone build (no `CONFIG_AEMU`) composed
+  and showed nothing. The guest's compose buffer is refused (the call is
+  not made; `rcCompose` answers 0) before anything reads it unless the
+  packet carries every byte its `bufferSize` declares and the buffer's own
+  size stays inside the packet (the decoder generator's new attrib flag
+  `refuse_short_buffers` on the four `rcCompose*` calls: generator and
+  generated decoder), and unless it holds its header and its `numLayers`
+  layers (version 1 or 2). Without these checks the decoder passed the
+  guest's `bufferSize` as it was and the renderer copied that many bytes
+  and read the layers from host heap past the packet.
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
@@ -227,6 +243,12 @@ the prefix needs rebuilding.
   clears and screenshots (not its block or exit), 3 the process cleanup's
   GL objects (after its wait for the process's render threads, before the
   FrameBuffer's lock). No gate: unchanged.
+- `apple/0004-post-worker-thread.patch` (Apache-2.0; Apple hosts only):
+  the post worker runs its tasks (host composition, clear, viewport) on
+  its own thread with its pbuffer context, as on Linux, inside the GPU
+  gate's user 2 (`apple/0003`); they went to the emulator's UI thread
+  runner, whose default without the emulator drops them, so a guest's
+  `rcCompose` waited forever and its render thread hung.
 - `ios/0001-host-renderer-for-ios.patch` (Apache-2.0; iOS builds only,
   after the Apple ones): the backend builds for iOS, which has no AppKit,
   IOKit, libproc or desktop OpenGL: the executable's path from
@@ -342,7 +364,9 @@ Rules:
 
 Color buffers keep Android's layout: row 0 is the top of the screen (a GL
 draw to the bottom-left quadrant lands in the lower rows). Frames come only
-after guest posts (`rcFBPost`, `rcCompose`): gfxstream's `FrameReady` event
+after guest posts (`rcFBPost`, or `rcCompose` / `rcComposeAsync`, whose
+composed target of display 0 is posted when the composition finished:
+`patches/0004`): gfxstream's `FrameReady` event
 wakes the library's frame thread (`src/frame_pacing.h`), which hands out the
 latest frame; posts made meanwhile coalesce into the next one, the last
 post is always presented, and without posts nothing is presented (no
@@ -431,11 +455,12 @@ command buffers from Metal that reach it without them (`gfx-gpu-refusal`,
 `gfx-gpu-refusal-teardown`), and the close's wait for the GPU returns only
 after a draw already committed has finished (`gfx-gpu-pause`). The process
 cleanup (kind 3) is held at the closed gate (counted), but on the Mac it
-commits no command buffer even without the gate, and the post worker
-(kind 2) runs no task on Apple hosts at this pin (gfxstream hands its tasks
-to `run_on_ui_thread`, which does nothing): those two points are defence
-no test shows to be needed. Whether iOS also fails buffers already
-committed when the app goes to the background is not known.
+commits no command buffer even without the gate: defence no test shows to
+be needed. Host composition's GPU work is the post worker's (kind 2,
+`apple/0004`: the composition on its thread) and the render thread's that
+asked for it (kind 0: the post of the composed target, its hook and
+readback); whether iOS also fails buffers already committed when the app
+goes to the background is not known.
 
 ## Renderer configuration
 
@@ -491,6 +516,7 @@ committed when the app goes to the background is not known.
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
+| `gfx-compose` | integration | host composition (`patches/0004`, on Apple hosts `apple/0004`): the renderer offers `ANDROID_EMU_host_composition_v2`; `rcComposeWithoutPost` of a version 2 buffer (a device layer with a gradient over the display, a red solid colour layer over its right half) composes the target and posts nothing for 500 ms; `rcCompose` of the same buffer posts the target: a frame of display size whose readback equals the composed target, as does `van_gfx_read_screen()` and on macOS the surface; buffers whose `numLayers` run past their end, that hold less than their header, or of version 3 are refused (0) and post nothing, and so are packets that carry less than their `bufferSize` (a 16-byte header of 8 layers declared as 464 bytes through `rcCompose`, `rcComposeWithoutPost` and `rcComposeAsync`; 1 GiB declared) or whose buffer size runs past the packet (4096 in a 32-byte packet), answered at once; a composition onto a target the renderer does not know answers 0 and logs the failed post; afterwards a one-layer composition posts the source within 2 per channel, and the renderer stops (the test's exit) |
 | `gfx-update-color-buffer-yuv` | integration | `van_gfx_update_color_buffer()` into a YUV_420_888 color buffer (`rcCreateColorBufferDMA` with framework format 2): `rcReadColorBuffer` reads white where Y was 235 and black where it was 16, red where the picture was red (Y 81, U 90, V 240) and blue where it was blue (Y 41, U 240, V 110), so the chroma planes are taken in I420's order; a zero handle, no pixels, a short size, an oversized width, an unknown handle and a stopped renderer are refused; an RGBA color buffer and a YV12 one of width 48 (padded chroma stride), each given a picture that ends right before an inaccessible page, are refused with nothing read past it (the RGBA one keeps its content) |
 | `gfx-gpu-pause` | integration | the gate on a guest connection: on Linux refused (-1, no gate, no probe); on macOS no probe context before anything rendered and one after the first batch, closed at once while idle, `van_gfx_read_screen()` and `van_gfx_update_color_buffer()` refused and counted, a guest's clear and round trip wait at the gate (one thread held, none inside) and finish after the open with the clear drawn; a close with a batch inside (a client wait for a draw of about 250 ms) answers `VAN_GFX_GPU_E_BUSY` within its 60 ms bound, a close with time enough then returns 0 after the batch ended; a close right after a slow draw was committed (nothing inside) returns only after at least 100 ms, its fence signalled at the open (without the probe's drain: at once, the fence not signalled); the GPU context is not lost |
 | `gfx-gpu-refusal` | integration (macOS) | iOS's refusal of a background application's command buffers on the Mac (`metal_refuse.mm`, `MTLCommandBufferErrorNotPermitted`): with the gate open the guest's draws reach Metal while it refuses (thousands of buffers refused in 300 ms); a guest GPU load across two connections (A draws, fences and posts; B waits on the GPU for A's latest fence with `rcWaitSyncKHR` and draws) through five background stays with the gate closed first: no buffer refused and no guest round while closed, the load goes on after each open; afterwards no buffer failed on the GPU, the GPU context is not lost, no "Failed to create EGL fence sync", a fence signals and a clear lands |

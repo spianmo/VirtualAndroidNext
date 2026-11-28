@@ -123,6 +123,7 @@ private:
     std::vector<std::unique_ptr<HwPipe>> pipes_;  // indexed by id
     std::list<HwPipe*> signalled_;
     std::vector<AndroidPipeBuffer> buffers_;
+    std::vector<HostRange> ranges_;
     std::vector<uint64_t> ptrs_;
     std::vector<uint32_t> sizes_;
 };

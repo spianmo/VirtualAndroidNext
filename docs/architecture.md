@@ -485,8 +485,10 @@ A host renderer is mandatory: the image has no guest-only GL or Vulkan driver.
 Graphics is the gfxstream host renderer over that pipe, built from the pinned
 commit with our patches (`gfx/patches/`: every guest DMA access is bounded by
 the guest memory behind it); on the build server it runs on Mesa llvmpipe
-with host composition off (the standalone gfxstream does not post composed
-frames), on Apple hosts it draws with ANGLE on Metal and hands out every guest post as an IOSurface it blitted on the GPU, only after posts (gfx/README.md, Frames). The
+(the boot tests with host composition off: SurfaceFlinger composes in the
+guest), on Apple hosts it draws with ANGLE on Metal and hands out every guest post as an IOSurface it blitted on the GPU, only after posts (gfx/README.md, Frames). The in-process guest
+composes on the host: HWC passes SurfaceFlinger's layers to the renderer,
+which composes them and posts the result. The
 renderer reads and writes gralloc's CPU copies in goldfish_address_space
 memory in place (read color buffer DMA over the shared-slots allocator), so
 CPU reads of GPU buffers (`screencap`) work.

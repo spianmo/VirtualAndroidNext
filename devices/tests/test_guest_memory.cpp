@@ -85,3 +85,48 @@ TEST(read_only_regions)
     CHECK(m.host_pointer(0x10, 4, false) != nullptr);
     CHECK_STR(m.regions()[0].name, "rom");
 }
+
+TEST(host_buffers_merge_contiguous_host_memory)
+{
+    std::vector<uint8_t> a(0x3000), b(0x1000), rom(0x1000);
+    GuestMemory m;
+    REQUIRE(m.add_region(0x10000, 0x3000, a.data()));
+    REQUIRE(m.add_region(0x13000, 0x1000, b.data()));  // adjacent in the guest, other host buffer
+    REQUIRE(m.add_region(0x20000, 0x1000, rom.data(), GuestMemory::Access::ReadOnly, "rom"));
+
+    // contiguous pages of one region become one range; a gap starts another
+    const uint64_t gpas[] = {0x10000, 0x11000, 0x12000, 0x12800, 0x10000};
+    const uint32_t sizes[] = {0x1000, 0x1000, 0x800, 0x100, 0x10};
+    std::vector<HostRange> out;
+    CHECK_EQ(m.host_buffers(gpas, sizes, 5, true, out), 5u);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].data == a.data());
+    CHECK_EQ(out[0].size, 0x2900u);
+    CHECK(out[1].data == a.data());
+    CHECK_EQ(out[1].size, 0x10u);
+
+    // guest-contiguous across two host buffers: two ranges
+    const uint64_t across[] = {0x12000, 0x13000};
+    const uint32_t pages[] = {0x1000, 0x1000};
+    out.clear();
+    CHECK_EQ(m.host_buffers(across, pages, 2, false, out), 2u);
+    REQUIRE(out.size() == 2 || (out.size() == 1 && a.data() + a.size() == b.data()));
+    if (out.size() == 2) CHECK(out[1].data == b.data());
+
+    // the first buffer that fails is reported and nothing is appended
+    out.assign(1, HostRange{nullptr, 7});
+    const uint64_t bad_tail[] = {0x10000, 0x12800};
+    const uint32_t bad_sizes[] = {0x100, 0x1000};  // past the region's end
+    CHECK_EQ(m.host_buffers(bad_tail, bad_sizes, 2, false, out), 1u);
+    CHECK(out.size() == 1 && out[0].size == 7);
+    const uint64_t hole[] = {0x10000, 0x18000};
+    CHECK_EQ(m.host_buffers(hole, pages, 2, false, out), 1u);
+    const uint32_t empty[] = {0x10, 0};
+    CHECK_EQ(m.host_buffers(gpas, empty, 2, false, out), 1u);
+    const uint64_t in_rom[] = {0x10000, 0x20000};
+    CHECK_EQ(m.host_buffers(in_rom, pages, 2, true, out), 1u);
+    CHECK(out.size() == 1);
+    CHECK_EQ(m.host_buffers(in_rom, pages, 2, false, out), 2u);
+    CHECK(out.size() == 3 && out[2].data == rom.data());
+    CHECK_EQ(m.host_buffers(gpas, sizes, 0, false, out), 0u);
+}
