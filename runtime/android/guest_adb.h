@@ -333,23 +333,28 @@ GuestOverlay ensure_haptics_overlay(const GuestShell& shell, bool installing);
 
 // ---- WebGPU in the guest's web views: WebView's command-line file ----
 
-// Android's WebView 145 and older ends the app's process when one of its
+// Android's WebView 143 to 145 ends the app's process when one of its
 // pages asks for a WebGPU adapter on a guest whose GLES is 3.0 (ANGLE on
 // Metal): its in-process GPU thread asks the guest's EGL for an ES 3.1
-// context, which it refuses, and aborts (gl_version_info.cc's FATAL);
-// Chromium fixed it in M146 (eb16ea292048), where the page gets no adapter.
-// WebView reads switches from kWebViewCommandLine on debuggable builds only
-// (Build.TYPE userdebug or eng), at each start of a WebView in an app's
-// process. With WebViewWebGpu::Off the runtime writes kWebViewNoWebGpu to
-// it (as the shell user, mode 644) where the guest's data has no such
-// file, ro.debuggable is 1, ro.build.type userdebug or eng and the current
-// WebView provider's versionName is below kWebViewFixedMajor; a file there
-// is kept as it is (the runtime's line, the user's own, other switches).
-// With WebViewWebGpu::On a file whose content is exactly the line and its
-// line ending (the runtime's) is removed, any other kept. The guest's own
-// state is the record: nothing on the host.
+// context, which it refuses, and aborts (gl_version_info.cc's FATAL).
+// WebGPU's decoder makes that context on native EGL from M143 (before, only
+// with --use-webgpu-adapter=opengles); Chromium fixed the abort in M146
+// (eb16ea292048), where the page gets no adapter. WebView reads switches
+// from kWebViewCommandLine on debuggable builds only (Build.TYPE userdebug
+// or eng), at each start of a WebView in an app's process, and skips the
+// first word (the program's name). With WebViewWebGpu::Off the runtime
+// writes kWebViewNoWebGpu to it (as the shell user, mode 644) at each start
+// where the guest's data has no such file (also after the user removed
+// it), ro.debuggable is 1, ro.build.type userdebug or eng and the current
+// WebView provider's versionName's major is kWebViewFirstAffectedMajor or
+// later and below kWebViewFixedMajor; a file there is kept as it is (the
+// runtime's line, the user's own, other switches). With WebViewWebGpu::On
+// a file whose content is exactly the line and its line ending (the
+// runtime's: its first word is the runtime's own) is removed, any other
+// kept. The guest's own state is the record: nothing on the host.
 inline constexpr const char* kWebViewCommandLine = "/data/local/tmp/webview-command-line";
-inline constexpr const char* kWebViewNoWebGpu = "_ --disable-features=WebGPUService";
+inline constexpr const char* kWebViewNoWebGpu = "virtualandroidnext --disable-features=WebGPUService";
+inline constexpr unsigned kWebViewFirstAffectedMajor = 143;
 inline constexpr unsigned kWebViewFixedMajor = 146;
 // the most of the file a read takes: a longer file is not the runtime's
 inline constexpr size_t kWebViewCommandLineMax = 4096;
@@ -403,7 +408,8 @@ struct GuestWebView {
     // Kept: the runtime's line there, kept; KeptOther: another file kept
     // as it is (detail: what is there); Removed: the runtime's file
     // removed; Absent: no file to remove; Skipped: not written (detail:
-    // why: no effect, no provider, a fixed WebView); Failed: why
+    // why: no effect, no provider, a WebView older than 143 or with its
+    // own fix); Failed: why
     enum class Outcome { Written, Kept, KeptOther, Removed, Absent, Skipped, Failed };
     Outcome outcome = Outcome::Failed;
     std::string detail;

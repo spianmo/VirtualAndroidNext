@@ -633,8 +633,8 @@ void webview_webgpu(Runtime* rt, State* s, const GuestShell& shell)
         });
     switch (r.outcome) {
     case Outcome::Written:
-        rt->log("android: guest WebView: %s written (%s; %s is older than %u: WebGPU off in web views)", file,
-                ga::kWebViewNoWebGpu, r.detail.c_str(), ga::kWebViewFixedMajor);
+        rt->log("android: guest WebView: %s written (%s; %s is one of %u to %u: WebGPU off in web views)", file,
+                ga::kWebViewNoWebGpu, r.detail.c_str(), ga::kWebViewFirstAffectedMajor, ga::kWebViewFixedMajor - 1);
         break;
     case Outcome::Kept:
         rt->log("android: guest WebView: %s has the runtime's line (%s), kept", file, ga::kWebViewNoWebGpu);

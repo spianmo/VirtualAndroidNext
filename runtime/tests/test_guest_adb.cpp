@@ -80,15 +80,17 @@
 // a model of the guest's properties, WebView provider and command-line
 // file: the state's lines (API 37.0 r6's dumpsys webviewupdate, another
 // provider, none, dumpsys not answering, outputs that are not the read's);
-// a missing file written once per data (kept at the next boots, written
-// again after a data reset); a file there kept as it is with either
-// value (another line, the line without its line ending or with more, an
-// empty or long file, a directory); the switch off removes only the
-// runtime's exact line (also where it would not be written, also without
-// dumpsys), a user's file written between the read and the removal kept;
-// nothing written where WebView reads no file (ro.debuggable not 1, a
-// build type not userdebug or eng), for a WebView of 146 or later, for
-// none or a version without a number; a read, write or removal that does
+// a missing file written at each start where it is missing (kept at the
+// next boots, written again after a data reset or the user's removal),
+// for WebView 143 to 145; a file there kept as it is with either value
+// (another line, the line without its line ending or with more, an empty
+// or long file, a directory, the same switch by hand with another first
+// word); the switch off removes only the runtime's exact line (also where
+// it would not be written, also without dumpsys), a user's file written
+// between the read and the removal kept; nothing written where WebView
+// reads no file (ro.debuggable not 1, a build type not userdebug or eng),
+// for a WebView older than 143 (the API 33 to 35 images' 101, 113, 124)
+// or of 146 or later, for none or a version without a number; a read, write or removal that does
 // not answer or whose answer is lost, and a user's file between the read
 // and the write (never written over), fail one try and the next does it;
 // the job's tries bounded, ended by a stop or a success. The write and the
@@ -2894,9 +2896,9 @@ TEST(webview_file_commands)
     const std::string remove = webview_remove_command();
     CHECK(remove.find(std::string("if printf '%s\\n' '") + kWebViewNoWebGpu + "' | cmp -s - $f; then rm -f $f; fi;") !=
           std::string::npos);
-    CHECK(std::string(kWebViewNoWebGpu) == "_ --disable-features=WebGPUService");
+    CHECK(std::string(kWebViewNoWebGpu) == "virtualandroidnext --disable-features=WebGPUService");
     CHECK(std::string(kWebViewCommandLine) == "/data/local/tmp/webview-command-line");
-    CHECK(kWebViewFixedMajor == 146u);
+    CHECK(kWebViewFirstAffectedMajor == 143u && kWebViewFixedMajor == 146u);
 }
 
 TEST(webview_state_parsed)
@@ -2957,8 +2959,9 @@ TEST(webview_state_parsed)
     CHECK(!webview_major("") && !webview_major("dev") && !webview_major("1234567.0"));
 }
 
-// Missing: written once per instance's data (the next boots keep it, a
-// data reset writes it again), the guest's data the only record
+// Missing: written at each start where it is missing (the next boots
+// keep it, a data reset or the user's removal writes it again), the
+// guest's data the only record; for WebView 143 to 145
 TEST(webview_file_missing_is_written)
 {
     using Outcome = GuestWebView::Outcome;
@@ -2971,26 +2974,31 @@ TEST(webview_file_missing_is_written)
         r = m.boot(WebViewWebGpu::Off);
         CHECK(r.outcome == Outcome::Kept && m.commands == Cmds({"read"}) && m.writes == 1);
     }
-    m.file.reset();  // a data reset
+    m.file.reset();  // a data reset, or the user's rm
     CHECK(m.boot(WebViewWebGpu::Off).outcome == Outcome::Written && m.writes == 2);
     // an eng build too
     GuestWebViewModel eng;
     eng.build_type = "eng";
     CHECK(eng.boot(WebViewWebGpu::Off).outcome == Outcome::Written);
-    // a WebView below 145 too
-    GuestWebViewModel old;
-    old.provider_line = "  Current WebView package (name, version): (com.android.webview, 99.0.4844.88)\n";
-    CHECK(old.boot(WebViewWebGpu::Off).outcome == Outcome::Written && old.file == kRuntimesLine);
+    // WebView 143 and 144 too (their WebGPU makes the ES 3.1 context)
+    for (const char* v : {"143.0.7499.0", "144.0.7559.1"}) {
+        GuestWebViewModel w;
+        w.provider_line = std::string("  Current WebView package (name, version): (com.android.webview, ") + v + ")\n";
+        const GuestWebView r143 = w.boot(WebViewWebGpu::Off);
+        CHECK(r143.outcome == Outcome::Written && w.file == kRuntimesLine);
+        CHECK(r143.detail == std::string("com.android.webview ") + v);
+    }
 }
 
-// A file there is kept as it is with either value, the runtime's line
-// (also one the user wrote by hand) as the runtime's
+// A file there is kept as it is with either value: the runtime's line
+// as the runtime's, any other (also the same switch the user wrote by
+// hand with another first word) as the user's
 TEST(webview_file_existing_is_kept)
 {
     using Outcome = GuestWebView::Outcome;
     GuestWebViewModel ours;
     ours.file = kRuntimesLine;
-    ours.mode = "666";  // by hand
+    ours.mode = "666";
     CHECK(ours.boot(WebViewWebGpu::Off).outcome == Outcome::Kept && ours.commands == Cmds({"read"}));
     CHECK(ours.file == kRuntimesLine && ours.writes == 0);
     struct Case {
@@ -2999,10 +3007,12 @@ TEST(webview_file_existing_is_kept)
     };
     const std::vector<Case> cases = {
         {"_ --enable-logging --v=1\n", "25 bytes: '_ --enable-logging --v=1'"},
-        {std::string(kWebViewNoWebGpu), "34 bytes: '_ --disable-features=WebGPUService'"},  // no line ending
-        {kRuntimesLine + "\n", "36 bytes: '_ --disable-features=WebGPUService'"},
-        {"_ --disable-features=WebGPUService --enable-logging\n", "52 bytes: '_ --disable-features=WebGPUService --"
-                                                                    "enable-logging'"},
+        // the same switch by hand (the usual "_" for the program's name)
+        {"_ --disable-features=WebGPUService\n", "35 bytes: '_ --disable-features=WebGPUService'"},
+        {std::string(kWebViewNoWebGpu), "51 bytes: 'virtualandroidnext --disable-features=WebGPUService'"},  // no line ending
+        {kRuntimesLine + "\n", "53 bytes: 'virtualandroidnext --disable-features=WebGPUService'"},
+        {std::string(kWebViewNoWebGpu) + " --enable-logging\n",
+         "69 bytes: 'virtualandroidnext --disable-features=WebGPUService --enable-logging'"},
         {"", "0 bytes: ''"},
         {std::string(5000, 'x'), "more than 4096 bytes"},
     };
@@ -3051,6 +3061,12 @@ TEST(webview_file_switch_off_removes_only_the_runtimes)
         if (i == 2) o.provider_line = "";
         CHECK(o.boot(WebViewWebGpu::On).outcome == Outcome::Removed && !o.file);
     }
+    // the same switch written by hand: kept, nothing removed
+    GuestWebViewModel hand;
+    hand.file = "_ --disable-features=WebGPUService\n";
+    r = hand.boot(WebViewWebGpu::On);
+    CHECK(r.outcome == Outcome::KeptOther && hand.commands == Cmds({"read"}));
+    CHECK(hand.file == "_ --disable-features=WebGPUService\n" && !hand.removes);
     // the user's file between the read and the removal: kept (cmp), the
     // try failed, the next one keeps it as the user's
     GuestWebViewModel u;
@@ -3064,7 +3080,9 @@ TEST(webview_file_switch_off_removes_only_the_runtimes)
 
 // Not written where it has no effect: WebView reads the file only on a
 // debuggable build (ro.debuggable 1, userdebug or eng), and not for a
-// WebView with its own fix (146 and later) or without a provider
+// WebView older than 143 (its WebGPU makes no ES 3.1 context: the API 33
+// to 35 default images' 101, 113 and 124), with its own fix (146 and
+// later) or without a provider
 TEST(webview_file_not_written_without_effect)
 {
     using Outcome = GuestWebView::Outcome;
@@ -3077,6 +3095,14 @@ TEST(webview_file_not_written_without_effect)
                                          "command-line file"},
         {"1", "user", kProvider145, "ro.debuggable is '1', ro.build.type 'user': WebView reads no command-line file"},
         {"", "", kProvider145, "ro.debuggable is '', ro.build.type '': WebView reads no command-line file"},
+        {"1", "userdebug", "  Current WebView package (name, version): (com.android.webview, 101.0.4951.61)\n",
+         "com.android.webview 101.0.4951.61 is older than 143 (its WebGPU asks for no ES 3.1 context)"},
+        {"1", "userdebug", "  Current WebView package (name, version): (com.android.webview, 113.0.5672.136)\n",
+         "com.android.webview 113.0.5672.136 is older than 143 (its WebGPU asks for no ES 3.1 context)"},
+        {"1", "userdebug", "  Current WebView package (name, version): (com.android.webview, 124.0.6367.219)\n",
+         "com.android.webview 124.0.6367.219 is older than 143 (its WebGPU asks for no ES 3.1 context)"},
+        {"1", "userdebug", "  Current WebView package (name, version): (com.android.webview, 142.0.7444.0)\n",
+         "com.android.webview 142.0.7444.0 is older than 143 (its WebGPU asks for no ES 3.1 context)"},
         {"1", "userdebug", "  Current WebView package (name, version): (com.android.webview, 146.0.7680.153)\n",
          "com.android.webview 146.0.7680.153 has WebView's own fix (146 and later)"},
         {"1", "userdebug", "  Current WebView package (name, version): (com.google.android.webview, 151.0.1.1)\n",
@@ -3214,8 +3240,9 @@ TEST(webview_file_commands_in_a_shell)
     REQUIRE(host_sh(here(webview_write_command()), dir).has_value());
     CHECK(file_text(path) == "_ --enable-logging\n");
     // the removal: another content kept
-    for (const std::string& other : {std::string("_ --enable-logging\n"), std::string(kWebViewNoWebGpu),
-                                     kRuntimesLine + "\n", kRuntimesLine + "_ --v=1\n", std::string("")}) {
+    for (const std::string& other :
+         {std::string("_ --enable-logging\n"), std::string("_ --disable-features=WebGPUService\n"),
+          std::string(kWebViewNoWebGpu), kRuntimesLine + "\n", kRuntimesLine + "_ --v=1\n", std::string("")}) {
         put(other);
         const auto out = host_sh(here(webview_remove_command()), dir);
         REQUIRE(out.has_value());

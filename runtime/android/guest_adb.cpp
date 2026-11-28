@@ -1085,6 +1085,12 @@ GuestWebView ensure_webview_webgpu(const GuestShell& shell, WebViewWebGpu want)
         r.detail = named + ": a version without a number";
         return r;
     }
+    if (*major < kWebViewFirstAffectedMajor) {
+        r.outcome = Outcome::Skipped;
+        r.detail = named + " is older than " + std::to_string(kWebViewFirstAffectedMajor) +
+                   " (its WebGPU asks for no ES 3.1 context)";
+        return r;
+    }
     if (*major >= kWebViewFixedMajor) {
         r.outcome = Outcome::Skipped;
         r.detail = named + " has WebView's own fix (" + std::to_string(kWebViewFixedMajor) + " and later)";

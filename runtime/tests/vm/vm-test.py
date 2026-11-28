@@ -142,7 +142,8 @@ views on the Mac's renderer, ANGLE on Metal, whose GLES is 3.0, and the
 runtime's WebView command-line file (runtime/README.md, Guest settings):
 a fresh instance started with ext.android.webview_webgpu=off (the app's
 "Turn off WebGPU in web views" on) gets the file, its one line
-"_ --disable-features=WebGPUService", mode 644, and the runtime log says
+"virtualandroidnext --disable-features=WebGPUService", mode 644, and the
+runtime log says
 it was written; WebView Shell opens a page on the guest's own localhost
 (a secure context, served by toybox nc) that asks for a WebGPU adapter:
 the adapter is null and the app is alive 10 s later; the next start keeps
@@ -1816,7 +1817,7 @@ cat $f
 sleep 1
 """
 WEBVIEW_FILE = "/data/local/tmp/webview-command-line"
-WEBVIEW_LINE = "_ --disable-features=WebGPUService"
+WEBVIEW_LINE = "virtualandroidnext --disable-features=WebGPUService"
 SHELL_PKG = "org.chromium.webview_shell"
 # what WebView 145 leaves when the page's adapter ends the app's process on
 # a guest whose GLES is 3.0 (gfx/README.md, ANGLE on Metal)
