@@ -893,7 +893,7 @@ go on the kernel's command line quoted, as van-run's.
   A stop while paused ends the run as from running, and the run's end
   ends the pause. Nothing of the guest's settings or data changes.
 - The renderer's GPU gate (`van_vm_gpu_pause(timeout_ms)`,
-  `van_vm_gpu_resume()`, `VAN_VM_ABI_VERSION` 13; gfx/README.md, The GPU
+  `van_vm_gpu_resume()`, `VAN_VM_ABI_VERSION` 12; gfx/README.md, The GPU
   gate), independent of a pause and before it: an iOS application closes
   it before iOS stops its GPU access (app/README.md, Background). The
   Android extension passes it to the renderer (`android_host.h`,

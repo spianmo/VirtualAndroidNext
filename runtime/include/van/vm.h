@@ -100,10 +100,9 @@ extern "C" {
  * 9: Bluetooth LE (van_vm_bluetooth_*)
  * 10: the modem's calls (van_vm_modem_*)
  * 11: notifications (van_vm_set_notifications, van_vm_notification_open)
- * 12: (reserved)
- * 13: the renderer's GPU gate (van_vm_gpu_pause, van_vm_gpu_resume,
+ * 12: the renderer's GPU gate (van_vm_gpu_pause, van_vm_gpu_resume,
  *     van_vm_get_gpu_info); a lost GPU context fails the run */
-#define VAN_VM_ABI_VERSION 13u
+#define VAN_VM_ABI_VERSION 12u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
