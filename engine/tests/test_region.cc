@@ -38,6 +38,7 @@ namespace {
 using namespace a64;
 using van::Binding;
 using van::NtEntry;
+using van::RgnRec;
 
 constexpr uint64_t kA = 0x100000, kB = 0x101000, kC = 0x102000, kS = 0x104000;
 constexpr uint64_t kData = 0x200000, kStack = 0x300000, kStackTop = 0x303000;
@@ -827,6 +828,38 @@ TEST(rgn_dispatcher_fills_table) {
     run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC; }, "fill the IC");
     run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC + 8; }, "table hit");
     CHECK_EQ(stats(u).rgn_resolves, resolves + 1);  // only the IC's first fill
+}
+
+// An uncovered target of an indirect branch: the first one asks the
+// resolver, which records the target in the site's IC and the native table;
+// later ones take the gadget path's indirect branch from there without it,
+// with the gadget path's results (RET past the ring the same way).
+TEST(rgn_uncovered_target) {
+    World r(false), u(true);
+    for (int rep = 0; rep < 3; ++rep) {
+        run_both(r, u, kB + 72, [](van_cpu_state& s) {
+            s.x[0] = 3;
+            s.x[1] = 4;
+            s.x[11] = kC + 16;
+        }, "blr uncovered");
+        CHECK_EQ(u.g.ex.pc, kB + 84);
+    }
+    van_stats s = stats(u);
+    CHECK_EQ(s.rgn_resolves, 1u);
+    CHECK_EQ(s.rgn_indirect, 3u);
+    const uint64_t* ic = reinterpret_cast<const uint64_t*>(u.g.as->bindings.at(kB)) + 0x90 / 8;
+    CHECK_EQ(ic[0], kC + 16);
+    const auto* rec = reinterpret_cast<const RgnRec*>(ic[1]);
+    CHECK(rec && rec->entry == reinterpret_cast<const void*>(&van::van_rgn_gadget_target_p));
+    CHECK(rec && reinterpret_cast<uint64_t>(rec->binding) == kC + 16);
+    const NtEntry* t = u.g.as->ntab;
+    const uint32_t i = uint32_t(((kC + 16) ^ ((kC + 16) >> VAN_RGN_NT_SHIFT)) >> 2) & (VAN_RGN_NT_ENTRIES - 1);
+    CHECK(t && t[i].pc == kC + 16 && t[i].rec == rec);
+    // RET to a word no unit covers, twice: the table's record the second time
+    for (int rep = 0; rep < 2; ++rep) run_both(r, u, kB + 104, [](van_cpu_state&) {}, "ret elsewhere");
+    s = stats(u);
+    CHECK_EQ(s.rgn_resolves, 2u);
+    CHECK_EQ(u.g.ex.pc, kB + 128);
 }
 
 // An empty region ring entry: a RET whose register holds VAN_RGN_NO_PC

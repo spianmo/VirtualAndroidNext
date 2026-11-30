@@ -49,6 +49,9 @@ void van_rgn_poll_s(void);
 void van_rgn_insn_s(void);
 void van_rgn_indirect_s(void);
 void van_rgn_link_gadgets_s(void);
+// Entry of the record of an uncovered indirect target (x27 = the target).
+void van_rgn_gadget_target_p(void);
+void van_rgn_gadget_target_s(void);
 void van_rgn_fill(void);
 void van_rgn_spw(void);
 void van_rgn_resolve(void);
@@ -747,7 +750,8 @@ void rgn_detach(Block* b);
 void rgn_kill(van_engine* e, Binding* b);
 // Every binding of as whose page is in [lo, hi) (mutex held).
 void rgn_kill_range(van_engine* e, van_aspace* as, uint64_t lo, uint64_t hi);
-// Every binding whose frame is in [first, last] (host page addresses, mutex held).
+// Every binding whose frame is in [first, last] (host page addresses, mutex held),
+// and the frame cache's entries of those frames.
 void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last);
 // The native table entry for pc, after the dispatcher entered head block b
 // in the gadget table (mutex held).
@@ -920,7 +924,7 @@ struct van_engine {
     std::atomic<size_t> rgn_live{0};    // live units: translation skips the frame lookup at 0
     std::vector<std::unique_ptr<van::UnitReg>> rgn_regs;
     std::unordered_multimap<uint64_t, van::UnitRec*> rgn_index;  // van_code_hash of the page -> unit
-    std::unordered_map<uintptr_t, van::FrameRec> rgn_frames;     // frame cache
+    std::unordered_map<uintptr_t, van::FrameRec> rgn_frames;     // frame cache (entries go with their frame's code)
     uint64_t next_unit_handle = 1;
     std::unordered_map<uintptr_t, std::vector<van::Binding*>> rgn_frame_bindings;  // frame -> bindings (mu)
     std::vector<van::Binding*> rgn_dead;  // retired bindings, in retire order (mu)
@@ -943,6 +947,9 @@ struct van_aspace {
     std::map<uint64_t, van::FileRange> files;         // declared file mappings by start (aux_mu)
     std::map<uint64_t, van::Binding*> bindings;       // native units bound here, by page VA (mutex)
     van::NtEntry* ntab = nullptr;                     // native target table (with the first binding)
+    // records {van_rgn_gadget_target_*, target} of uncovered targets of indirect
+    // branches by target (mutex); freed with the space
+    std::unordered_map<uint64_t, van::RgnRec*> rgn_gadget_recs;
 };
 
 struct van_cpu {
@@ -960,6 +967,16 @@ struct van_cpu {
     std::atomic<van_aspace*> as{nullptr};
     van_exit hexit{};  // filled by helpers for VAN_VC_EXIT_HELPER
     van_stats stats{};  // written by the owner only
+    // Native units: the owner's copy of frame-cache results (rgn_match),
+    // direct-mapped by host page, valid while the bucket's code generation
+    // and the registration generation stay.
+    struct RgnFrame {
+        uintptr_t frame = 0;
+        uint64_t code_gen = 0, rgn_gen = 0;
+        const van::UnitRec* unit = nullptr;
+    };
+    static constexpr size_t kRgnFrames = 256;
+    RgnFrame rgn_fc[kRgnFrames]{};
     van_precompiled_env pre_env{};  // TLBs and pending word for precompiled code
     std::atomic<uint64_t> blocks_invalidated{0};  // written by whoever kills blocks
     std::atomic<uint64_t> tlb_flushes{0};         // written by whoever empties a bank of it

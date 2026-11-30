@@ -178,7 +178,7 @@ RgnRec* rec_of(Binding* b, uint32_t word) {
     return r;
 }
 
-void ntab_put(van_engine* e, van_aspace* as, uint64_t pc, RgnRec* r) {
+void ntab_make(van_engine* e, van_aspace* as) {
     if (!as->ntab) {
         // every vCPU that has the space selected uses it from its next
         // indirect branch on (one 8-byte store; the empty table stays valid)
@@ -187,9 +187,39 @@ void ntab_put(van_engine* e, van_aspace* as, uint64_t pc, RgnRec* r) {
             if (x->as.load(std::memory_order_relaxed) == as)
                 __atomic_store_n(&x->a.ntab, static_cast<const void*>(as->ntab), __ATOMIC_RELEASE);
     }
+}
+
+void ntab_put(van_engine* e, van_aspace* as, uint64_t pc, RgnRec* r) {
+    ntab_make(e, as);
     const uint32_t i = ntab_index(pc);
     store_pair(&as->ntab[i], pc, u64(r));
     r->binding->priv->ntab_idx.insert(i);
+}
+
+// A table entry for an uncovered target (gadget_rec): no binding tracks it.
+void ntab_put_gadgets(van_engine* e, van_aspace* as, uint64_t pc, const RgnRec* r) {
+    ntab_make(e, as);
+    store_pair(&as->ntab[ntab_index(pc)], pc, u64(r));
+}
+
+// The record of an uncovered target of indirect branches in as: its entry
+// takes the gadget path's indirect branch to the target (x27 = the target),
+// so the table and IC slots send region code there without the resolver.
+// Made once per target (mutex held) and kept until the space goes, so a
+// vCPU that loaded it from an entry since overwritten may still use it; at
+// most kGadgetRecsMax per space.
+constexpr size_t kGadgetRecsMax = size_t(1) << 16;
+const void* const kGadgetTarget[2] = {reinterpret_cast<const void*>(&van_rgn_gadget_target_p),
+                                      reinterpret_cast<const void*>(&van_rgn_gadget_target_s)};
+const RgnRec* gadget_rec(van_engine* e, van_aspace* as, uint64_t target) {
+    auto it = as->rgn_gadget_recs.find(target);
+    if (it != as->rgn_gadget_recs.end()) return it->second;
+    const int map = e->rgn_map.load(std::memory_order_relaxed);
+    if (map < 0 || as->rgn_gadget_recs.size() >= kGadgetRecsMax) return nullptr;
+    auto* r = new (std::nothrow) RgnRec{kGadgetTarget[map], reinterpret_cast<Binding*>(target)};
+    if (!r) out_of_memory("entry record");
+    as->rgn_gadget_recs[target] = r;
+    return r;
 }
 
 bool unit_valid(const van_unit& u) {
@@ -245,11 +275,18 @@ const UnitRec* rgn_match(van_engine* e, van_cpu* c, const void* host, uint64_t c
     *gen = e->rgn_gen.load(std::memory_order_acquire);
     if (e->rgn_live.load(std::memory_order_acquire) == 0) return nullptr;
     const uintptr_t frame = reinterpret_cast<uintptr_t>(host);
+    van_cpu::RgnFrame* own = c ? &c->rgn_fc[(frame >> VAN_GUEST_PAGE_SHIFT) & (van_cpu::kRgnFrames - 1)] : nullptr;
+    if (own && own->frame == frame && own->code_gen == code_gen && own->rgn_gen == *gen) return own->unit;
     {
+        // An entry stays until its frame's code is killed (kill_code_host) or
+        // the registrations change, so a bucket's newer generation alone does
+        // not make the page be read again.
         std::lock_guard<std::mutex> lock(e->aux_mu);
         auto it = e->rgn_frames.find(frame);
-        if (it != e->rgn_frames.end() && it->second.code_gen == code_gen && it->second.rgn_gen == *gen)
+        if (it != e->rgn_frames.end() && it->second.rgn_gen == *gen) {
+            if (own) *own = {frame, code_gen, *gen, it->second.unit};
             return it->second.unit;
+        }
     }
     // The page's bytes, each word read once (another thread may rewrite it;
     // the code generation says whether the result may be cached).
@@ -278,6 +315,7 @@ const UnitRec* rgn_match(van_engine* e, van_cpu* c, const void* host, uint64_t c
         e->rgn_gen.load(std::memory_order_acquire) == *gen) {
         if (e->rgn_frames.size() >= kFrameCacheMax) e->rgn_frames.clear();
         e->rgn_frames[frame] = {code_gen, *gen, found};
+        if (own) *own = {frame, code_gen, *gen, found};
     }
     if (found && c) c->stats.rgn_frames_matched++;
     return found;
@@ -401,6 +439,20 @@ void rgn_kill_range(van_engine* e, van_aspace* as, uint64_t lo, uint64_t hi) {
 }
 
 void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last) {
+    {
+        // the frame cache's entries of these frames: their bytes are read again
+        std::lock_guard<std::mutex> aux(e->aux_mu);
+        const uintptr_t n = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
+        if (n <= e->rgn_frames.size()) {
+            for (uintptr_t f = first;; f += VAN_GUEST_PAGE_SIZE) {
+                e->rgn_frames.erase(f);
+                if (f == last) break;
+            }
+        } else {
+            for (auto it = e->rgn_frames.begin(); it != e->rgn_frames.end();)
+                it = it->first >= first && it->first <= last ? e->rgn_frames.erase(it) : std::next(it);
+        }
+    }
     if (e->rgn_frame_bindings.empty()) return;
     std::vector<Binding*> v;
     const uintptr_t npages = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
@@ -521,9 +573,27 @@ const RgnRec* van_rgn_resolve_c(VcpuAsm* a, uint64_t target, uint64_t icslot, Bi
     van_aspace* as = c->as.load(std::memory_order_relaxed);
     if (!as || (target & 3) || target >= kVaTop) return nullptr;
     const Lookup l = lookup_target(c, as, target);
-    if (!l.u || !l.u->u.entries[word_of(target)]) return nullptr;
+    const bool covered = l.u && l.u->u.entries[word_of(target)];
+    if (!covered && !l.mapped) return nullptr;  // the gadget path faults
     EngineLock lk(e->mu, std::try_to_lock);
     if (!lk.owns_lock() || !lookup_current(e, as, l)) return nullptr;
+    if (!covered) {
+        // An executable target no unit covers: the site's IC and the table
+        // lead to the gadget path from now on (a record that is never wrong,
+        // only slower should the page get a unit later).
+        const RgnRec* g = gadget_rec(e, as, target);
+        if (!g) return nullptr;
+        if (icslot && cur && cur != &e->rgn_dummy && !cur->priv->dead) {
+            const uint64_t base = u64(cur) + VAN_RGN_BND_SLOTS;
+            const uint64_t k = (icslot - base) / 16;
+            BindingPriv* p = cur->priv;
+            if (icslot >= base && (icslot - base) % 16 == 0 && k >= p->nlinks && k < uint64_t(p->nlinks) + p->nics &&
+                !p->out[k] && cur->slot(uint32_t(k))[0] == kNoPc)
+                store_pair(cur->slot(uint32_t(k)), target, u64(g));
+        }
+        ntab_put_gadgets(e, as, target, g);
+        return g;
+    }
     Binding* t = rgn_bind(e, c, as, target & kPageMask, l.frame, l.u);
     RgnRec* r = rec_of(t, word_of(target));
     if (icslot && cur && cur != &e->rgn_dummy && !cur->priv->dead) {

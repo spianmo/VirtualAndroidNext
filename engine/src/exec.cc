@@ -1173,6 +1173,8 @@ void van_aspace_destroy(van_aspace* as) {
         // no vCPU has the space selected: its native table goes with it
         std::free(as->ntab);
         as->ntab = nullptr;
+        for (auto& [pc, r] : as->rgn_gadget_recs) delete r;
+        as->rgn_gadget_recs.clear();
         // Its retired blocks go like any others: a vCPU of another space may
         // have found one as a copy source without the mutex (they never
         // refer to the space).

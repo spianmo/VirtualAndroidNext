@@ -2151,6 +2151,8 @@ def rgn_tails() -> list[str]:
            f"RH_INDIRECT ({m}): x16 = BranchAddr target; the gadget path's indirect branch")
         fn(f"van_rgn_link_gadgets_{sfx}", wb + rgn_stat("EXITS") + ["mov x22, x27", itab, "b S(van_follow)"],
            f"RH_LINK_GADGETS ({m}): from a link slot, x27 = the owner's exit link")
+        fn(f"van_rgn_gadget_target_{sfx}", ["mov x16, x27", f"b S(van_rgn_indirect_{sfx})"],
+           f"entry of the record of an uncovered indirect target ({m}): x27 = the target; RH_INDIRECT")
     # Trampolines (both maps): host x0-x15, x30 and NZCV saved in the vCPU
     # block; the C helper keeps x19-x28 (AAPCS64).
     fn("van_rgn_fill", spill + [f"str x30, [x25, #{RGN['VC_RGN_LR']}]",

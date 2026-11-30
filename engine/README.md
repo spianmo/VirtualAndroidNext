@@ -374,10 +374,11 @@ owns the code, the engine never writes or frees it).
   translations in flight that looked one up be made again.
 - Frame cache: the first translation of a mode-0 or exit block from a host
   code page hashes the page (and computes the digest only when the index has
-  candidates); the result is kept per frame while its code generation and the
-  registration generation stay, so IC IVAU, `van_engine_invalidate_code()` and
-  every (un)registration drop it. One match serves every address space mapping
-  the frame.
+  candidates); the result is kept per frame until the frame's code is killed
+  (IC IVAU, `van_engine_invalidate_code()`) or the registrations change, and
+  each vCPU keeps a copy of its recent results that it uses without a lock
+  while the frame's code-generation bucket stays. One match serves every
+  address space mapping the frame.
 - Bindings `(address space, page VA, unit)` hold the unit's per-space data
   region code reaches through host x27: the page VA, link slots
   `{native entry, binding}` (unresolved ones lead to the link resolver,
@@ -416,7 +417,11 @@ owns the code, the engine never writes or frees it).
   site's inline cache, then the space's 8192-entry native target table
   (filled by the resolver, which only tries the engine mutex, and by the
   dispatcher when it enters a head block in the gadget table), then the
-  gadget path.
+  gadget path. A mapped target no unit covers gets a record of its own (one
+  per target and space, at most 65536, kept until the space is destroyed)
+  that the resolver puts in the site's inline cache and the table: its entry
+  takes the gadget path's indirect branch to the target, so later branches
+  there skip the resolver.
 - Memory: region code probes the TLBs as the gadgets do, with an invalid tag
   of `1 << 63` that no untagged page equals; the fill helper fills the TLB or
   refuses (fault, page crossing). The SP window caches the stack page's
