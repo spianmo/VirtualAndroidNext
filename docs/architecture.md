@@ -539,8 +539,8 @@ CPU reads of GPU buffers (`screencap`) work.
   atomics fphp asimdhp cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512),
   `HWCAP2 = 0`; CRC32 is mandatory because `boot.oat` uses it. `CTR_EL0` has
   IDC = DIC = 0, so guests issue `IC IVAU`, where translations are invalidated.
-- No JIT in App Store builds. An optional JIT for development builds (StikDebug)
-  comes after the interpreter is complete.
+- No JIT on iOS (no writable and executable memory): native host code for
+  guest code comes only as signed packs (Native-code packs).
 
 ## Native-code packs
 
