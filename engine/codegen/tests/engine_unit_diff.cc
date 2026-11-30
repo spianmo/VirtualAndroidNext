@@ -8,7 +8,10 @@
 // registered); both start from the same register, flag, FP and memory state.
 // X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the
 // exit kind, its PC and its record (fault address, access, ESR, instruction)
-// must match. Runs per case:
+// must match. Besides engine-native-diff's classes: monitor (exclusive
+// sequences beyond the retry loop: a store-exclusive without or after
+// another, other sizes and addresses, plain accesses between) and spedge
+// (SP and another base at a page edge, merged runs across it). Runs per case:
 //   - from the sequence start and from covered words inside it (every covered
 //     word of a short sequence, a sample of a long one), TLBs warm;
 //   - in short budget slices with the vCPU's TLBs dropped between slices, so
@@ -181,6 +184,83 @@ std::string compare(const Outcome& a, const Outcome& b) {
     return {};
 }
 
+
+// ---- classes of this test (no native oracle needed: the gadgets are it) ----
+
+// Exclusive sequences beyond the retry loop: a store-exclusive without a
+// load-exclusive, two in a row, a load-exclusive replaced by another, a plain
+// store or load between them, CLREX, sizes that differ, other addresses.
+void gen_monitor(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_atomic_bases(g, m, false);
+    for (int i = 0; i < n && g.c.seq.size() < 400; ++i) {
+        const uint32_t size = uint32_t(g.r.below(4));
+        const uint32_t rn = g.r.chance(70) ? m.bases[0] : atomic_addr(g, m, 3, false);
+        const uint32_t t = g.reg_not({rn, m.index}, false), s = g.reg_not({rn, m.index, t}, false);
+        switch (g.r.below(9)) {
+        case 0: g.put(ldxr(size, t, rn, g.r.chance(50))); break;
+        case 1: g.put(stxr(size, s, t, rn, g.r.chance(50))); break;
+        case 2: g.put(clrex()); break;
+        case 3: g.put(str_u(3, t, rn, 0)); break;
+        case 4: g.put(ldr_u(3, t, rn, 0)); break;
+        case 5:
+            g.put(ldxr(size, t, rn, false));
+            g.put(stxr(size, s, t, rn, false));
+            g.put(stxr(size, s, t, rn, false));  // the monitor is open again: fails
+            break;
+        case 6:
+            g.put(ldxr(size, t, rn, false));
+            g.put(ldxr(size ^ 1, t, rn, false));
+            g.put(stxr(size, s, t, rn, false));  // another size: fails
+            break;
+        case 7: g.put(addi(t, t, uint32_t(g.r.below(4096)))); break;
+        default:
+            g.put(ldxr(size, t, rn, false));
+            g.put(str_u(size, t, rn, 0));          // the same value back (ABA: the engine succeeds)
+            g.put(stxr(size, s, t, rn, true));
+            break;
+        }
+    }
+}
+
+// SP and other bases at page edges: single and pair accesses, pre- and
+// post-index, runs of accesses with one base (merged probes) that straddle
+// the edge, so the access, the window and the probe of each side meet.
+void gen_spedge(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_bases(g, m, false);
+    const uint64_t page = g.win + 4096 * (2 + g.r.below(kWin / 4096 - 4));
+    g.c.init.sp = page + 16 * uint64_t(g.r.range(-12, 12));
+    const uint32_t b = m.bases[1];
+    g.c.init.x[b] = page + uint64_t(int64_t(g.r.range(-64, 64)));
+    for (int i = 0; i < n && g.c.seq.size() < 400; ++i) {
+        const uint32_t rn = g.r.chance(60) ? 31 : b;
+        const uint32_t t = g.reg_not({b, m.index}, false), t2 = g.reg_not({b, m.index, t}, false);
+        const int32_t off8 = int32_t(g.r.range(-32, 31)) * 8;
+        switch (g.r.below(8)) {
+        case 0: g.put(ldur(3, t, rn, int32_t(g.r.range(-256, 255)))); break;
+        case 1: g.put(stur(uint32_t(g.r.below(4)), t, rn, int32_t(g.r.range(-256, 255)))); break;
+        case 2: g.put(ldp_x(t, t2, rn, off8)); break;
+        case 3: g.put(stp_x(t, t2, rn, off8)); break;
+        case 4:  // a run with one base
+            for (int k = 0, nk = int(g.r.range(2, 6)); k < nk; ++k)
+                g.put(g.r.chance(50) ? ldur(3, t, rn, int32_t(g.r.range(-64, 63)) * 4) : ldp_x(t, t2, rn, off8));
+            break;
+        case 5:
+            for (int k = 0, nk = int(g.r.range(2, 6)); k < nk; ++k)
+                g.put(g.r.chance(50) ? stur(2, t, rn, int32_t(g.r.range(-64, 63)) * 4) : stp_x(t, t2, rn, off8));
+            break;
+        case 6:  // SP moved by a multiple of 16 (stays aligned), or the base by anything
+            if (rn == 31) g.put(g.r.chance(50) ? subi(31, 31, 16 * uint32_t(g.r.below(8))) : addi(31, 31, 16 * uint32_t(g.r.below(8))));
+            else g.put(addi(b, b, uint32_t(g.r.below(64))));
+            break;
+        default: g.put(addr(t, t, t2)); break;
+        }
+    }
+}
+
 // Units for the case's code pages, registered with g's engine.
 bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& t) {
     const uint64_t code = reinterpret_cast<uint64_t>(g_code);
@@ -287,6 +367,8 @@ int main(int argc, char** argv) {
         {"excl", [](Gen& g) { gen_excl(g, int(g.r.range(1, 12)), false); }},
         {"svc", [](Gen& g) { gen_svc(g, int(g.r.range(1, 16))); }},
         {"pairs", [](Gen& g) { gen_pairs(g, int(g.r.range(1, 12))); }},
+        {"monitor", [](Gen& g) { gen_monitor(g, int(g.r.range(1, 24))); }},
+        {"spedge", [](Gen& g) { gen_spedge(g, int(g.r.range(1, 24))); }},
     };
     std::vector<uint32_t> map_list;
     if (!std::strcmp(maps, "pinned") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_PINNED);
