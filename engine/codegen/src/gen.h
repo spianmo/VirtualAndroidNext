@@ -108,6 +108,8 @@ struct Gen {
     };
     std::vector<MergeRun> runs;
     std::vector<int32_t> run_of = std::vector<int32_t>(kWords, -1);
+    // per run: its member-by-member path (a label at each member), made once
+    std::vector<std::vector<Label>> split;
 
     // per-instruction state while lowering
     uint32_t cur = 0;           // word being lowered

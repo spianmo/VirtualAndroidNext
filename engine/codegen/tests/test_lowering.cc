@@ -218,6 +218,29 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- a page of long merged runs, every word an entry: each run has one
+    // member-by-member path (its size grows with the run, not with the run's
+    // entries times its length) ----
+    {
+        Page p;
+        std::vector<uint16_t> hints;
+        for (uint32_t i = 0; i < 1023; ++i) {
+            // runs of 32 loads of 8 bytes from x1 (a 256-byte window), then an ADD that ends each
+            p.w[i] = i % 33 == 32 ? 0x8b020000u : 0xf8400020u | ((8 * (i % 33)) << 12);  // ldur x0, [x1, #8k]
+        }
+        p.w[1023] = 0xd65f03c0u;  // ret
+        hints.push_back(0);  // one basic block
+        for (uint32_t map : {uint32_t(VAN_UNIT_MAP_PINNED), uint32_t(VAN_UNIT_MAP_STATE)}) {
+            int err = 0;
+            van_codegen_unit* u = van_codegen_generate(p.w, hints.data(), hints.size(), map, VAN_CODEGEN_F_LINT, &err);
+            CHECK(u);
+            if (u) {
+                CHECK(van_codegen_unit_stats(u)->merged_accesses >= 31 * 30);
+                std::printf("merged-run page (map %u): %zu bytes of code\n", map, van_codegen_code_size(u));
+                van_codegen_free(u);
+            }
+        }
+    }
     // ---- the lint over pages of random words (every word a hint) ----
     {
         uint64_t x = 0x243f6a8885a308d3ull;

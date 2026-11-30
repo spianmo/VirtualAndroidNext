@@ -392,20 +392,21 @@ void plan_merges(Gen& g) {
 
 void single(Gen& g, const Acc& acc);
 
-// The members of run r from word `from` on, each with its own probe (cold),
-// then on to the code after the run: a window the fill helper refuses (it
-// crosses a page) is done member by member, as the gadget path does, so only
-// a member whose own access it refuses leaves through X2.
-void split_run(Gen& g, const Gen::MergeRun& r, uint32_t from) {
+// Run r member by member, each with its own probe, then on to the code after
+// the run; labels[k] is member k's start. A window the fill helper refuses (it
+// crosses a page) is done this way from the probing word, as the gadget path
+// does, so only a member whose own access it refuses leaves through X2.
+void split_run(Gen& g, const Gen::MergeRun& r, const std::vector<Label>& labels) {
     Asm& a = g.a;
     const uint32_t cur = g.cur;
     uint32_t block_start = r.first;
     while (block_start > 0 && !g.in[block_start].start) --block_start;
     const uint32_t charge = g.in[block_start].charge;
-    for (uint32_t w = from; w <= r.last; ++w) {
+    for (uint32_t w = r.first; w <= r.last; ++w) {
         Acc acc;
         if (!decode_acc(g.in[w], &acc)) std::abort();
         g.cur = w;
+        a.bind(labels[w - r.first]);
         single(g, acc);
         // the block's charge after its last instruction (lower_all's rule for one that falls through)
         if (w == block_start + charge - 1) a.sub_imm(true, kBudget, kBudget, charge);
@@ -422,16 +423,22 @@ void split_run(Gen& g, const Gen::MergeRun& r, uint32_t from) {
 // current word.
 void run_probe(Gen& g, const Gen::MergeRun& r, bool window) {
     Asm& a = g.a;
-    const Label start = a.label(), access = a.label(), split = a.label();
+    const size_t ri = size_t(&r - g.runs.data());
+    if (g.split.size() < g.runs.size()) g.split.resize(g.runs.size());
+    std::vector<Label>& labels = g.split[ri];
+    const bool made = !labels.empty();
+    if (!made)
+        for (uint32_t w = r.first; w <= r.last; ++w) labels.push_back(a.label());
+    const Label split = labels[g.cur - r.first];
+    const Label start = a.label(), access = a.label();
     a.bind(start);
     addr_imm(g, r.base, r.lo);
     if (window && r.base == 31)
         spw_probe(g, start, access, r.bytes, r.write, [&] { addr_imm(g, r.base, r.lo); }, &split);
     else probe(g, start, r.bytes, r.write, 0, &split);
-    {
+    if (!made) {
         ColdScope c(a);
-        a.bind(split);
-        split_run(g, r, g.cur);
+        split_run(g, r, labels);
     }
     a.bind(access);
     a.add_reg(true, kS16, kS16, kS17);
