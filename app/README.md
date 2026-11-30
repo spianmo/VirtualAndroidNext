@@ -507,9 +507,12 @@ each a line of standard error and of `Documents/logs/native-probe.log`
    an identity), one signed ad hoc, and every `Documents/native-probe/in`
    dylib whose JSON says `refuse`.
 
-`-VANNativeProbeForget YES` deletes the probe's identity (identity,
-certificate and key of that label) from the keychain and the generated
-dylibs, logs it and exits. The log holds no password, certificate, name or
+A dylib being tried is marked (`<dylib>.attempt` beside it): a launch that
+dies in a `dlopen` or a call leaves the mark, and the next launch reports
+that dylib as failed (the process was killed), removes the mark and skips
+it once. `-VANNativeProbeForget YES` deletes the probe's identity
+(identity, certificate and key of that label) from the keychain, the
+generated dylibs and `Documents/native-probe`, logs it and exits. The log holds no password, certificate, name or
 Team ID (fingerprints and "matches" only). Release builds ignore both.
 
 `scripts/native-probe-inputs.sh --van-pack <host build>/pack/van-pack --out

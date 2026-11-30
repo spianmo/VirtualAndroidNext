@@ -60,6 +60,9 @@ enum NativeProbe {
         }
         let removed = (try? FileManager.default.removeItem(at: generatedDir)) != nil
         log.line("forget: generated dylibs \(removed ? "deleted" : "none")")
+        let inputs = documents.appendingPathComponent("native-probe", isDirectory: true)
+        let removedInputs = (try? FileManager.default.removeItem(at: inputs)) != nil
+        log.line("forget: Documents/native-probe \(removedInputs ? "deleted" : "none")")
     }
 }
 
@@ -234,6 +237,8 @@ private struct ProbeRun {
 
     /// dlopen, dlsym, call, compare: a dylib that must load
     mutating func load(label: String, path: String, seed: UInt64, textSize: Int) {
+        guard begin(label: label, path: path) else { return }
+        defer { end(path: path) }
         // a line before each step: a kill there (a page whose signature does
         // not hold) leaves it as the log's last
         log.line("\(label): dlopen ...")
@@ -262,6 +267,8 @@ private struct ProbeRun {
 
     /// a dylib that must be refused: dlopen fails, the process lives on
     mutating func refuse(label: String, path: String) {
+        guard begin(label: label, path: path) else { return }
+        defer { end(path: path) }
         log.line("\(label): dlopen (expect a refusal) ...")
         let t0 = DispatchTime.now().uptimeNanoseconds
         if let handle = dlopen(path, RTLD_NOW | RTLD_LOCAL) {
@@ -272,6 +279,22 @@ private struct ProbeRun {
         pass("\(label): expect refuse: dlopen refused (\(Self.ms(t0, DispatchTime.now().uptimeNanoseconds))): "
              + Self.dlerrorText())
     }
+
+    /// `<path>.attempt` marks a dylib while it is tried: one left by an
+    /// earlier launch means that launch died there (a kill is the failure
+    /// reported); it is reported, removed and the dylib skipped this time
+    mutating func begin(label: String, path: String) -> Bool {
+        let marker = path + ".attempt"
+        if FileManager.default.fileExists(atPath: marker) {
+            try? FileManager.default.removeItem(atPath: marker)
+            fail("\(label): an earlier launch died while trying it (the process was killed); skipped this time")
+            return false
+        }
+        FileManager.default.createFile(atPath: marker, contents: nil)
+        return true
+    }
+
+    func end(path: String) { try? FileManager.default.removeItem(atPath: path + ".attempt") }
 
     // ---- the identity ---------------------------------------------------------------
 
@@ -474,7 +497,8 @@ private struct ProbeRun {
 
     mutating func signAndRefuse(label: String, textSize: Int, identity: Identity?) {
         let seed = UInt64(Date().timeIntervalSince1970) &+ 77
-        let name = "neg-\(String(seed, radix: 16))-\(identity == nil ? "adhoc" : "wrongkey")"
+        // a fixed name: a kill in its dlopen is reported by the next launch
+        let name = "neg-\(identity == nil ? "adhoc" : "wrongkey")"
         guard var image = Self.probeImage(seed: seed, textSize: textSize, name: name, log: log) else {
             fail("\(label): the probe dylib could not be built")
             return
@@ -509,7 +533,9 @@ private struct ProbeRun {
         }
         let data = Data(bytes: image.data, count: image.size)
         van_pack_bytes_free(&image)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".dylib")
+        let file = NativeProbe.generatedDir.appendingPathComponent("negative", isDirectory: true)
+            .appendingPathComponent(name + ".dylib")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? data.write(to: file, options: .atomic)) != nil else {
             fail("\(label): write failed")
             return
