@@ -33,7 +33,7 @@ if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
 
     # The hot set's pages from a guest root (an API image's files), both maps,
     # against the gadgets; needs both cache paths (the build server has them).
-    add_executable(codegen_hotset_diff hotset_diff.cc standin.cc)
+    add_executable(codegen_hotset_diff hotset_diff.cc)
     target_link_libraries(codegen_hotset_diff PRIVATE van_codegen van_engine_internal)
     target_include_directories(codegen_hotset_diff PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
     van_target_defaults(codegen_hotset_diff)
