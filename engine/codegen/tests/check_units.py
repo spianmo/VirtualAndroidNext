@@ -86,7 +86,7 @@ def main() -> int:
     asm.write_text(".text\n" + "\n".join(t for _, t in items) + "\n")
     obj = scratch / "reasm.o"
     try:
-        subprocess.run([args.cc, "-c", f"-march=armv8.2-a+crc+lse+rdm+dotprod+fp16+aes+sha2+sha3+rcpc",
+        subprocess.run([args.cc, "-c", "-march=armv8.4-a+fp16+aes+sha2+sha3",
                         str(asm), "-o", str(obj)], check=True, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL)
     except subprocess.CalledProcessError as e:
