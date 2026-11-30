@@ -155,6 +155,9 @@ void Asm::orr_reg(bool sf, Reg rd, Reg rn, Reg rm, Shift sh, uint32_t amt) {
 void Asm::eor_reg(bool sf, Reg rd, Reg rn, Reg rm, Shift sh, uint32_t amt) {
     word(sfb(sf) | 0x4A000000u | (uint32_t(sh) << 22) | (rm.n() << 16) | (amt << 10) | (rn.n() << 5) | rd.n());
 }
+void Asm::bic_reg(bool sf, Reg rd, Reg rn, Reg rm) {
+    word(sfb(sf) | 0x0A200000u | (rm.n() << 16) | (rn.n() << 5) | rd.n());
+}
 void Asm::movz(bool sf, Reg rd, uint32_t imm16, uint32_t hw) {
     word(sfb(sf) | 0x52800000u | (hw << 21) | ((imm16 & 0xffff) << 5) | rd.n());
 }

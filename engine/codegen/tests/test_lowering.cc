@@ -104,13 +104,16 @@ void run_lowering_tests() {
             uint8_t dg[16];
             van_unit_digest(p.w, dg);
             CHECK(!std::memcmp(dg, d.digest, 16));
-            // entries inside the block are stubs: credit the words before
-            // them (the block is charged at its end), then the body
+            // entries inside the block are stubs that credit the words before
+            // them (the block's end charges it whole), saturating so that an
+            // unlimited budget (INT64_MAX) never wraps
             for (uint32_t i = 1; i < 5; ++i) {
                 const uint32_t e = van_codegen_entry(u, i);
-                CHECK(e > 1 && e < n);
-                if (e && e < n) CHECK(van::decode(c[e]) && van::form_id(van::decode(c[e])) == van::F_ADD_imm &&
-                                      bits(c[e], 4, 0) == 26 && bits(c[e], 21, 10) == i);
+                CHECK(e > 1 && e + 5 < n);
+                if (e > 1 && e + 5 < n)
+                    CHECK(expect_list(c, n, e, {"ADD_imm rd=16 rn=26 imm12=" + std::to_string(i),
+                                                "EOR_reg rd=17 rn=16 rm=26", "BIC_reg rd=17 rn=17 rm=26",
+                                                "TBNZ rt=17 b5=1 b40=31", "ORR_reg rd=26 rn=31 rm=16"}));
             }
             van_codegen_free(u);
         }

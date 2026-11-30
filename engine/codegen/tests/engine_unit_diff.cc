@@ -15,7 +15,9 @@
 // (instructions that are not idempotent falling through a page end of the
 // code). Runs per case:
 //   - from the sequence start and from covered words inside it (every covered
-//     word of a short sequence, a sample of a long one), TLBs warm;
+//     word of a short sequence, a sample of a long one), TLBs warm, with the
+//     case's budget and with an unlimited one (budget 0: a BUDGET exit is a
+//     mismatch);
 //   - in short budget slices with the vCPU's TLBs dropped between slices, so
 //     unit code is left at its polls, entered again at the next word and
 //     misses the TLB at its accesses;
@@ -37,6 +39,7 @@
 namespace {
 
 constexpr uint64_t kSliceLimit = 200000;     // slices per sliced run
+constexpr uint64_t kUnlimited = UINT64_MAX;  // "slice": one run with budget 0
 constexpr uint64_t kSlicedMaxInsns = 200000;  // sliced runs only for cases this short
 
 // The provider of the units engine and the reference: native_diff's, with an
@@ -115,9 +118,10 @@ Outcome run(Eng& g, const van_cpu_state& init, const std::vector<uint8_t>& mem0,
     o.st = init;
     std::memcpy(g_ewin, mem0.data(), kWin);
     van_aspace_invalidate_all(g.as);
-    if (!slice) {
-        o.kind = run_once(g.cpu, &o.st, kEngineBudget, &o.ex);
-        o.finished = o.kind != VAN_EXIT_BUDGET;
+    if (!slice || slice == kUnlimited) {
+        // an unlimited budget never ends a run: BUDGET then is a mismatch
+        o.kind = run_once(g.cpu, &o.st, slice ? 0 : kEngineBudget, &o.ex);
+        o.finished = slice || o.kind != VAN_EXIT_BUDGET;
     } else {
         o.finished = false;
         for (uint64_t n = 0; n < kSliceLimit; ++n) {
@@ -487,7 +491,7 @@ int main(int argc, char** argv) {
                     struct Var {
                         uint64_t slice, deny;
                     };
-                    std::vector<Var> vars{{0, 0}};
+                    std::vector<Var> vars{{0, 0}, {kUnlimited, 0}};
                     if ((si == 0 || si == 1) && after.insns_entered - before.insns_entered < kSlicedMaxInsns)
                         vars.push_back({1 + pick.below(16), 0});
                     if (si == 0) {

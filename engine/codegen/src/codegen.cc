@@ -310,11 +310,19 @@ bool lower_all(Gen& g) {
         } else {
             g.a.bind(g.body[w]);
             // an entry inside the block: credit the words before it (the
-            // block's charge comes at its end), re-establish the facts the
-            // code after it assumes
+            // block's end charges the whole block), saturating: an unlimited
+            // budget is INT64_MAX, which the credit must not wrap (no flags:
+            // the credit is skipped when a non-negative budget would turn
+            // negative); then re-establish the facts the code after it assumes
             ColdScope cs(g.a);
             g.a.bind(g.entry[w]);
-            g.a.add_imm(true, kBudget, kBudget, w - block_start);
+            const Label kept = g.a.label();
+            g.a.add_imm(true, kS16, kBudget, w - block_start);
+            g.a.eor_reg(true, kS17, kS16, kBudget);
+            g.a.bic_reg(true, kS17, kS17, kBudget);
+            g.a.tbnz(kS17, 63, kept);
+            g.a.mov(kBudget, kS16);
+            g.a.bind(kept);
             if (g.sp_ok) sp_test(g);
             mid_entry(g, w);
             g.a.b(g.body[w]);

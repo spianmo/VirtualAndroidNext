@@ -99,6 +99,7 @@ public:
     void and_reg(bool sf, Reg rd, Reg rn, Reg rm, Shift sh = LSL, uint32_t amt = 0);
     void orr_reg(bool sf, Reg rd, Reg rn, Reg rm, Shift sh = LSL, uint32_t amt = 0);
     void eor_reg(bool sf, Reg rd, Reg rn, Reg rm, Shift sh = LSL, uint32_t amt = 0);
+    void bic_reg(bool sf, Reg rd, Reg rn, Reg rm);
     void mov(Reg rd, Reg rm) { orr_reg(true, rd, kZR, rm); }
     void mov_sp(Reg rd, Reg rn) { add_imm(true, rd, rn, 0); }
     void neg(Reg rd, Reg rm) { sub_reg(true, rd, kZR, rm); }

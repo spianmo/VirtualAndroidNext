@@ -78,6 +78,7 @@ void run_encoder_tests() {
         CHECK(a.eor_imm(true, kS30, kS30, 8));
         a.orr_reg(true, kS16, kS16, kBudget, LSR, 63);
         a.eor_reg(true, kS17, kS16, kS16, LSR, 14);
+        a.bic_reg(true, kS17, kS17, kBudget);
         a.movz(false, kS17, 1023, 0);
         a.movk(true, R(9), 0xd400, 1);
         a.movn(true, R(9), 0, 0);
@@ -121,6 +122,8 @@ void run_encoder_tests() {
         CHECK(is(w[k], van::F_ORR_reg) && field(w[k], "shift") == 1 && field(w[k], "imm6") == 63 && field(w[k], "rm") == 26);
         ++k;
         CHECK(is(w[k], van::F_EOR_reg) && field(w[k], "imm6") == 14);
+        ++k;
+        CHECK(is(w[k], van::F_BIC_reg) && field(w[k], "rd") == 17 && field(w[k], "rn") == 17 && field(w[k], "rm") == 26);
         ++k;
         CHECK(is(w[k], van::F_MOVZ) && field(w[k], "sf") == 0 && field(w[k], "imm16") == 1023);
         ++k;
