@@ -212,9 +212,7 @@ struct World {
     }
 };
 
-const char* kRegNames[] = {"x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10",
-                           "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20",
-                           "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x29", "x30"};
+
 
 // The reference and the region run end in the same state.
 bool same(World& r, World& u, const char* what) {
@@ -225,7 +223,11 @@ bool same(World& r, World& u, const char* what) {
                      (unsigned long long)b);
         ok = false;
     };
-    for (int i = 0; i < 31; ++i) diff(kRegNames[i], r.g.st.x[i], u.g.st.x[i]);
+    for (int i = 0; i < 31; ++i) {
+        char name[8];
+        std::snprintf(name, sizeof name, "x%d", i);
+        diff(name, r.g.st.x[i], u.g.st.x[i]);
+    }
     diff("sp", r.g.st.sp, u.g.st.sp);
     diff("pc", r.g.st.pc, u.g.st.pc);
     diff("nzcv", r.g.st.pstate & 0xf0000000u, u.g.st.pstate & 0xf0000000u);

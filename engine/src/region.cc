@@ -417,8 +417,12 @@ void rgn_table_enter(van_cpu* c, Block* b, uint64_t pc) {
 }
 
 void rgn_ring_clear(van_engine* e, VcpuAsm* a) {
+    // Only its owner reads the ring: plain stores. Nothing writes it before
+    // the first registration, so an initialized ring stays empty until then.
+    if (a->rr_top && e->rgn_map.load(std::memory_order_relaxed) < 0) return;
     for (RgnRingEntry& r : a->rr) {
-        store_pair(&r, kNoPc, u64(reinterpret_cast<const void*>(&van_rgn_ring_empty)));
+        r.pc = kNoPc;
+        r.host = reinterpret_cast<const void*>(&van_rgn_ring_empty);
         r.binding = &e->rgn_dummy;
     }
     a->rr_top = &a->rr[0];
@@ -428,7 +432,11 @@ void rgn_run_enter(van_cpu* c, van_aspace* as) {
     c->a.ntab = as->ntab ? as->ntab : c->e->rgn_empty_ntab;
 }
 
-void rgn_spw_drop(VcpuAsm* a) { store_pair(&a->spw_va, kInvalidTag, 0); }
+// The owner reads the window, and only inside van_run, where nobody else
+// drops it: a plain 16-byte store.
+void rgn_spw_drop(VcpuAsm* a) {
+    __asm__ volatile("stp %1, %2, [%0]" ::"r"(&a->spw_va), "r"(kInvalidTag), "r"(uint64_t(0)) : "memory");
+}
 
 void rgn_fill_tails(van_engine* e, VcpuAsm* a) {
     const int map = e->rgn_map.load(std::memory_order_acquire);
