@@ -3833,7 +3833,11 @@ and requires the host's profile line at boot completion and the boot's
 hot-set file there, which `engine/tools/van_hotset.py check` accepts, with
 blocks in files the kernel named; `--profile-root <dir>` (a guest root of
 the image, `make_android_sysroot.py`) checks their words against those
-files.
+files. `--engine-units <page set>` boots with `engine_units` (and
+`engine_units_map` from `--engine-units-map`, default `pinned`) and
+`engine_stats`, and requires the host's line that it registered a unit for
+every page of the set (none refused, none with other words) and its units
+line at boot completion with units entered.
 `runtime-android-boot-darwin` (macOS) runs the same test with `--kernel
 <image> --launcher <van-run>`: the freestanding image of
 `-DVAN_KERNEL_IMAGE` (common, android, board and freestanding fragments,
