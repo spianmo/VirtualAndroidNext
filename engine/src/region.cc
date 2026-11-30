@@ -261,6 +261,7 @@ Lookup lookup_target(van_cpu* c, van_aspace* as, uint64_t target) {
     r.frame = reinterpret_cast<uintptr_t>(pg.host);
     r.code_gen = e->code_gen[code_bucket(r.frame)].load(std::memory_order_acquire);
     r.u = rgn_match(e, c, pg.host, r.code_gen, &r.rgn_gen);
+    VAN_TEST_POINT(kRgnLookedUp, c, target);
     return r;
 }
 bool lookup_current(van_engine* e, van_aspace* as, const Lookup& l) {
@@ -278,9 +279,13 @@ const UnitRec* rgn_match(van_engine* e, van_cpu* c, const void* host, uint64_t c
     van_cpu::RgnFrame* own = c ? &c->rgn_fc[(frame >> VAN_GUEST_PAGE_SHIFT) & (van_cpu::kRgnFrames - 1)] : nullptr;
     if (own && own->frame == frame && own->code_gen == code_gen && own->rgn_gen == *gen) return own->unit;
     {
-        // An entry stays until its frame's code is killed (kill_code_host) or
-        // the registrations change, so a bucket's newer generation alone does
-        // not make the page be read again.
+        // An entry stays until its frame's code is killed or the registrations
+        // change, so a bucket's newer generation alone does not make the page
+        // be read again. kill_code_host() raises the generation and erases the
+        // frame's entry in one hold of aux_mu: a caller that read the raised
+        // generation (code_gen, before this lock) finds no entry made from the
+        // old bytes; one that read the old generation may get it, but the
+        // generation it checks its result against has changed.
         std::lock_guard<std::mutex> lock(e->aux_mu);
         auto it = e->rgn_frames.find(frame);
         if (it != e->rgn_frames.end() && it->second.rgn_gen == *gen) {
@@ -438,21 +443,20 @@ void rgn_kill_range(van_engine* e, van_aspace* as, uint64_t lo, uint64_t hi) {
     for (Binding* b : v) rgn_kill(e, b);
 }
 
-void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last) {
-    {
-        // the frame cache's entries of these frames: their bytes are read again
-        std::lock_guard<std::mutex> aux(e->aux_mu);
-        const uintptr_t n = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
-        if (n <= e->rgn_frames.size()) {
-            for (uintptr_t f = first;; f += VAN_GUEST_PAGE_SIZE) {
-                e->rgn_frames.erase(f);
-                if (f == last) break;
-            }
-        } else {
-            for (auto it = e->rgn_frames.begin(); it != e->rgn_frames.end();)
-                it = it->first >= first && it->first <= last ? e->rgn_frames.erase(it) : std::next(it);
+void rgn_forget_frames(van_engine* e, uintptr_t first, uintptr_t last) {
+    const uintptr_t n = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
+    if (n <= e->rgn_frames.size()) {
+        for (uintptr_t f = first;; f += VAN_GUEST_PAGE_SIZE) {
+            e->rgn_frames.erase(f);
+            if (f == last) break;
         }
+    } else {
+        for (auto it = e->rgn_frames.begin(); it != e->rgn_frames.end();)
+            it = it->first >= first && it->first <= last ? e->rgn_frames.erase(it) : std::next(it);
     }
+}
+
+void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last) {
     if (e->rgn_frame_bindings.empty()) return;
     std::vector<Binding*> v;
     const uintptr_t npages = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;

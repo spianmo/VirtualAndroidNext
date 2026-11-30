@@ -7,10 +7,13 @@
 // the exit; the statistics show which region paths ran.
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <pthread.h>
 #include <thread>
 #include <vector>
@@ -935,3 +938,184 @@ TEST(rgn_kill_resets_incoming) {
     CHECK_EQ(ic0[0], kC);
     CHECK(u.g.as->bindings.at(kC) != nullptr);
 }
+
+#if defined(VAN_ENGINE_TEST_HOOKS)
+// ---- engine-region-race: orderings forced through the interleaving points ----------
+//
+// Built into engine_region_race (van_engine_hooked) only. Each case pins one
+// ordering of a vCPU's lookup of a page's unit against another thread's
+// invalidation of that page (whose bytes changed): a vCPU that entered
+// van_run before the invalidation returned may run the old code or the new
+// (Arm ARM B2.2.5), one that entered after it runs the new code only.
+
+namespace {
+
+using van::TestPoint;
+
+constexpr auto kWait = std::chrono::seconds(10);
+
+[[noreturn]] void give_up(const char* what) {
+    std::fprintf(stderr, "engine-region-race: bounded wait expired: %s\n", what);
+    std::fflush(stderr);
+    std::_Exit(1);  // threads may be parked in hooks: no orderly teardown
+}
+
+// A pause of one thread at one point (cpu null: the invalidating thread), or
+// an action run there instead.
+struct Pause {
+    van_cpu* cpu = nullptr;
+    TestPoint point{};
+    uint64_t page = 0;
+    void (*action)(void*) = nullptr;
+    void* arg = nullptr;
+    bool armed = false, arrived = false, released = false;
+};
+
+std::mutex g_mu;
+std::condition_variable g_cv;
+Pause g_pause[2];
+
+void hook(TestPoint p, van_cpu* c, uint64_t va) {
+    std::unique_lock<std::mutex> lk(g_mu);
+    for (Pause& x : g_pause) {
+        if (!x.armed || x.cpu != c || x.point != p || (va & ~0xfffull) != x.page) continue;
+        x.armed = false;
+        x.arrived = true;
+        g_cv.notify_all();
+        if (x.action) {
+            lk.unlock();
+            x.action(x.arg);
+            return;
+        }
+        if (!g_cv.wait_for(lk, kWait, [&] { return x.released; })) give_up("pause never released");
+        return;
+    }
+}
+
+void arm(int slot, van_cpu* c, TestPoint p, uint64_t page, void (*action)(void*) = nullptr, void* arg = nullptr) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_pause[slot] = Pause{c, p, page, action, arg, true, false, false};
+}
+void wait_arrived(int slot) {
+    std::unique_lock<std::mutex> lk(g_mu);
+    if (!g_cv.wait_for(lk, kWait, [&] { return g_pause[slot].arrived; })) give_up("a thread never reached its pause");
+}
+void release(int slot) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_pause[slot].released = true;
+    g_cv.notify_all();
+}
+
+struct Hooked {
+    Hooked() { van::test_hook.store(&hook, std::memory_order_release); }
+    ~Hooked() {
+        van::test_hook.store(nullptr, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(g_mu);
+        for (Pause& x : g_pause) x = Pause{};
+    }
+};
+
+// A run of vCPU c from pc with x0, x1, x8, x11 and x30 set (SP at the stack
+// top); returns x0.
+uint64_t run_from(van_cpu* c, uint64_t pc, uint64_t x0, uint64_t x1, uint64_t x8, uint64_t x11 = 0,
+                  uint64_t x30 = 0, van_exit* out = nullptr) {
+    van_cpu_state st{};
+    van_cpu_state_init(&st);
+    st.sp = kStackTop;
+    st.x[0] = x0;
+    st.x[1] = x1;
+    st.x[8] = x8;
+    st.x[11] = x11;
+    st.x[30] = x30;
+    st.pc = pc;
+    van_exit ex{};
+    van_run(c, &st, 0, &ex);
+    if (out) *out = ex;
+    return st.x[0];
+}
+
+// The invalidation of host page `frame` on a thread of its own, paused at
+// kCodeKilled (slot 0) while vCPU c2 runs `run` up to `point` at `page`
+// (slot 1); c2 goes on once the invalidation has returned. Returns what
+// c2's run returned.
+template <class F>
+uint64_t race(World& u, van_cpu* c2, uint64_t frame, TestPoint point, uint64_t page, F&& run) {
+    arm(0, nullptr, TestPoint::kCodeKilled, frame);
+    arm(1, c2, point, page);
+    std::thread k([&] { van_engine_invalidate_code(u.g.e, reinterpret_cast<void*>(frame), 4096); });
+    wait_arrived(0);  // generations raised, blocks killed; the engine mutex held
+    uint64_t got = 0;
+    std::thread b([&] { got = run(); });
+    wait_arrived(1);  // c2 looked the page's unit up meanwhile
+    release(0);
+    k.join();  // the invalidation has returned
+    release(1);
+    b.join();
+    return got;
+}
+
+}  // namespace
+
+// A head translation whose lookup of the page's unit falls between the raise
+// of the page's code generation and the rest of its invalidation: no unit of
+// the old bytes (the frame cache's entry goes with the raise), so neither
+// that run nor any later one runs the old code.
+TEST(rgn_race_head) {
+    World u(true);
+    van_cpu* c2 = van_cpu_create(u.g.e);
+    van_cpu_set_aspace(c2, u.g.as);
+    CHECK_EQ(run_from(u.g.c, kA + 68, 0, 0, 1), 1u);  // A+68's head and the frame cache's entry
+    CHECK_EQ(stats(u).rgn_enters, 1u);
+    u.g.code(kA + 68, {addi(0, 0, 2)});  // new bytes: the unit matches no more
+    Hooked h;
+    const uint64_t during = race(u, c2, reinterpret_cast<uint64_t>(u.g.host(kA)), TestPoint::kTranslated, kA,
+                                 [&] { return run_from(c2, kA + 68, 0, 0, 1); });
+    CHECK(during == 1 || during == 2);  // entered before the invalidation returned: either
+    CHECK_EQ(run_from(c2, kA + 68, 0, 0, 1), 2u);
+    CHECK_EQ(run_from(u.g.c, kA + 68, 0, 0, 1), 2u);
+    van_cpu_destroy(c2);
+}
+
+// The link resolver's lookup of the target page's unit in the same window:
+// the link it patches after the invalidation leads to no unit of the old
+// bytes.
+TEST(rgn_race_link) {
+    World u(true);
+    van_cpu* c2 = van_cpu_create(u.g.e);
+    van_cpu_set_aspace(c2, u.g.as);
+    CHECK_EQ(run_from(u.g.c, kA + 64, 0, 0, 0), 107u);  // A+64's head, A's link to B resolved
+    // B's binding goes and A's slot with it; B's frame-cache entry is made
+    // again by a head at B+0, A's slot stays unresolved
+    van_engine_invalidate_code(u.g.e, u.g.host(kB), 4096);
+    CHECK_EQ(run_from(u.g.c, kB, 0, 0, 0), 107u);
+    const uint64_t* slot = reinterpret_cast<const uint64_t*>(u.g.as->bindings.at(kA)) + VAN_RGN_BND_SLOTS / 8;
+    CHECK_EQ(slot[0], reinterpret_cast<uint64_t>(&van::van_rgn_link_resolve));
+    u.g.code(kB, {addi(0, 0, 50)});
+    Hooked h;
+    const uint64_t during = race(u, c2, reinterpret_cast<uint64_t>(u.g.host(kB)), TestPoint::kRgnLookedUp, kB,
+                                 [&] { return run_from(c2, kA + 64, 0, 0, 0); });
+    CHECK(during == 107 || during == 57);
+    CHECK_EQ(run_from(c2, kA + 64, 0, 0, 0), 57u);
+    CHECK_EQ(run_from(u.g.c, kA + 64, 0, 0, 0), 57u);
+    van_cpu_destroy(c2);
+}
+
+// The indirect resolver's lookup in the same window: the native-table entry
+// it makes after the invalidation leads to no unit of the old bytes.
+TEST(rgn_race_indirect) {
+    World u(true);
+    van_cpu* c2 = van_cpu_create(u.g.e);
+    van_cpu_set_aspace(c2, u.g.as);
+    // B+72's head, its IC filled with C+16 (no unit covers it), C's frame-cache entry
+    CHECK_EQ(run_from(u.g.c, kB + 72, 3, 4, 0, kC + 16), 4u);
+    u.g.code(kC, {addi(0, 0, 40)});
+    Hooked h;
+    const uint64_t during = race(u, c2, reinterpret_cast<uint64_t>(u.g.host(kC)), TestPoint::kRgnLookedUp, kC,
+                                 [&] { return run_from(c2, kB + 72, 3, 4, 0, kC); });
+    CHECK(during == 8 || during == 44);
+    CHECK_EQ(run_from(c2, kB + 72, 3, 4, 0, kC), 44u);
+    CHECK_EQ(run_from(u.g.c, kB + 72, 3, 4, 0, kC), 44u);
+    van_cpu_destroy(c2);
+}
+
+#endif

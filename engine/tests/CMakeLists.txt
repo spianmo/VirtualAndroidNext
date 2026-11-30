@@ -8,6 +8,9 @@
 #   engine-region          the region runtime: hand-written native units (rgn_units.S) run
 #                          against the gadget path, links, ring, inline cache, native table,
 #                          fills and faults, polls and budget, kills while vCPUs run (unit)
+#   engine-region-race     the region runtime's lookups of a page's unit against an
+#                          invalidation of the page, forced through the interleaving points
+#                          (unit, van_engine_hooked)
 #   engine-native-diff     random and exhaustive sequences against native execution (unit)
 #   engine-atomic-stress   threads on one address space; atomic counters must be exact (unit)
 #   engine-code-stress     IC IVAU and host-side code invalidation while vCPUs of one address
@@ -104,6 +107,14 @@ add_executable(engine_code_race code_race.cc tsan_suppressions.cc)
 target_link_libraries(engine_code_race PRIVATE van_engine_hooked Threads::Threads)
 van_target_defaults(engine_code_race)
 van_add_test(NAME engine-code-race SUITE unit COMMAND engine_code_race)
+
+# test_region.cc's hooked cases (VAN_ENGINE_TEST_HOOKS) with the same units.
+add_executable(engine_region_race test_main.cc test_region.cc tsan_suppressions.cc
+    $<TARGET_OBJECTS:engine_rgn_units>)
+target_link_libraries(engine_region_race PRIVATE van_engine_hooked Threads::Threads)
+van_target_defaults(engine_region_race)
+van_add_test(NAME engine-region-race SUITE unit
+    COMMAND engine_region_race rgn_race_head rgn_race_link rgn_race_indirect)
 
 # ThreadSanitizer builds (-fsanitize=thread in CMAKE_CXX_FLAGS) check the
 # suppressions' scope.

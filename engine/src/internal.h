@@ -750,8 +750,11 @@ void rgn_detach(Block* b);
 void rgn_kill(van_engine* e, Binding* b);
 // Every binding of as whose page is in [lo, hi) (mutex held).
 void rgn_kill_range(van_engine* e, van_aspace* as, uint64_t lo, uint64_t hi);
-// Every binding whose frame is in [first, last] (host page addresses, mutex held),
-// and the frame cache's entries of those frames.
+// The frame cache's entries of the frames in [first, last] (host page
+// addresses; aux_mu held, in the same hold as the raise of their buckets'
+// code generations, so a lookup that read a raised generation finds them gone).
+void rgn_forget_frames(van_engine* e, uintptr_t first, uintptr_t last);
+// Every binding whose frame is in [first, last] (host page addresses, mutex held).
 void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last);
 // The native table entry for pc, after the dispatcher entered head block b
 // in the gadget table (mutex held).
@@ -808,7 +811,8 @@ using EngineLock = std::unique_lock<EngineMutex>;
 // target built from these sources with VAN_ENGINE_TEST_HOOKS, has the hook
 // and calls it; in van_engine VAN_TEST_POINT expands to nothing. The hook
 // runs on the vCPU's thread with no engine lock held and under the guest's
-// FPCR, like a provider call.
+// FPCR, like a provider call; kCodeKilled runs on the invalidating thread
+// with the engine mutex held and no vCPU.
 #if defined(VAN_ENGINE_TEST_HOOKS)
 enum class TestPoint : uint32_t {
     kCodeGenRead,  // translate_block: the page's code generation is read, its code not yet
@@ -818,6 +822,10 @@ enum class TestPoint : uint32_t {
     kBlockTableRead,  // select_block: the space's block table is read without the mutex, not yet probed
     kFoundUnlocked,   // enter_found: a live block found without the mutex, which it could not
                       // take, before the retire generation is read (the quiescent point)
+    kCodeKilled,      // kill_code_host: the pages' code generations are raised and their blocks
+                      // killed, their bindings not yet (va: the first host page)
+    kRgnLookedUp,     // region resolvers: the target's unit is looked up without the mutex,
+                      // not yet checked under it (va: the target)
 };
 using TestHook = void (*)(TestPoint point, van_cpu* c, uint64_t va);
 extern std::atomic<TestHook> test_hook;

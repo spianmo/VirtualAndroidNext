@@ -552,15 +552,21 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
     const uintptr_t first = host & pmask;
     const uintptr_t last = (len - 1 > UINTPTR_MAX - host ? UINTPTR_MAX : host + len - 1) & pmask;
     const uintptr_t npages = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
-    // Translations being made without the mutex from these pages must not be
-    // cached (acquire() checks the generation of their bucket).
-    if (npages >= kCodeGenBuckets) {
-        for (auto& g : e->code_gen) g.fetch_add(1, std::memory_order_release);
-    } else {
-        for (uintptr_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
-            e->code_gen[code_bucket(p)].fetch_add(1, std::memory_order_release);
-            if (p == last) break;
+    {
+        // Translations being made without the mutex from these pages must not
+        // be cached (acquire() checks the generation of their bucket). The
+        // frame cache's entries of these pages go in the same hold of aux_mu:
+        // a match made after the raised generation is read reads the page.
+        std::lock_guard<std::mutex> aux(e->aux_mu);
+        if (npages >= kCodeGenBuckets) {
+            for (auto& g : e->code_gen) g.fetch_add(1, std::memory_order_release);
+        } else {
+            for (uintptr_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
+                e->code_gen[code_bucket(p)].fetch_add(1, std::memory_order_release);
+                if (p == last) break;
+            }
         }
+        rgn_forget_frames(e, first, last);
     }
     std::vector<Block*> victims;
     if (npages <= e->frames.size()) {
@@ -574,6 +580,7 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
             if (p >= first && p <= last) victims.insert(victims.end(), v.begin(), v.end());
     }
     for (Block* b : victims) kill_block(e, b);
+    VAN_TEST_POINT(kCodeKilled, nullptr, first);
     rgn_kill_frames(e, first, last);
 }
 
