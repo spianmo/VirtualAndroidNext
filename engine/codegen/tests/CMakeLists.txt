@@ -7,6 +7,10 @@
 #                  over every generated unit (unit)
 #   codegen-diff   generated units (both maps) on a stand-in region runtime against the
 #                  gadgets, over engine-native-diff's classes (unit)
+#   codegen-tier   the units tier from a page-set file (unit)
+#   engine-unit-diff  generated units registered with the engine against its gadgets (unit)
+#   codegen-llvm   generated code through llvm-objdump and the assembler (tooling)
+#   codegen-hotset-diff  the pages of a hot set from a guest root (integration)
 
 add_executable(codegen_unit_tests test_codegen.cc test_encoder.cc test_lowering.cc)
 target_link_libraries(codegen_unit_tests PRIVATE van_codegen van_engine_internal)
@@ -22,6 +26,13 @@ if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
     van_target_defaults(codegen_unit_diff)
     van_add_test(NAME codegen-diff SUITE unit TIMEOUT 900
         COMMAND codegen_unit_diff --cases 200 --seed 1)
+
+    # The units tier from a page-set file.
+    add_executable(codegen_tier_test test_tier.cc)
+    target_link_libraries(codegen_tier_test PRIVATE van_codegen)
+    target_include_directories(codegen_tier_test PRIVATE "${PROJECT_SOURCE_DIR}/engine/tests")
+    van_target_defaults(codegen_tier_test)
+    van_add_test(NAME codegen-tier SUITE unit COMMAND codegen_tier_test)
 
     # Units registered with the engine against its gadgets.
     add_executable(engine_unit_diff engine_unit_diff.cc)
