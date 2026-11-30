@@ -202,6 +202,17 @@ typedef struct van_stats {
     uint64_t tlb_bank_misses;   /* address spaces selected without a TLB bank of their own */
     uint64_t blocks_found_unlocked; /* dispatcher lookups that found a published block without the engine
                                        mutex */
+    /* Native units (region code; engine/README.md, Native units). Hit paths are not counted. */
+    uint64_t rgn_enters;        /* head blocks that entered unit code */
+    uint64_t rgn_exits;         /* exits to gadget code through exit links or gadget-target link slots */
+    uint64_t rgn_steps;         /* exits that run one instruction on gadget code first (exit blocks) */
+    uint64_t rgn_polls;         /* exits at a poll: pending bits or the budget */
+    uint64_t rgn_indirect;      /* indirect branches left to the gadget path's table */
+    uint64_t rgn_syscalls;      /* instruction exits (SVC) from unit code */
+    uint64_t rgn_resolves;      /* link and indirect resolver calls */
+    uint64_t rgn_fills;         /* TLB-fill and SP-window helper calls */
+    uint64_t rgn_bindings;      /* bindings this vCPU made */
+    uint64_t rgn_frames_matched;/* code pages this vCPU hashed that matched a unit */
 } van_stats;
 
 /* Engine. cfg may be NULL. Returns NULL on failure. */
@@ -398,7 +409,7 @@ void van_engine_profile_reset(van_engine* e);
 #define VAN_PRECOMPILED_FALLBACK 1u
 
 typedef struct van_tlb_entry {
-    uint64_t tag;     /* untagged page VA of the access's last byte; 1 = invalid */
+    uint64_t tag;     /* untagged page VA of the access's last byte; never a page VA when invalid */
     uint64_t addend;  /* host address = untagged VA + addend */
 } van_tlb_entry;
 
@@ -447,9 +458,17 @@ void van_engine_unregister_precompiled(van_engine* e, uint64_t handle);
  * and carries no guest words; every VA-dependent value comes from the binding
  * at run time.
  *
- * Status: the declarations are the contract of VAN_UNIT_ABI_VERSION 1;
- * van_engine_register_units() returns VAN_UNIT_E_UNSUPPORTED in this build.
- * van_unit_map_hash(), van_unit_profile_hash() and van_unit_digest() are final.
+ * The engine matches a unit to every host code page (frame) with the unit's
+ * bytes when it translates code there, binds it per address space and page
+ * (the binding holds the link and inline-cache slots and the exit links) and
+ * enters it from the gadget blocks that start at a covered instruction. Unit
+ * code leaves for gadget code at an instruction boundary: at an exit link, an
+ * instruction it does not run (faults, TLB misses the fill helper cannot
+ * satisfy, misalignment), a system call, an indirect branch it cannot resolve,
+ * or a poll (pending bits, budget). IC IVAU, van_engine_invalidate_code(),
+ * invalidations and TLB flushes of the page, eviction and unregistration kill
+ * the bindings; a vCPU running a killed binding's code leaves it at its next
+ * poll. van_run_step() never enters unit code.
  */
 #define VAN_UNIT_ABI_VERSION 1u
 
@@ -499,10 +518,13 @@ typedef struct van_unit {
     uint32_t flags;             /* 0 */
 } van_unit;
 
-/* Registers n units as one handle. The engine copies the descriptors and keeps
-   the code and table pointers, which must stay valid and unchanged until
-   van_engine_destroy(). Applies to translations made after it returns. Returns
-   0 and sets *handle, or a VAN_UNIT_E_* code. */
+/* Registers n units (all of one map) as one handle. The engine copies the
+   descriptors and keeps the code and table pointers, which must stay valid
+   and unchanged until van_engine_destroy(). The first registration fixes the
+   engine's map; units of the other map are refused (VAN_UNIT_E_ABI). Applies
+   to translations made after it returns (existing translations keep running
+   on gadgets until they are made again). Returns 0 and sets *handle, or a
+   VAN_UNIT_E_* code. */
 int van_engine_register_units(van_engine* e, const van_unit* units, size_t n, uint64_t* handle);
 /* Drops the translations and bindings that use the handle's units. */
 void van_engine_unregister_units(van_engine* e, uint64_t handle);
