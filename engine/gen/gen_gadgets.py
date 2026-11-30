@@ -97,6 +97,7 @@ CODE = {  # values returned in w0 to van_enter's caller
     "VC_EXIT_SPALIGN_AT": 25,  # the entry before the cursor is such a load/store
     "VC_EXIT_RGN_STEP": 26,    # region code: run the instruction at state->pc on gadgets (exit block)
     "VC_EXIT_RGN_POLL": 27,    # region code: pending bits or budget at a poll; state->pc = next
+    "VC_EXIT_RGN_RESOLVE": 28, # vcpu->exit_link is an unresolved exit link to an exit block (key mode 2)
 }
 
 # ---------------------------------------------------------------------------
@@ -2107,7 +2108,15 @@ def gen_region(b: Bank) -> None:
     head = ["ldp x27, x9, [x21]", "add x26, x26, x9"] + stat + ["mov x16, x22"]
     b.add("rgn_enter", head + rgn_moves("ld") + ["br x16"])
     b.add("rgn_enter_s", head + ["br x16"])
-    b.late.update({"rgn_enter", "rgn_enter_s"})
+    # An unresolved exit link of a binding whose target is an exit block: as
+    # `unresolved`, with the run loop told the target's key mode by the code.
+    b.add("unresolved_x", [
+        f"str x22, [x25, #{VC['VC_EXIT_LINK']}]",
+        f"ldr x9, [x22, #{LK['LK_PC']}]",
+        f"str x9, [x20, #{ST['ST_PC']}]",
+        f"mov w0, #{CODE['VC_EXIT_RGN_RESOLVE']}",
+        "b S(van_leave)"])
+    b.late.update({"rgn_enter", "rgn_enter_s", "unresolved_x"})
 
 
 def rgn_tails() -> list[str]:

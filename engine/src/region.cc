@@ -178,9 +178,15 @@ RgnRec* rec_of(Binding* b, uint32_t word) {
     return r;
 }
 
-void ntab_put(van_cpu* c, van_aspace* as, uint64_t pc, RgnRec* r) {
-    if (!as->ntab) as->ntab = ntab_alloc();
-    if (c && c->as.load(std::memory_order_relaxed) == as) c->a.ntab = as->ntab;
+void ntab_put(van_engine* e, van_aspace* as, uint64_t pc, RgnRec* r) {
+    if (!as->ntab) {
+        // every vCPU that has the space selected uses it from its next
+        // indirect branch on (one 8-byte store; the empty table stays valid)
+        as->ntab = ntab_alloc();
+        for (van_cpu* x : e->cpus)
+            if (x->as.load(std::memory_order_relaxed) == as)
+                __atomic_store_n(&x->a.ntab, static_cast<const void*>(as->ntab), __ATOMIC_RELEASE);
+    }
     const uint32_t i = ntab_index(pc);
     store_pair(&as->ntab[i], pc, u64(r));
     r->binding->priv->ntab_idx.insert(i);
@@ -309,11 +315,12 @@ Binding* rgn_bind(van_engine* e, van_cpu* c, van_aspace* as, uint64_t page_va, u
     for (uint32_t k = 0; k < nslots; ++k) slot_reset(b, k);
     for (uint32_t i = 0; i < d.nexits; ++i) {
         Link* l = b->exit(nslots, i);
-        l->gadget = kGadgetAddr[G_unresolved];
+        const bool step = d.exits[i].mode == VAN_UNIT_EXIT_STEP;
+        l->gadget = kGadgetAddr[step ? G_unresolved_x : G_unresolved];
         l->op = reinterpret_cast<const uint64_t*>(&l->self);
         l->target_pc = page_va + uint64_t(int64_t(d.exits[i].target));
         l->self = l;
-        l->bmode = u64(b) | (d.exits[i].mode == VAN_UNIT_EXIT_STEP ? kModeExit : 0);
+        l->bmode = u64(b) | (step ? kModeExit : 0);
     }
     as->bindings[page_va] = b;
     auto& fv = e->rgn_frame_bindings[frame];
@@ -413,7 +420,7 @@ void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last) {
 void rgn_table_enter(van_cpu* c, Block* b, uint64_t pc) {
     Binding* bd = b->rgn;
     if (!bd || bd->priv->dead) return;
-    if (RgnRec* r = rec_of(bd, word_of(pc))) ntab_put(c, bd->priv->as, pc, r);
+    if (RgnRec* r = rec_of(bd, word_of(pc))) ntab_put(c->e, bd->priv->as, pc, r);
 }
 
 void rgn_ring_clear(van_engine* e, VcpuAsm* a) {
@@ -426,10 +433,6 @@ void rgn_ring_clear(van_engine* e, VcpuAsm* a) {
         r.binding = &e->rgn_dummy;
     }
     a->rr_top = &a->rr[0];
-}
-
-void rgn_run_enter(van_cpu* c, van_aspace* as) {
-    c->a.ntab = as->ntab ? as->ntab : c->e->rgn_empty_ntab;
 }
 
 // The owner reads the window, and only inside van_run, where nobody else
@@ -531,7 +534,7 @@ const RgnRec* van_rgn_resolve_c(VcpuAsm* a, uint64_t target, uint64_t icslot, Bi
             !p->out[k] && cur->slot(uint32_t(k))[0] == kNoPc)
             slot_link(cur, uint32_t(k), t, target, u64(r));
     }
-    ntab_put(c, as, target, r);
+    ntab_put(e, as, target, r);
     return r;
 }
 

@@ -80,7 +80,9 @@ void van::link_reset(Link* l) {
         l->target = nullptr;
     }
     l->ninsn = 0;
-    store_pair(l, reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]),
+    // an exit link to an exit block keeps its own unresolved gadget (mutex
+    // held: its mode is read here, never by the run loop)
+    store_pair(l, reinterpret_cast<uint64_t>(kGadgetAddr[link_mode(l) == kModeExit ? G_unresolved_x : G_unresolved]),
                reinterpret_cast<uint64_t>(&l->self));
 }
 
@@ -1159,6 +1161,7 @@ void van_aspace_destroy(van_aspace* as) {
             if (c->as.load(std::memory_order_relaxed) == as) {
                 c->as.store(nullptr, std::memory_order_relaxed);
                 c->a.itab = nullptr;
+                c->a.ntab = e->rgn_empty_ntab;
                 ring_clear(e, &c->a);
             }
         for_banks_of(e, as, [](van_cpu* c, van_cpu::TlbBank& b) {
@@ -1418,7 +1421,6 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
     VcpuAsm& a = c->a;
     a.state = st;
     a.itab = as->itab;
-    rgn_run_enter(c, as);
     const int64_t kUnlimited = INT64_MAX;
     a.budget = budget == 0 || budget > uint64_t(kUnlimited) ? kUnlimited : int64_t(budget);
 
@@ -1534,8 +1536,7 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             Link* l = a.exit_link;
             if (step) break;
             van_exit fx{};
-            // an exit link of a binding names its target's mode (exit blocks)
-            Block* t = select_block(c, st->pc, link_mode(l), &fx, l, Table::kNo);
+            Block* t = select_block(c, st->pc, mode, &fx, l, Table::kNo);
             if (!t) {
                 ex = fx;
                 done = true;
@@ -1565,6 +1566,21 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             break;  // the poll at the top reports it with st->pc = target
         case VAN_VC_EXIT_RGN_POLL:
             break;  // like PENDING; the budget check below reports an exhausted budget
+        case VAN_VC_EXIT_RGN_RESOLVE: {
+            // an unresolved exit link of a binding to an exit block (the
+            // link may belong to a binding killed meanwhile; select_block
+            // reads it only under the mutex)
+            c->stats.resolve_exits++;
+            van_exit fx{};
+            Block* t = select_block(c, st->pc, kModeExit, &fx, a.exit_link, Table::kNo);
+            if (!t) {
+                ex = fx;
+                done = true;
+                break;
+            }
+            next = t;
+            break;
+        }
         case VAN_VC_EXIT_RGN_STEP: {
             // region code left the instruction at st->pc to gadget code: its
             // exit block, which ends before the next word the unit covers

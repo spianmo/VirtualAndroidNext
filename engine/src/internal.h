@@ -755,8 +755,6 @@ void rgn_table_enter(van_cpu* c, Block* b, uint64_t pc);
 // The region ring emptied, its top at the first entry (the owner, or a vCPU
 // that is not running).
 void rgn_ring_clear(van_engine* e, VcpuAsm* a);
-// The vCPU's view of the region runtime at van_run entry: its native table.
-void rgn_run_enter(van_cpu* c, van_aspace* as);
 // The SP window dropped (every flush of a bank of the vCPU, every selection).
 void rgn_spw_drop(VcpuAsm* a);
 // The engine's region state at creation, and its teardown (no vCPU or space left).
