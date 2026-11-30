@@ -5,7 +5,7 @@
 # iOS probe dylibs for Documents/native-probe/in, each with the JSON its
 # expectation is in:
 #
-#   app/scripts/native-probe-inputs.sh --van-pack <van-pack> --out <dir>
+#   app/scripts/native-probe-inputs.sh --van-pack <van-pack> --out <dir> [--no-other-team]
 #
 #   <dir>/in/mac-team.dylib             expect load: signed by codesign with
 #                                       this Mac's Apple Development identity
@@ -16,7 +16,10 @@
 #                                       an Apple Development identity of
 #                                       another team (an Apple chain outside
 #                                       the app's profile); only when this Mac
-#                                       has one (else a note)
+#                                       has one and codesign may use its key
+#                                       (macOS may ask the user to allow it;
+#                                       not within 120 s, or denied: a note);
+#                                       --no-other-team: never tried
 #   <dir>/in/neg-throwaway-team.dylib   expect refuse: signed by pack with a
 #                                       throwaway CA and leaf (made now) whose
 #                                       subject OU is the app's team
@@ -35,12 +38,13 @@
 # in <dir>/throwaway (delete <dir> after the check). Every step is bounded.
 set -euo pipefail
 
-usage="usage: $0 --van-pack <van-pack> --out <dir>"
-vp= out=
+usage="usage: $0 --van-pack <van-pack> --out <dir> [--no-other-team]"
+vp= out= other_team=yes
 while [ $# -gt 0 ]; do
     case "$1" in
         --van-pack) vp=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
+        --no-other-team) other_team=no; shift ;;
         *) echo "$usage" >&2; exit 2 ;;
     esac
 done
@@ -78,7 +82,7 @@ while read -r hash; do
         python3 -I -c 'import json, sys; print(json.load(sys.stdin)["team_id"])')
     if [ "$ou" = "$team" ]; then
         [ -n "$identity" ] || identity=$hash
-    elif [ -n "$ou" ] && [ -z "$other" ]; then
+    elif [ "$other_team" = yes ] && [ -n "$ou" ] && [ -z "$other" ]; then
         other=$hash
     fi
 done < <("$timeout" 60 security find-identity -v -p codesigning </dev/null | awk '/Apple Development/ {print $2}')
@@ -91,14 +95,18 @@ probe mac-team 4097 16384
 expect mac-team load 4097 16384
 echo "native-probe-inputs: $in/mac-team.dylib (codesign, the team's development identity)"
 
+rm -f "$in/neg-other-team.dylib" "$in/neg-other-team.dylib.cstemp" "$in/neg-other-team.json"
 if [ -n "$other" ]; then
     probe neg-other-team 5005 4096
-    "$timeout" 120 codesign --force -s "$other" --timestamp=none -i org.virtualandroidnext.pack.probe.neg-other-team \
-        "$in/neg-other-team.dylib" </dev/null 2>/dev/null
-    expect neg-other-team refuse 5005 4096
-    echo "native-probe-inputs: $in/neg-other-team.dylib (codesign, an Apple Development identity of another team)"
-else
-    rm -f "$in/neg-other-team.dylib" "$in/neg-other-team.json"
+    if "$timeout" 120 codesign --force -s "$other" --timestamp=none -i org.virtualandroidnext.pack.probe.neg-other-team \
+        "$in/neg-other-team.dylib" </dev/null 2>/dev/null; then
+        expect neg-other-team refuse 5005 4096
+        echo "native-probe-inputs: $in/neg-other-team.dylib (codesign, an Apple Development identity of another team)"
+    else
+        rm -f "$in/neg-other-team.dylib" "$in/neg-other-team.dylib.cstemp"
+        echo "native-probe-inputs: note: codesign could not use the other team's identity (denied, or not allowed within 120 s): no neg-other-team"
+    fi
+elif [ "$other_team" = yes ]; then
     echo "native-probe-inputs: note: no Apple Development identity of another team: no neg-other-team"
 fi
 

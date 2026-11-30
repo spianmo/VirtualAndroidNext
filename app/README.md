@@ -535,7 +535,9 @@ Team ID (fingerprints and "matches" only). Release builds ignore both.
 (expect load; `codesign` with this Mac's Apple Development identity of
 `DEVELOPMENT_TEAM`, found at run time and never printed), `neg-other-team`
 (expect refuse; `codesign` with an Apple Development identity of another
-team, when the Mac has one: a valid Apple chain outside the app's profile),
+team, when the Mac has one and its key may be used, which macOS may ask the
+user to allow; `--no-other-team` skips it: a valid Apple chain outside the
+app's profile),
 `neg-throwaway-team`, `neg-throwaway-other` and `neg-throwaway-noteam`
 (expect refuse; pack with a throwaway CA and leaf made then, the leaf's OU
 the team, another or none: the one macOS loads), `neg-adhoc` (expect
