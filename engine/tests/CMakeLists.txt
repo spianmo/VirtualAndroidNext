@@ -2,8 +2,9 @@
 #
 # Engine tests:
 #   engine-unit            decoder, TLB, translation cache, chaining, exits, FP/SIMD,
-#                          exclusives and atomics, code hash, profile, file identity and
-#                          precompiled code with a test-only precompiled block (unit)
+#                          exclusives and atomics, code hash, profile, file identity,
+#                          precompiled code with a test-only precompiled block, and the
+#                          native units' identity functions and declarations (unit)
 #   engine-native-diff     random and exhaustive sequences against native execution (unit)
 #   engine-atomic-stress   threads on one address space; atomic counters must be exact (unit)
 #   engine-code-stress     IC IVAU and host-side code invalidation while vCPUs of one address
@@ -36,7 +37,8 @@ add_executable(engine_unit_tests
     test_exec.cc
     test_fpsimd.cc
     test_mmu.cc
-    test_sys.cc)
+    test_sys.cc
+    test_units.cc)
 target_link_libraries(engine_unit_tests PRIVATE van_engine_internal)
 van_target_defaults(engine_unit_tests)
 van_add_test(NAME engine-unit SUITE unit COMMAND engine_unit_tests)

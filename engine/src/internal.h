@@ -18,6 +18,7 @@
 #include "van/cpu_profile.h"
 #include "van/engine.h"
 #include "van_offsets.h"
+#include "van_unit_abi.h"
 
 struct van_aspace;
 struct van_engine;
@@ -128,7 +129,20 @@ struct PcLink {  // return ring and indirect table entries
 static_assert(sizeof(PcLink) == 16);
 
 // ---- per-vCPU block read by the gadgets (x25) -------------------------------------
-struct VcpuAsm {
+// Region return ring entry (native units; engine/README.md, Native units).
+struct RgnRingEntry {
+    uint64_t pc;          // guest return pc (canonical), or VAN_RGN_NO_PC
+    const void* host;     // host return address in unit code
+    void* binding;        // the caller's binding
+    uint64_t reserved;
+};
+static_assert(sizeof(RgnRingEntry) == VAN_RGN_RR_SIZE);
+static_assert(offsetof(RgnRingEntry, pc) == VAN_RGN_RR_PC);
+static_assert(offsetof(RgnRingEntry, host) == VAN_RGN_RR_HOST);
+static_assert(offsetof(RgnRingEntry, binding) == VAN_RGN_RR_BINDING);
+
+// The 1 KiB alignment is the region ring's: its top pointer wraps inside it.
+struct alignas(1024) VcpuAsm {
     uint32_t pending;           // atomic (VAN_PENDING_*)
     uint32_t ring_top;
     TlbEntry* rtlb;
@@ -142,8 +156,26 @@ struct VcpuAsm {
     uint64_t nzcv_spill;
     van_cpu_state* state;
     const van_precompiled_env* pre_env;  // argument of precompiled code
-    uint64_t reserved[4];
+    uint64_t spw_va;            // region SP window: untagged page VA, or VAN_RGN_TLB_INVALID
+    uint64_t spw_addend;
+    uint64_t reserved[2];
     PcLink ring[VAN_RING_ENTRIES];
+    // Region area (native units): read and written by region code and its
+    // tails. Unused until units are registered.
+    uint64_t rgn_spill[16];     // trampolines: host x0-x15
+    RgnRingEntry* rr_top;       // the region ring's current top entry
+    const void* ntab;           // native target table of the selected address space
+    uint64_t rgn_lr;            // trampolines: saved x30, x16, x17
+    uint64_t rgn_x16;
+    uint64_t rgn_x17;
+    uint32_t rgn_flags;         // bit 0: guest V registers live in host registers (phase 2)
+    uint32_t rgn_reserved0;
+    uint64_t rgn_reserved1[10];
+    uint64_t rgn_stat[VAN_RGN_STATS];
+    uint64_t rgn_reserved2[8];
+    const void* rh[VAN_RGN_RH_COUNT];  // tails unit code branches to (VAN_RGN_RH_*)
+    uint64_t rgn_reserved3[16];
+    RgnRingEntry rr[VAN_RGN_RR_ENTRIES];
 };
 static_assert(offsetof(VcpuAsm, pending) == VAN_VC_PENDING);
 static_assert(offsetof(VcpuAsm, ring_top) == VAN_VC_RING_TOP);
@@ -159,6 +191,18 @@ static_assert(offsetof(VcpuAsm, nzcv_spill) == VAN_VC_NZCV_SPILL);
 static_assert(offsetof(VcpuAsm, state) == VAN_VC_STATE);
 static_assert(offsetof(VcpuAsm, pre_env) == VAN_VC_PRE_ENV);
 static_assert(offsetof(VcpuAsm, ring) == VAN_VC_RING);
+static_assert(offsetof(VcpuAsm, spw_va) == VAN_RGN_VC_SPW_VA);
+static_assert(offsetof(VcpuAsm, spw_addend) == VAN_RGN_VC_SPW_ADDEND);
+static_assert(offsetof(VcpuAsm, rgn_spill) == VAN_RGN_VC_RGN_SPILL);
+static_assert(offsetof(VcpuAsm, rr_top) == VAN_RGN_VC_RR_TOP);
+static_assert(offsetof(VcpuAsm, ntab) == VAN_RGN_VC_NTAB);
+static_assert(offsetof(VcpuAsm, rgn_lr) == VAN_RGN_VC_RGN_LR);
+static_assert(offsetof(VcpuAsm, rgn_x16) == VAN_RGN_VC_RGN_X16);
+static_assert(offsetof(VcpuAsm, rgn_x17) == VAN_RGN_VC_RGN_X17);
+static_assert(offsetof(VcpuAsm, rgn_flags) == VAN_RGN_VC_RGN_FLAGS);
+static_assert(offsetof(VcpuAsm, rgn_stat) == VAN_RGN_VC_RGN_STAT);
+static_assert(offsetof(VcpuAsm, rh) == VAN_RGN_VC_RH);
+static_assert(offsetof(VcpuAsm, rr) == VAN_RGN_VC_RR);
 static_assert(sizeof(VcpuAsm) == VAN_VC_ASM_SIZE);
 
 // ---- profile and precompiled code ------------------------------------------------
@@ -192,6 +236,8 @@ struct FileRange {
 };
 
 uint64_t code_hash(const uint32_t* words, size_t n);
+// SHA-256 (FIPS 180-4) of n bytes (region.cc; van_unit_digest is its first 16 bytes).
+void sha256(const void* data, size_t n, uint8_t out[32]);
 
 // What a new block starts with: its profile counter and its precompiled
 // entry (block_head looks both up for the block's words; takes aux_mu).

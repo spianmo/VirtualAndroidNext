@@ -435,6 +435,86 @@ uint64_t van_engine_register_precompiled(van_engine* e, const van_precompiled_bl
    next block transition). */
 void van_engine_unregister_precompiled(van_engine* e, uint64_t handle);
 
+/*
+ * Native units (region ABI, engine/README.md "Native units").
+ *
+ * A unit is native host code for the guest code of one 4 KiB page, matched by
+ * the page's bytes: van_code_hash() of its 1024 words as an index and
+ * van_unit_digest() of its 4096 bytes. Its code keeps guest registers in host
+ * registers (the register map, VAN_UNIT_MAP_*), links to other units through
+ * data the engine owns per address space (bindings), and leaves for the gadget
+ * path at an instruction boundary. The code is immutable, position independent
+ * and carries no guest words; every VA-dependent value comes from the binding
+ * at run time.
+ *
+ * Status: the declarations are the contract of VAN_UNIT_ABI_VERSION 1;
+ * van_engine_register_units() returns VAN_UNIT_E_UNSUPPORTED in this build.
+ * van_unit_map_hash(), van_unit_profile_hash() and van_unit_digest() are final.
+ */
+#define VAN_UNIT_ABI_VERSION 1u
+
+/* van_unit.map */
+#define VAN_UNIT_MAP_PINNED 0u  /* the v1 register map: 20 guest registers in host registers */
+#define VAN_UNIT_MAP_STATE 1u   /* every guest register in van_cpu_state */
+
+/* van_unit_exit.mode */
+#define VAN_UNIT_EXIT_STEP 0u   /* the target instruction runs on gadgets first */
+#define VAN_UNIT_EXIT_BLOCK 1u  /* continue at the target like a branch to it */
+
+/* van_engine_register_units() results */
+#define VAN_UNIT_E_UNSUPPORTED (-1) /* this engine has no region runtime */
+#define VAN_UNIT_E_ABI (-2)         /* ABI version, map, map hash or CPU profile differ */
+#define VAN_UNIT_E_INVALID (-3)     /* malformed description */
+
+/* An exit the code takes to the gadget path: the target is a byte offset from
+   the start of the unit's page (4-byte aligned; may lie in another page). */
+typedef struct van_unit_exit {
+    int32_t target;
+    uint32_t mode;  /* VAN_UNIT_EXIT_* */
+} van_unit_exit;
+
+/* A direct branch to another page: target as for exits; exit indexes the exit
+   (mode VAN_UNIT_EXIT_BLOCK, same target) taken when the target page has no
+   native entry there. */
+typedef struct van_unit_link {
+    int32_t target;
+    uint32_t exit;
+} van_unit_link;
+
+typedef struct van_unit {
+    uint32_t abi;               /* VAN_UNIT_ABI_VERSION */
+    uint32_t map;               /* VAN_UNIT_MAP_* */
+    uint64_t map_hash;          /* van_unit_map_hash(map) */
+    uint64_t profile_hash;      /* van_unit_profile_hash() of the profile the code was made for */
+    uint64_t index;             /* van_code_hash(page words, 1024) */
+    uint8_t digest[16];         /* van_unit_digest(page) */
+    const void* code;           /* host code base: 4-byte aligned, executable */
+    uint64_t code_size;         /* bytes, at most 256 KiB */
+    const uint16_t* entries;    /* 1024 entries: word i starts at code + 4 * entries[i]; 0 = not covered */
+    const van_unit_link* links; /* nlinks link slots */
+    const van_unit_exit* exits; /* nexits exit links */
+    uint32_t nlinks;            /* at most 4096 each */
+    uint32_t nics;              /* indirect-branch inline-cache slots */
+    uint32_t nexits;
+    uint32_t flags;             /* 0 */
+} van_unit;
+
+/* Registers n units as one handle. The engine copies the descriptors and keeps
+   the code and table pointers, which must stay valid and unchanged until
+   van_engine_destroy(). Applies to translations made after it returns. Returns
+   0 and sets *handle, or a VAN_UNIT_E_* code. */
+int van_engine_register_units(van_engine* e, const van_unit* units, size_t n, uint64_t* handle);
+/* Drops the translations and bindings that use the handle's units. */
+void van_engine_unregister_units(van_engine* e, uint64_t handle);
+/* Hash of a register map (VAN_UNIT_MAP_*): van_code_hash of the ABI version
+   and the host register of each guest register (0xff: in the state); 0 for an
+   unknown map. */
+uint64_t van_unit_map_hash(uint32_t map);
+/* Hash of the guest CPU profile (cpu_profile.h) units are generated for. */
+uint64_t van_unit_profile_hash(void);
+/* The first 16 bytes of SHA-256 (FIPS 180-4) of a guest page's 4096 bytes. */
+void van_unit_digest(const void* page, uint8_t out[16]);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
