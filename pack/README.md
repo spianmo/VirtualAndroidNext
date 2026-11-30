@@ -1,0 +1,156 @@
+# pack
+
+Native-code packs: the Mach-O dylib a device generates for hot guest code,
+its code signature, and the certificate and provisioning-profile facts the
+signer and the renewal check need. A sideloaded app may `dlopen` a dylib in
+its container that a certificate of its own provisioning profile signed; the
+app signs packs on the device with the user's imported development identity.
+This component writes and signs; loading, generation and registration belong
+to the runtime, the identity and its key to the app.
+
+Depends on the platform only. No Security.framework and no private key: the
+RSA signature comes from the caller's callback (`SecKeyCreateSignature` in the
+app). Written from public documentation (Apple's Mach-O reference; TN3125,
+TN3126, TN3127, TN3161; RFC 5652, 5280, 8017; X.690; FIPS 180-4) and checked
+against the output of Apple's tools; no third-party signer's code was used.
+
+## What this component owns
+
+| Path | Contents |
+|---|---|
+| `include/van/pack.h` | the C API (`van_pack_*`, `VAN_PACK_API_VERSION` 1) |
+| `src/macho.*` | the dylib writer, the export trie, the Mach-O reader |
+| `src/sign.*` | CodeDirectory, requirements, CMS SignedData, SuperBlob; `sign_macho`; the signature reader |
+| `src/sha256.*`, `src/der.*`, `src/base64.*` | SHA-256 (A64 SHA-256 instructions where compiled for them, else portable), ASN.1 DER writer and BER/DER reader, base64 |
+| `src/x509.*`, `src/profile.*`, `src/plist.*` | certificate fields, `embedded.mobileprovision`, XML property lists |
+| `src/apple_ca.*`, `data/*.cer` | Apple's public CA certificates (below) |
+| `src/probe.*` | the probe dylib: a device's self-check of the whole path |
+| `tools/van-pack.cc` | `van-pack`: the library on the command line (tests, a Mac preparing device checks) |
+| `tests/` | unit tests (`van_pack_unit_tests`) and the tooling tests |
+
+## The dylib
+
+`macho::write_dylib` makes a thin arm64 `MH_DYLIB` (flags NOUNDEFS,
+DYLDLINK, TWOLEVEL, NO_REEXPORTED_DYLIBS) that imports no symbol and needs no
+fixup:
+
+- `__TEXT` (r-x, file offset 0): the header, the load commands, `__text`
+  (code) and `__const` (read-only tables), 16-byte aligned; `__LINKEDIT`
+  (r--): chained fixups (a header and one empty start per segment),
+  the export trie, the symbol table (the exports, sorted), the strings;
+  both segments 16 KiB aligned in the file and in memory, `__LINKEDIT`
+  ending 16-byte aligned.
+- Load commands: `LC_SEGMENT_64` x2, `LC_ID_DYLIB` (the install name),
+  `LC_DYLD_CHAINED_FIXUPS`, `LC_DYLD_EXPORTS_TRIE`, `LC_SYMTAB`,
+  `LC_DYSYMTAB`, `LC_UUID` (from the contents), `LC_BUILD_VERSION` (iOS or
+  macOS, no tools), `LC_LOAD_DYLIB /usr/lib/libSystem.B.dylib` (as Apple's
+  linker requires of a dylib; nothing is imported from it); at least 16
+  bytes free after them for `LC_CODE_SIGNATURE`.
+- Code addresses are file offsets (`__TEXT` at 0); exported names carry the
+  Mach-O leading underscore.
+
+## The code signature
+
+`sign::sign_macho` (C: `van_pack_sign`) signs a thin arm64 image in place,
+as `codesign` does: it appends `LC_CODE_SIGNATURE` when there is none, puts
+the signature at the end of `__LINKEDIT` (16-byte aligned), sets
+`__LINKEDIT`'s file size and its 16 KiB-rounded memory size, and zero-pads
+the reserved space (default: exactly what the signature needs, rounded to
+16 bytes; a caller may reserve more). Signing a signed image replaces its
+signature. The SuperBlob:
+
+- CodeDirectory, version 0x20400: SHA-256; 16 KiB pages by default
+  (`codesign`'s choice for arm64 on iOS and macOS; 4 KiB on request), the
+  code limit at the signature; special slots -1 (no Info.plist: zero) and -2
+  (the requirements); the identifier, then the Team ID; the executable
+  segment (`__TEXT`'s offset and size, flags 0 for a dylib); flags 0x2 for
+  ad hoc, 0 for an identity.
+- Requirements: ad hoc and test identities none (`fade0c01`, count 0); a
+  leaf issued by Apple's WWDR G3 gets Xcode's designated requirement
+  `identifier "<id>" and anchor apple generic and certificate leaf[subject.CN]
+  = "<CN>" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */`.
+- CMS (`fade0b01`): empty for ad hoc; for an identity a DER SignedData,
+  detached, digest SHA-256, the certificates leaf plus chain in DER order
+  (by default Apple's WWDR G3 intermediate and Apple Root CA, matched by the
+  leaf's issuer; a caller may give another chain), one SignerInfo by issuer
+  and serial with the signed attributes content type, signing time
+  (UTCTime), message digest (SHA-256 of the CodeDirectory),
+  1.2.840.113635.100.9.2 (SHA-256 and the full CDHash) and
+  1.2.840.113635.100.9.1 (the cdhashes property list with the 20-byte
+  CDHash, byte for byte as `codesign` writes it), algorithm
+  sha256WithRSAEncryption.
+- The signing callback gets the DER of the signed attributes (a SET) and its
+  SHA-256, and returns the RSASSA-PKCS1-v1_5 SHA-256 signature, exactly the
+  key's size. RSA leaves only.
+
+`codesign -s -` of the same unsigned dylib makes the same file byte for byte
+given its reservation for the signature (`pack-codesign-equal`); `openssl
+cms -verify` verifies an identity's CMS against the CodeDirectory
+(`pack-cms-openssl`). macOS's policy, which iOS's resembles: ad hoc loads in
+a process without the hardened runtime, and so does a signature by an
+unknown chain without a Team ID; an unknown chain with a Team ID is refused
+by `dlopen` ("code signature invalid"; `pack-load-darwin`). Whether iOS
+loads a pack signed in the app with the user's development identity is the
+device check of `app/README.md` (Native-code probe).
+
+## Certificates and profiles
+
+- `parse_certificate` (C: `van_pack_certificate_*`): subject and issuer
+  (CN, OU, O, UID, C, the Name's DER), validity, serial, the RSA modulus
+  size, basicConstraints, the SHA-256 of the DER. Apple puts the Team ID into
+  the subject's OU. Nothing is verified.
+- `parse_profile` (C: `van_pack_profile_*`): the CMS content (DER or BER,
+  segmented or not) as a property list: `TeamIdentifier`, `ExpirationDate`,
+  `CreationDate`, `DeveloperCertificates` (DER and SHA-256),
+  `Entitlements.application-identifier` and `get-task-allow`, `Name`,
+  `UUID`; the CMS signature is not verified (iOS did at install). A
+  certificate whose SHA-256 is among the profile's may sign packs; its
+  `NotAfter` and the profile's `ExpirationDate` bound a pack's life.
+- `data/AppleWWDRCAG3.cer` (Apple Worldwide Developer Relations
+  Certification Authority G3, SHA-256 `dcf21878…ac91601f`) and
+  `data/AppleIncRootCertificate.cer` (Apple Root CA, `b0b1730e…1001f024`):
+  Apple's public certificates as apple.com/certificateauthority publishes
+  them; the build embeds them (`pack/CMakeLists.txt` generates
+  `apple_ca.inc` in the build tree); `pack-unit-x509` checks the
+  fingerprints.
+
+## The probe dylib
+
+`van_pack_probe_dylib(platform, seed, text_size, ...)` makes an unsigned
+dylib that exports `uint64_t van_pack_probe(uint64_t x)` and `const uint64_t
+van_pack_probe_table[4]` (magic `vckprobe`, seed, a, b). The function reads a
+and b from the table (`ADRP`/`ADD`/`LDP`), returns `mix(x * a + b)` plus one
+for every further 4 KiB of its code, which it runs through (`B` from chunk to
+chunk), so a call executes code on every page; `van_pack_probe_expected`
+computes the same in C. It names x9-x11 only (`pack-unit-probe` checks that
+no instruction names x18 and runs the code in-process on arm64 hosts).
+
+## Build and test
+
+```sh
+cmake --workflow --preset check-unit      # pack-unit-* among them
+cmake --workflow --preset check-tooling   # pack-cms-openssl; on macOS pack-codesign-equal, pack-load-darwin
+```
+
+| Test | Suite | Checks |
+|---|---|---|
+| `pack-unit-sha256` | unit | FIPS 180-4 vectors, streaming, the A64 path against the portable one |
+| `pack-unit-der`, `-base64`, `-plist` | unit | encodings, BER forms, malformed input refused |
+| `pack-unit-x509`, `-profile` | unit | the bundled Apple certificates' facts and fingerprints, synthetic leaves, Apple's chain by issuer; profiles in DER and segmented BER |
+| `pack-unit-macho`, `-trie` | unit | the dylib's structure, alignment, exports, refusals; the trie with shared prefixes |
+| `pack-unit-probe` | unit | the expected values, no x18, the code run in this process (arm64) |
+| `pack-unit-sign`, `-cms`, `-capi` | unit | ad hoc and identity signatures' every field, the requirement equal to `csreq -b`'s, the cdhashes plist, the CMS's structure and attributes, refusals, the C API |
+| `pack-unit-seckey` | unit (Darwin) | the callback through Security.framework (an in-memory RSA key; message and digest algorithms) verifies with `SecKeyVerifySignature` |
+| `pack-codesign-equal` | tooling (Darwin) | equal to `codesign -s -`'s file, `codesign -v`, `-dvvvvvv`'s fields, a changed byte refused |
+| `pack-cms-openssl` | tooling (needs OpenSSL with cms; skipped with LibreSSL) | `openssl cms -verify` with a throwaway CA and leaf made at test time; a changed CodeDirectory fails; the attributes |
+| `pack-load-darwin` | tooling (Darwin) | `dlopen` and call of ad hoc 4 KiB and 4 MiB probes and of test-identity ones (loads without a Team ID; refused with one) |
+
+Test identities are made at test time (openssl, or an in-memory SecKey);
+no certificate or key of a real identity is in a test, a fixture or a log.
+
+## Limits
+
+Thin arm64 images; one SHA-256 CodeDirectory (no SHA-1 alternate: arm64 never
+needs it); no entitlements, Info.plist or resources in a pack's signature; RSA
+identities only (Apple Development certificates are RSA 2048); images below
+4 GiB.
