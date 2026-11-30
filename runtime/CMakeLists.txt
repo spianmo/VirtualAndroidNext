@@ -287,6 +287,12 @@ if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios|ios-simulator)$
     add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
     target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine van_hotset Threads::Threads
         ${CMAKE_DL_LIBS})
+    # the Mac and Linux units tier (engine_units; development and measurement, never iOS)
+    if(VAN_PLATFORM MATCHES "^(linux|macos)$" AND TARGET van_codegen)
+        target_sources(van_kernel_host PRIVATE src/units_tier.cpp)
+        target_link_libraries(van_kernel_host PUBLIC van_codegen)
+        target_compile_definitions(van_kernel_host PRIVATE VAN_UNITS_TIER=1)
+    endif()
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 

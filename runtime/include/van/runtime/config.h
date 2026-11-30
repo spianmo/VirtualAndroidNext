@@ -132,6 +132,12 @@ struct Config {
     // counters at boot completion and when the kernel returns, without the
     // block profile (engine_profile implies it).
     bool engine_stats = false;
+    // The freestanding kernel's host on the Mac and Linux generates native
+    // units for the pages of this page set when it creates the engine
+    // (engine/codegen/README.md); empty: none. engine_units_map: "pinned"
+    // (default) or "state".
+    std::string engine_units;
+    std::string engine_units_map = "pinned";
 };
 
 // Disk slot index of "vda".."vde", or -1.

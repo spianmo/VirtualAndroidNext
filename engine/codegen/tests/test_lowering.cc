@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Descent and lowering against expected instruction lists (abi.md §19), the
+// unit tables (entries, links, exits) against van_unit_abi.h, and the lint
+// over units generated from pages of random words with every word a hint.
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "check_util.h"
+#include "gen.h"
+#include "van/codegen.h"
+
+namespace {
+
+using namespace van::cg;
+
+// Checks code[at...] against lines "FORM field=value ..." (fields by the
+// decode table's names; branch offsets are not compared).
+bool expect_list(const uint32_t* code, size_t n, size_t at, const std::vector<std::string>& want) {
+    bool ok = true;
+    for (size_t k = 0; k < want.size(); ++k) {
+        if (at + k >= n) {
+            std::fprintf(stderr, "  expected %s past the end\n", want[k].c_str());
+            return false;
+        }
+        const uint32_t w = code[at + k];
+        const van::FormDesc* f = van::decode(w);
+        std::istringstream is(want[k]);
+        std::string name;
+        is >> name;
+        bool line_ok = f && name == f->name;
+        std::string kv;
+        while (line_ok && is >> kv) {
+            const size_t eq = kv.find('=');
+            const std::string fn = kv.substr(0, eq);
+            const uint32_t v = uint32_t(std::stoul(kv.substr(eq + 1), nullptr, 0));
+            bool found = false;
+            const uint32_t got = van::form_field(f, w, fn.c_str(), &found);
+            line_ok = found && got == v;
+        }
+        if (!line_ok) {
+            std::fprintf(stderr, "  word %zu: %08x (%s), expected %s\n", at + k, w, f ? f->name : "?", want[k].c_str());
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+struct Page {
+    uint32_t w[1024];
+    Page() {
+        for (uint32_t& x : w) x = 0;  // UDF #0
+    }
+};
+
+}  // namespace
+
+void run_lowering_tests() {
+    // ---- the hot sequences of abi.md §19 with the pinned map ----
+    {
+        Page p;
+        p.w[0] = 0x8B020020u;  // add x0, x1, x2
+        p.w[1] = 0xB9400C40u;  // ldr w0, [x2, #12]
+        p.w[2] = 0x8B0700C5u;  // add x5, x6, x7
+        p.w[3] = 0xF9400BE8u;  // ldr x8, [sp, #16]
+        p.w[4] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            for (uint32_t i = 0; i < 5; ++i) CHECK(van_codegen_word_state(u, i) == 2);
+            CHECK(van_codegen_word_state(u, 5) == 0);
+            CHECK(van_codegen_entry(u, 0) == 1);  // right after the header word
+            CHECK(expect_list(c, n, 1, {
+                "ADD_reg rd=0 rn=1 rm=2",
+                "ADD_imm rd=16 rn=2 imm12=12", "AND_imm rd=16 rn=16 N=1 imms=55",
+                "UBFM rd=17 rn=16 immr=12 imms=24", "ADD_reg rd=17 rn=23 rm=17 imm6=4",
+                "LDP_x_off rt=30 rt2=17 rn=17", "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3",
+                "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30", "LDR_w_reg rt=0 rn=16 rm=17",
+                "LDR_x_uimm rt=30 rn=20 imm12=6", "LDR_x_uimm rt=17 rn=20 imm12=7", "ADD_reg rd=16 rn=30 rm=17",
+                "STR_x_uimm rt=16 rn=20 imm12=5",
+                "AND_imm rd=16 rn=28", "CBNZ rt=16",
+                "ADD_imm rd=16 rn=28 imm12=16", "AND_imm rd=16 rn=16", "LDP_x_off rt=30 rt2=17 rn=25 imm7=12",
+                "SUB_reg rd=30 rn=16 rm=30", "TBNZ rt=30 b5=1 b40=31", "ADD_imm rd=30 rn=30 imm12=7",
+                "UBFM rd=30 rn=30 immr=12",
+                "CBNZ rt=30", "LDR_x_reg rt=8 rn=16 rm=17",
+                "SUB_imm rd=26 rn=26 imm12=5",  // the block's charge, before its last (transfer) instruction
+                "LDR_w_uimm rt=16 rn=25 imm12=0", "ORR_reg rd=16 rn=16 rm=26 shift=1 imm6=63", "CBNZ rt=16",
+                "LDR_x_uimm rt=17 rn=25 imm12=64", "LDR_x_uimm rt=30 rn=17 imm12=0", "EOR_reg rd=30 rn=30 rm=15",
+                "CBNZ rt=30", "LDP_x_off rt=30 rt2=27 rn=17 imm7=1", "SUB_imm rd=16 rn=17 imm12=32",
+                "BFM rd=17 rn=16 immr=0 imms=9", "STR_x_uimm rt=17 rn=25 imm12=64", "RET rn=30"}));
+            const van_codegen_stats* s = van_codegen_unit_stats(u);
+            CHECK(s->covered == 5 && s->blocks == 1 && s->links == 0 && s->ics == 0);
+            van_unit d;
+            van_codegen_describe(u, c, &d);
+            CHECK(d.abi == VAN_UNIT_ABI_VERSION && d.map_hash == VAN_RGN_MAP_HASH_PINNED);
+            CHECK(d.profile_hash == van_unit_profile_hash());
+            CHECK(d.index == van_code_hash(p.w, 1024));
+            uint8_t dg[16];
+            van_unit_digest(p.w, dg);
+            CHECK(!std::memcmp(dg, d.digest, 16));
+            // entries inside the block are stubs that credit the words before
+            // them (the block's end charges it whole), saturating so that an
+            // unlimited budget (INT64_MAX) never wraps
+            for (uint32_t i = 1; i < 5; ++i) {
+                const uint32_t e = van_codegen_entry(u, i);
+                CHECK(e > 1 && e + 5 < n);
+                if (e > 1 && e + 5 < n)
+                    CHECK(expect_list(c, n, e, {"ADD_imm rd=16 rn=26 imm12=" + std::to_string(i),
+                                                "EOR_reg rd=17 rn=16 rm=26", "BIC_reg rd=17 rn=17 rm=26",
+                                                "TBNZ rt=17 b5=1 b40=31", "ORR_reg rd=26 rn=31 rm=16"}));
+            }
+            van_codegen_free(u);
+        }
+    }
+    // ---- the state map: every register through van_cpu_state ----
+    {
+        Page p;
+        p.w[0] = 0x8B020020u;  // add x0, x1, x2
+        p.w[1] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_STATE, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 1, {
+                "LDR_x_uimm rt=0 rn=20 imm12=1", "LDR_x_uimm rt=1 rn=20 imm12=2",
+                "ADD_reg rd=2 rn=0 rm=1", "STR_x_uimm rt=2 rn=20 imm12=0", "SUB_imm rd=26 imm12=2"}));
+            van_unit d;
+            van_codegen_describe(u, van_codegen_code(u), &d);
+            CHECK(d.map == VAN_UNIT_MAP_STATE && d.map_hash == VAN_RGN_MAP_HASH_STATE);
+            van_codegen_free(u);
+        }
+    }
+    // ---- links, exits and inline caches ----
+    {
+        Page p;
+        p.w[0] = 0x94000400u;  // bl +0x1000 (next page)
+        p.w[1] = 0x54000041u;  // b.ne +8 (word 3)
+        p.w[2] = 0xD61F0100u;  // br x8
+        p.w[3] = 0x14000002u;  // b word 5 (UDF: uncovered)
+        p.w[4] = 0xD4000001u;  // svc #0 (not reached)
+        p.w[5] = 0x00000000u;  // udf
+        p.w[1023] = 0x8B020020u;  // add x0, x1, x2: falls into the next page
+        const uint16_t hints[] = {0, 1023};
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, hints, 2, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            van_unit d;
+            van_codegen_describe(u, van_codegen_code(u), &d);
+            CHECK_EQ(d.nlinks, 1);  // bl target = fall-through at the page end (one slot)
+            CHECK_EQ(d.nics, 1);    // br x8
+            bool bl_link = false, end_link = false, step5 = false;
+            for (uint32_t k = 0; k < d.nlinks; ++k) {
+                CHECK(d.links[k].exit < d.nexits);
+                if (d.links[k].exit < d.nexits) {
+                    CHECK(d.exits[d.links[k].exit].target == d.links[k].target);
+                    CHECK(d.exits[d.links[k].exit].mode == VAN_UNIT_EXIT_BLOCK);
+                }
+                bl_link |= d.links[k].target == 0x1000;
+                end_link |= d.links[k].target == 0x1000 && k == 0;
+            }
+            for (uint32_t e = 0; e < d.nexits; ++e)
+                step5 |= d.exits[e].target == 20 && d.exits[e].mode == VAN_UNIT_EXIT_STEP;
+            CHECK(bl_link && step5);
+            (void)end_link;
+            // the fall-through at the page end polls with word 1024 (word 1023
+            // has run), never 1023: `movz w17, #1024` before the RH_POLL tail
+            const uint32_t* c = van_codegen_code(u);
+            const size_t nw = van_codegen_code_size(u) / 4;
+            const uint32_t ldr_poll = 0xF9400000u | ((uint32_t(VAN_RGN_VC_RH + 8 * VAN_RGN_RH_POLL) / 8) << 10) |
+                                      (25u << 5) | 16u;  // ldr x16, [x25, #VC_RH + 8 * RH_POLL]
+            bool poll1024 = false, poll1023 = false;
+            for (size_t k = 0; k + 1 < nw; ++k) {
+                if (c[k + 1] != ldr_poll) continue;
+                poll1024 |= c[k] == (0x52800000u | (1024u << 5) | 17u);
+                poll1023 |= c[k] == (0x52800000u | (1023u << 5) | 17u);
+            }
+            CHECK(poll1024 && !poll1023);
+            CHECK(van_codegen_word_state(u, 4) == 0 && van_codegen_word_state(u, 5) == 1);
+            CHECK(van_codegen_word_state(u, 1023) == 2);
+            for (uint32_t i = 0; i < 1024; ++i)
+                CHECK((d.entries[i] != 0) == (van_codegen_word_state(u, i) == 2) &&
+                      uint64_t(d.entries[i]) * 4 < d.code_size);
+            van_codegen_free(u);
+        }
+    }
+    // ---- more link slots than one ADD immediate reaches (slot 248 and up) ----
+    {
+        Page p;
+        std::vector<uint16_t> hints;
+        for (uint32_t i = 0; i < 600; ++i) {
+            p.w[i] = 0x14000000u | 0x800u;  // b +0x2000: another page, a distinct target per word
+            hints.push_back(uint16_t(i));
+        }
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, hints.data(), hints.size(), VAN_UNIT_MAP_PINNED,
+                                                   VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            van_unit d;
+            van_codegen_describe(u, van_codegen_code(u), &d);
+            CHECK_EQ(d.nlinks, 600);
+            // the last link's slot: add x17, x27, #hi, lsl #12; add x17, x17, #lo; ldp x16, x27, [x17]
+            const uint32_t* c = van_codegen_code(u);
+            const uint32_t e = van_codegen_entry(u, 599);
+            const uint32_t off = VAN_RGN_BND_LINK(599);
+            CHECK(expect_list(c, van_codegen_code_size(u) / 4, e + 4, {
+                "ADD_imm rd=17 rn=27 sh=1 imm12=" + std::to_string(off >> 12),
+                "ADD_imm rd=17 rn=17 sh=0 imm12=" + std::to_string(off & 0xfff), "LDP_x_off rt=16 rt2=27 rn=17",
+                "BR rn=16"}));
+            van_codegen_free(u);
+        }
+    }
+    // ---- the lint over pages of random words (every word a hint) ----
+    {
+        uint64_t x = 0x243f6a8885a308d3ull;
+        std::vector<uint16_t> all(1024);
+        for (uint32_t i = 0; i < 1024; ++i) all[i] = uint16_t(i);
+        uint64_t covered = 0, units = 0;
+        for (int it = 0; it < 64; ++it) {
+            Page p;
+            for (uint32_t i = 0; i < 1024; ++i) {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                p.w[i] = uint32_t(x >> 16);
+            }
+            for (uint32_t map : {VAN_UNIT_MAP_PINNED, VAN_UNIT_MAP_STATE}) {
+                int err = 0;
+                van_codegen_unit* u = van_codegen_generate(p.w, all.data(), all.size(), map, VAN_CODEGEN_F_LINT, &err);
+                CHECK(u || err == VAN_CODEGEN_E_EMPTY);
+                if (!u) continue;
+                ++units;
+                covered += van_codegen_unit_stats(u)->covered;
+                van_codegen_free(u);
+            }
+        }
+        CHECK(units > 100 && covered > 1000);
+    }
+}

@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The generator's view of the region ABI agrees with the engine's: the ABI
-// version, and a register map whose hash is the engine's van_unit_map_hash.
+// codegen-unit: the generator's view of the region ABI agrees with the
+// engine's (the ABI version, a register map whose hash is the engine's
+// van_unit_map_hash), then the encoder (test_encoder.cc) and descent and
+// lowering (test_lowering.cc).
 #include <cstdio>
 
+#include "check_util.h"
 #include "van/codegen.h"
 #include "van/engine.h"
 
-namespace {
+int g_failures = 0;
 
-int failures = 0;
+namespace {
 
 void expect(bool ok, const char* what) {
     if (!ok) {
         std::fprintf(stderr, "check failed: %s\n", what);
-        ++failures;
+        ++g_failures;
     }
 }
 
-}  // namespace
-
-int main() {
+void map_tests() {
     expect(van_codegen_abi_version() == VAN_UNIT_ABI_VERSION, "ABI version");
 
     // The pinned map: 20 registers, SP among them, each host once, never x18,
@@ -50,8 +51,18 @@ int main() {
     }
     expect(van_code_hash(words, 33) == van_unit_map_hash(VAN_UNIT_MAP_STATE), "state map hash");
     expect(van_codegen_host_reg(7, 0) < 0 && van_codegen_host_reg(VAN_UNIT_MAP_PINNED, 32) < 0, "bad input");
+}
 
-    if (failures) return 1;
+}  // namespace
+
+int main() {
+    map_tests();
+    run_encoder_tests();
+    run_lowering_tests();
+    if (g_failures) {
+        std::fprintf(stderr, "codegen-unit: %d failures\n", g_failures);
+        return 1;
+    }
     std::printf("codegen-unit: ok\n");
     return 0;
 }

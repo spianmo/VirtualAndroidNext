@@ -296,6 +296,10 @@ struct Host {
     // vCPU's (Vcpu::prof), merged in the report
     std::string profile_dir;
     bool stats = false;  // engine_stats, or engine_profile
+    // native units (engine_units; Mac and Linux): the page set, the map and
+    // the tier that owns the units' code (outlives the engine)
+    std::string units_path, units_map;
+    void* units = nullptr;
     uint64_t profile_start = 0;
     std::atomic<bool> profile_due{false};
 
@@ -882,6 +886,16 @@ int page_translate(void* ctx, uint64_t va, uint32_t access, van_page* page)
 
 const van_mmu_ops kMmuOps = {page_translate};
 
+}  // namespace
+
+#if VAN_UNITS_TIER
+// units_tier.cpp
+void* units_tier_load(van_engine* e, const std::string& path, const std::string& map, std::string* message);
+void units_tier_destroy(void* tier);
+#endif
+
+namespace {
+
 int64_t engine_init(van_bridge_translate_fn translate)
 {
     if (g_host.engine || !translate) return -plat::kEINVAL;
@@ -890,6 +904,13 @@ int64_t engine_init(van_bridge_translate_fn translate)
     if (!g_host.profile_dir.empty()) cfg.flags |= VAN_ENGINE_F_PROFILE;
     g_host.engine = van_engine_create(&cfg);
     if (!g_host.engine) return -plat::kENOMEM;
+#if VAN_UNITS_TIER
+    if (!g_host.units_path.empty()) {
+        std::string message;
+        g_host.units = units_tier_load(g_host.engine, g_host.units_path, g_host.units_map, &message);
+        log_text(message.data(), message.size());
+    }
+#endif
     for (unsigned i = 0; i < g_host.ncpus; i++) {
         Vcpu& v = g_host.vcpus[i];
         v.cpu = van_cpu_create(g_host.engine);
@@ -905,6 +926,10 @@ void engine_end_run()
 {
     van_engine_destroy(g_host.engine);
     g_host.engine = nullptr;
+#if VAN_UNITS_TIER
+    units_tier_destroy(g_host.units);
+    g_host.units = nullptr;
+#endif
     {
         std::lock_guard<std::mutex> lock(g_host.aspaces_lock);
         while (HostAspace* w = g_host.aspaces) {
@@ -1184,6 +1209,16 @@ void profile_report(const char* when, bool ended)
         u(s.blocks_found_unlocked), g_host.ncpus.load(),
         per_vcpu.c_str());
     if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    if (g_host.units) {
+        len = std::snprintf(line, sizeof(line),
+                            "van-kernel: engine units at %s: %llu entries, %llu exits, %llu steps, %llu polls, "
+                            "%llu indirect, %llu system calls, %llu resolves, %llu fills, %llu bindings, %llu frames "
+                            "matched\n",
+                            when, u(s.rgn_enters), u(s.rgn_exits), u(s.rgn_steps), u(s.rgn_polls), u(s.rgn_indirect),
+                            u(s.rgn_syscalls), u(s.rgn_resolves), u(s.rgn_fills), u(s.rgn_bindings),
+                            u(s.rgn_frames_matched));
+        if (len > 0) log_text(line, std::min<uint64_t>(static_cast<uint64_t>(len), sizeof(line) - 1));
+    }
     if (g_host.profile_dir.empty()) return;
 
     std::vector<van::hotset::File> files;
@@ -2125,6 +2160,8 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.qos_map = cfg.vcpu_qos;
     g_host.profile_dir = cfg.engine_profile;
     g_host.stats = cfg.engine_stats || !cfg.engine_profile.empty();
+    g_host.units_path = cfg.engine_units;
+    g_host.units_map = cfg.engine_units_map;
     g_host.profile_start = plat::monotonic_ns();
     const uint64_t files = options.empty() ? 0 : files_size(cfg, page);
 
