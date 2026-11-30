@@ -171,7 +171,7 @@ void addr_imm(Gen& g, uint32_t base, int64_t off) {
     }
 }
 
-void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra) {
+void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const Label* refuse) {
     Asm& a = g.a;
     a.ubfx(kS17, kS16, 12, VAN_TLB_BITS);
     a.add_reg(true, kS17, write ? kWtlb : kRtlb, kS17, LSL, 4);
@@ -187,7 +187,7 @@ void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra) {
     a.ldr_u(3, kS30, kVcpu, rh(VAN_RGN_RH_FILL));
     a.blr(kS30);
     a.cbz(true, kS16, start);
-    a.b(step);
+    a.b(refuse ? *refuse : step);
 }
 
 namespace {
@@ -196,7 +196,8 @@ namespace {
 // when that cannot cover it the normal probe runs out of line (recompute:
 // emits the address again) and continues at `access`.
 template <typename Recompute>
-void spw_probe(Gen& g, Label start, Label access, uint32_t size, bool write, Recompute recompute) {
+void spw_probe(Gen& g, Label start, Label access, uint32_t size, bool write, Recompute recompute,
+               const Label* refuse = nullptr) {
     Asm& a = g.a;
     // The window has no index, so unlike a TLB probe the check must also
     // reject an access that starts below the window's page and ends in it
@@ -224,7 +225,7 @@ void spw_probe(Gen& g, Label start, Label access, uint32_t size, bool write, Rec
     const Label again = a.label();
     a.bind(again);
     recompute();
-    probe(g, again, size, write, 0);
+    probe(g, again, size, write, 0, refuse);
     a.b(access);
 }
 
@@ -389,15 +390,49 @@ void plan_merges(Gen& g) {
     }
 }
 
+void single(Gen& g, const Acc& acc);
+
+// The members of run r from word `from` on, each with its own probe (cold),
+// then on to the code after the run: a window the fill helper refuses (it
+// crosses a page) is done member by member, as the gadget path does, so only
+// a member whose own access it refuses leaves through X2.
+void split_run(Gen& g, const Gen::MergeRun& r, uint32_t from) {
+    Asm& a = g.a;
+    const uint32_t cur = g.cur;
+    uint32_t block_start = r.first;
+    while (block_start > 0 && !g.in[block_start].start) --block_start;
+    const uint32_t charge = g.in[block_start].charge;
+    for (uint32_t w = from; w <= r.last; ++w) {
+        Acc acc;
+        if (!decode_acc(g.in[w], &acc)) std::abort();
+        g.cur = w;
+        single(g, acc);
+        // the block's charge after its last instruction (lower_all's rule for one that falls through)
+        if (w == block_start + charge - 1) a.sub_imm(true, kBudget, kBudget, charge);
+    }
+    g.cur = cur;
+    const uint32_t next = r.last + 1;
+    if (next == kWords) g.goto_target(4096, true, kWords);
+    else if (!g.in[next].covered) a.b(g.exit_to(g.off_of(next), VAN_UNIT_EXIT_STEP));
+    else a.b(g.body[next]);
+}
+
 // x16 = host address of the run's window start (probe of the whole window);
-// a miss the fill helper cannot satisfy leaves through X2 at the current word.
+// a window the fill helper refuses goes member by member (split_run) from the
+// current word.
 void run_probe(Gen& g, const Gen::MergeRun& r, bool window) {
     Asm& a = g.a;
-    const Label start = a.label(), access = a.label();
+    const Label start = a.label(), access = a.label(), split = a.label();
     a.bind(start);
     addr_imm(g, r.base, r.lo);
-    if (window && r.base == 31) spw_probe(g, start, access, r.bytes, r.write, [&] { addr_imm(g, r.base, r.lo); });
-    else probe(g, start, r.bytes, r.write, 0);
+    if (window && r.base == 31)
+        spw_probe(g, start, access, r.bytes, r.write, [&] { addr_imm(g, r.base, r.lo); }, &split);
+    else probe(g, start, r.bytes, r.write, 0, &split);
+    {
+        ColdScope c(a);
+        a.bind(split);
+        split_run(g, r, g.cur);
+    }
     a.bind(access);
     a.add_reg(true, kS16, kS16, kS17);
 }
@@ -408,21 +443,11 @@ void mid_entry(Gen& g, uint32_t word) {
     run_probe(g, g.runs[size_t(ri)], false);
 }
 
-void lower_mem(Gen& g, const Insn& i) {
+// One access with its own probe (the current word, not merged).
+void single(Gen& g, const Acc& acc) {
     Asm& a = g.a;
-    Acc acc;
-    if (!decode_acc(i, &acc)) std::abort();
-    if (acc.prefetch) return;  // PRFM: no effect
     const uint32_t bytes = (acc.pair ? 2u : 1u) << acc.size;
     const bool sp = acc.mode != Mode::kLit && acc.rn == 31;
-    if (sp) sp_check(g);
-    if (g.run_of[g.cur] >= 0) {
-        const Gen::MergeRun& r = g.runs[size_t(g.run_of[g.cur])];
-        if (r.first == g.cur) run_probe(g, r, true);
-        transfer(g, acc, true, acc.off - r.lo);
-        return;
-    }
-
     const Label start = a.label(), access = a.label();
     a.bind(start);
     emit_address(g, acc);
@@ -446,6 +471,21 @@ void lower_mem(Gen& g, const Insn& i) {
             a.str_u(3, kS16, kState, state_off(acc.rn));
         }
     }
+}
+
+void lower_mem(Gen& g, const Insn& i) {
+    Acc acc;
+    if (!decode_acc(i, &acc)) std::abort();
+    if (acc.prefetch) return;  // PRFM: no effect
+    const bool sp = acc.mode != Mode::kLit && acc.rn == 31;
+    if (sp) sp_check(g);
+    if (g.run_of[g.cur] >= 0) {
+        const Gen::MergeRun& r = g.runs[size_t(g.run_of[g.cur])];
+        if (r.first == g.cur) run_probe(g, r, true);
+        transfer(g, acc, true, acc.off - r.lo);
+        return;
+    }
+    single(g, acc);
 }
 
 }  // namespace van::cg

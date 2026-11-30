@@ -230,6 +230,39 @@ void gen_monitor(Gen& g, int n) {
     }
 }
 
+// Runs of accesses with one base (merged probes) whose window holds a page
+// edge, every page mapped: the window's probe is refused (it crosses), and the
+// members go one by one in region code, so these runs leave through no X2
+// before the case's end (checked: one step without a refused page).
+void gen_edgerun(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_bases(g, m, false);
+    const uint64_t page = g.win + 4096 * (2 + g.r.below(kWin / 4096 - 4));
+    g.c.init.sp = page - 64;
+    const uint32_t b = m.bases[1];
+    const int32_t below = 8 * int32_t(g.r.below(4));
+    g.c.init.x[b] = page - 64 - uint64_t(below);
+    for (int i = 0; i < n && g.c.seq.size() < 400; ++i) {
+        const uint32_t rn = g.r.chance(50) ? 31 : b;
+        const int32_t edge = rn == 31 ? 64 : 64 + below;  // the page edge's offset from the base
+        const uint32_t t = g.reg_not({b, m.index}, false), t2 = g.reg_not({b, m.index, t}, false);
+        const int nk = int(g.r.range(2, 6));
+        const int32_t lo = edge - 8 * int32_t(g.r.range(1, nk));
+        const bool store = g.r.chance(50);
+        for (int k = 0; k < nk; ++k) {
+            const int32_t off = lo + 8 * k;
+            if (g.r.chance(30) && k + 1 < nk && !(off < edge && edge < off + 16)) {
+                g.put(store ? stp_x(t, t2, rn, off) : ldp_x(t, t2, rn, off));
+                ++k;
+            } else {
+                g.put(store ? stur(3, t, rn, off) : ldur(3, t, rn, off));
+            }
+        }
+        g.put(addr(t, t, t2));  // ends the run
+    }
+}
+
 // SP and other bases at page edges: single and pair accesses, pre- and
 // post-index, runs of accesses with one base (merged probes) that straddle
 // the edge, so the access, the window and the probe of each side meet.
@@ -400,6 +433,7 @@ int main(int argc, char** argv) {
         {"pairs", [](Gen& g) { gen_pairs(g, int(g.r.range(1, 12))); }},
         {"monitor", [](Gen& g) { gen_monitor(g, int(g.r.range(1, 24))); }},
         {"spedge", [](Gen& g) { gen_spedge(g, int(g.r.range(1, 24))); }},
+        {"edgerun", [](Gen& g) { gen_edgerun(g, int(g.r.range(1, 8))); }},
         {"pageend", [](Gen& g) { gen_pageend(g, int(g.r.range(2, 16))); }},
     };
     std::vector<uint32_t> map_list;
@@ -538,6 +572,13 @@ int main(int argc, char** argv) {
                         d.rgn_frames_matched = ua.rgn_frames_matched - ub.rgn_frames_matched;
                         t.add(d);
                         ++t.runs;
+                        // the case's end is one step (its last word is not covered)
+                        if (!std::strcmp(k.name, "edgerun") && !v.deny && d.rgn_steps > 1) {
+                            ++t.mismatches;
+                            std::fprintf(stderr, "STEP [edgerun] case %" PRIu64 " map %u start +0x%" PRIx64
+                                         " slice %" PRIu64 ": %" PRIu64 " steps with every page mapped\n", c + 1, map,
+                                         starts[si] - seq_pc, v.slice, d.rgn_steps);
+                        }
                         const std::string why = compare(want, b);
                         if (!why.empty()) {
                             ++t.mismatches;
