@@ -7,21 +7,31 @@
 #
 #   app/scripts/native-probe-inputs.sh --van-pack <van-pack> --out <dir>
 #
-#   <dir>/in/mac-team.dylib            expect load: signed by codesign with
-#                                      this Mac's Apple Development identity
-#                                      of the app's team (DEVELOPMENT_TEAM of
-#                                      Config/Signing.local.xcconfig), as
-#                                      Xcode signs the app's own libraries
-#   <dir>/in/neg-throwaway-team.dylib  expect refuse: signed by pack with a
-#                                      throwaway CA and leaf (made now) whose
-#                                      subject OU is the app's team
-#   <dir>/in/neg-throwaway-other.dylib expect refuse: the same with another
-#                                      team
-#   <dir>/in/neg-adhoc.dylib           expect refuse: codesign -s - (ad hoc)
+#   <dir>/in/mac-team.dylib             expect load: signed by codesign with
+#                                       this Mac's Apple Development identity
+#                                       of the app's team (DEVELOPMENT_TEAM of
+#                                       Config/Signing.local.xcconfig), as
+#                                       Xcode signs the app's own libraries
+#   <dir>/in/neg-other-team.dylib       expect refuse: signed by codesign with
+#                                       an Apple Development identity of
+#                                       another team (an Apple chain outside
+#                                       the app's profile); only when this Mac
+#                                       has one (else a note)
+#   <dir>/in/neg-throwaway-team.dylib   expect refuse: signed by pack with a
+#                                       throwaway CA and leaf (made now) whose
+#                                       subject OU is the app's team
+#   <dir>/in/neg-throwaway-other.dylib  expect refuse: the same with another
+#                                       team
+#   <dir>/in/neg-throwaway-noteam.dylib expect refuse: the same without an OU
+#                                       (no Team ID: what macOS loads)
+#   <dir>/in/neg-adhoc.dylib            expect refuse: codesign -s - (ad hoc)
 #
-# <van-pack> is pack's tool of a host build (pack/README.md). The identity is
-# found at run time (security find-identity); its name, its hash and the team
-# are never printed or written outside the dylibs. The throwaway keys stay
+# Not covered: a certificate of the app's team that the profile does not
+# list (a renewed or revoked one); the Mac has none.
+#
+# <van-pack> is pack's tool of a host build (pack/README.md). The identities
+# are found at run time (security find-identity); their names, hashes and
+# teams are never printed or written outside the dylibs. The throwaway keys stay
 # in <dir>/throwaway (delete <dir> after the check). Every step is bounded.
 set -euo pipefail
 
@@ -56,9 +66,9 @@ expect() {
     printf '{"expect": "%s", "seed": %s, "text_size": %s}\n' "$2" "$3" "$4" >"$in/$1.json"
 }
 
-# this Mac's Apple Development identity of the app's team: its certificate's
-# subject OU is the team
-identity=
+# this Mac's Apple Development identities: the app's team's (its
+# certificate's subject OU is the team) and one of another team, if any
+identity= other=
 while read -r hash; do
     "$timeout" 60 security find-certificate -a -Z -p </dev/null | awk -v h="$hash" \
         '/^SHA-1 hash:/ {cur=$3} /BEGIN CERT/ && cur==h {p=1} p {print} /END CERT/ && p {exit}' >"$tmp/cert.pem"
@@ -66,7 +76,11 @@ while read -r hash; do
     "$timeout" 60 "$openssl" x509 -in "$tmp/cert.pem" -outform der -out "$tmp/cert.der" </dev/null
     ou=$("$timeout" 60 "$vp" cert "$tmp/cert.der" </dev/null |
         python3 -I -c 'import json, sys; print(json.load(sys.stdin)["team_id"])')
-    if [ "$ou" = "$team" ]; then identity=$hash; break; fi
+    if [ "$ou" = "$team" ]; then
+        [ -n "$identity" ] || identity=$hash
+    elif [ -n "$ou" ] && [ -z "$other" ]; then
+        other=$hash
+    fi
 done < <("$timeout" 60 security find-identity -v -p codesigning </dev/null | awk '/Apple Development/ {print $2}')
 rm -f "$tmp/cert.pem" "$tmp/cert.der"
 [ -n "$identity" ] || { echo "native-probe-inputs: no Apple Development identity of the app's team in the keychains" >&2; exit 1; }
@@ -77,12 +91,25 @@ probe mac-team 4097 16384
 expect mac-team load 4097 16384
 echo "native-probe-inputs: $in/mac-team.dylib (codesign, the team's development identity)"
 
-# throwaway identities: a CA and a code-signing leaf of the given OU
+if [ -n "$other" ]; then
+    probe neg-other-team 5005 4096
+    "$timeout" 120 codesign --force -s "$other" --timestamp=none -i org.virtualandroidnext.pack.probe.neg-other-team \
+        "$in/neg-other-team.dylib" </dev/null 2>/dev/null
+    expect neg-other-team refuse 5005 4096
+    echo "native-probe-inputs: $in/neg-other-team.dylib (codesign, an Apple Development identity of another team)"
+else
+    rm -f "$in/neg-other-team.dylib" "$in/neg-other-team.json"
+    echo "native-probe-inputs: note: no Apple Development identity of another team: no neg-other-team"
+fi
+
+# throwaway identities: a CA and a code-signing leaf of the given OU (none
+# when empty)
 throwaway() {
-    local name=$1 ou=$2 d="$tmp/$1"
+    local name=$1 ou=$2 d="$tmp/$1" ou_line=
     mkdir -p "$d"
+    [ -z "$ou" ] || ou_line="OU = $ou\n"
     printf '[req]\ndistinguished_name = dn\nprompt = no\nx509_extensions = ext\n[dn]\nCN = Native Probe Throwaway CA\nO = Native Probe\nC = US\n[ext]\nbasicConstraints = critical,CA:true\nkeyUsage = critical,keyCertSign\nsubjectKeyIdentifier = hash\n' >"$d/ca.cnf"
-    printf '[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = Native Probe Throwaway Development\nOU = %s\nO = Native Probe\nC = US\n[ext]\nbasicConstraints = critical,CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = critical,codeSigning\nsubjectKeyIdentifier = hash\n' "$ou" >"$d/leaf.cnf"
+    printf "[req]\\ndistinguished_name = dn\\nprompt = no\\n[dn]\\nCN = Native Probe Throwaway Development\\n${ou_line}O = Native Probe\\nC = US\\n[ext]\\nbasicConstraints = critical,CA:false\\nkeyUsage = critical,digitalSignature\\nextendedKeyUsage = critical,codeSigning\\nsubjectKeyIdentifier = hash\\n" >"$d/leaf.cnf"
     "$timeout" 60 "$openssl" req -x509 -newkey rsa:2048 -nodes -keyout "$d/ca.key" -out "$d/ca.pem" -days 30 \
         -config "$d/ca.cnf" </dev/null >/dev/null 2>&1
     "$timeout" 60 "$openssl" req -new -newkey rsa:2048 -nodes -keyout "$d/leaf.key" -out "$d/leaf.csr" \
@@ -92,10 +119,9 @@ throwaway() {
     "$timeout" 60 "$openssl" x509 -in "$d/ca.pem" -outform der -out "$d/ca.der" </dev/null
     "$timeout" 60 "$openssl" x509 -in "$d/leaf.pem" -outform der -out "$d/leaf.der" </dev/null
 }
-for variant in team other; do
+for variant in team other noteam; do
     name=neg-throwaway-$variant
-    ou=$team
-    [ "$variant" = team ] || ou=TESTTEAM01
+    case $variant in team) ou=$team ;; other) ou=TESTTEAM01 ;; noteam) ou= ;; esac
     throwaway "$name" "$ou"
     probe "$name" 5003 4096
     "$timeout" 120 "$vp" sign --in "$in/$name.dylib" --out "$in/$name.dylib" \

@@ -473,8 +473,19 @@ container that a certificate of its provisioning profile signed). A Debug
 build on an iPhone launched with `-VANNativeProbe YES` (without
 `-VANAutoStart`: it never touches the guest or its data) runs these steps,
 each a line of standard error and of `Documents/logs/native-probe.log`
-(appended) with its time, and exits 0 when every expectation held, else 1:
+(appended) with its time, and exits 0 when every expectation held (none
+failed, none skipped), else 1:
 
+0. The identity's files, before anything else (no dylib is tried before
+   them): when `Documents/native-probe/identity.p12` or `identity.pass` (its
+   password, one line) exists, both are read and deleted at once (whatever
+   follows; one alone is deleted and a failure), the identity imported
+   (`SecPKCS12Import`) and stored in the app's keychain
+   (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, label
+   `VirtualAndroidNext native-probe`, replacing an earlier one), its public
+   key hash (SHA-1 of the public key, the private key's
+   `kSecAttrApplicationLabel` and the certificate's `kSecAttrPublicKeyHash`)
+   recorded and the key and certificate looked up by it.
 1. The app's `embedded.mobileprovision` (pack's reader): the team's length
    (never the team), the expiry and the days left, each developer
    certificate's SHA-256 and expiry, `get-task-allow`.
@@ -483,15 +494,10 @@ each a line of standard error and of `Documents/logs/native-probe.log`
    `dlsym` of `van_pack_probe` and `van_pack_probe_table`, a call, its result
    against `van_pack_probe_expected` (pack/README.md, The probe dylib), with
    the times of the `dlopen` and of the call.
-3. The identity: when `Documents/native-probe/identity.p12` and
-   `identity.pass` (its password, one line) exist, both are read and deleted
-   at once (whatever follows), the identity imported (`SecPKCS12Import`) and
-   stored in the app's keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
-   label `VirtualAndroidNext native-probe`, replacing an earlier one); then
-   the keychain's identity, if any: its certificate's SHA-256, RSA size and
+3. The keychain's identity, if any: its certificate's SHA-256, RSA size and
    expiry, whether the profile lists it, whether its team is the profile's,
-   whether Apple's WWDR G3 issued it, and until when packs it signs can load
-   (the earlier of its expiry and the profile's).
+   whether its issuer's name is Apple's WWDR G3 (names only), and until when
+   packs it signs can load (the earlier of its expiry and the profile's).
 4. The dylibs earlier launches generated
    (`Library/Application Support/native-probe/`, which a reinstall over the
    app keeps and a delete of the app removes), loaded and called as in 2.
@@ -507,21 +513,33 @@ each a line of standard error and of `Documents/logs/native-probe.log`
    an identity), one signed ad hoc, and every `Documents/native-probe/in`
    dylib whose JSON says `refuse`.
 
-A dylib being tried is marked (`<dylib>.attempt` beside it): a launch that
-dies in a `dlopen` or a call leaves the mark, and the next launch reports
-that dylib as failed (the process was killed), removes the mark and skips
-it once. `-VANNativeProbeForget YES` deletes the probe's identity
-(identity, certificate and key of that label) from the keychain, the
-generated dylibs and `Documents/native-probe`, logs it and exits. The log holds no password, certificate, name or
+A dylib being tried is marked (`<dylib>.attempt` beside it, holding the
+file's SHA-256): a launch that dies in a `dlopen` or a call leaves the mark,
+the next launch reports that dylib as failed (the process was killed) and
+turns the mark into `<dylib>.killed`, and every later launch skips that
+dylib (counted as skipped) until its file changes or
+`-VANNativeProbeForget`; a negative the app makes anew each launch is
+skipped by its name. `-VANNativeProbeForget YES` deletes the probe's
+identity from the keychain (its key and certificate by reference, every
+item of its label, the key and certificate of the recorded public key
+hash), checks by that hash that neither is left and counts what is left in
+the app's keychain (the app keeps nothing else there), deletes the
+generated dylibs and `Documents/native-probe`, logs it and exits 0 when
+nothing is left. Keychain items may outlive a delete of the app: run
+`-VANNativeProbeForget YES` before one, or after reinstalling the app
+(same team and bundle id). The log holds no password, certificate, name or
 Team ID (fingerprints and "matches" only). Release builds ignore both.
 
 `scripts/native-probe-inputs.sh --van-pack <host build>/pack/van-pack --out
 <dir>` makes the Mac's dylibs for `in/` (each with its JSON): `mac-team`
 (expect load; `codesign` with this Mac's Apple Development identity of
-`DEVELOPMENT_TEAM`, found at run time and never printed),
-`neg-throwaway-team` and `neg-throwaway-other` (expect refuse; pack with a
-throwaway CA and leaf made then, the leaf's OU the team or another),
-`neg-adhoc` (expect refuse; `codesign -s -`). They reach the app with
+`DEVELOPMENT_TEAM`, found at run time and never printed), `neg-other-team`
+(expect refuse; `codesign` with an Apple Development identity of another
+team, when the Mac has one: a valid Apple chain outside the app's profile),
+`neg-throwaway-team`, `neg-throwaway-other` and `neg-throwaway-noteam`
+(expect refuse; pack with a throwaway CA and leaf made then, the leaf's OU
+the team, another or none: the one macOS loads), `neg-adhoc` (expect
+refuse; `codesign -s -`). They reach the app with
 `tools/dev/ios-device push <bundle id> <dir>/in Documents/native-probe/in`.
 
 ## The guest on the iPhone
@@ -2726,7 +2744,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
 | `-VANNativeProbe YES` | (iPhone) the native-code probe: the Mac's and the app's own signed dylibs loaded and called, an imported identity kept in the keychain, refusals; `Documents/logs/native-probe.log`; exits (Native-code probe) |
-| `-VANNativeProbeForget YES` | (iPhone) deletes the native-code probe's keychain identity and generated dylibs and exits (Native-code probe) |
+| `-VANNativeProbeForget YES` | (iPhone) deletes the native-code probe's keychain identity (and checks that its key and certificate are gone), its generated dylibs and `Documents/native-probe`, and exits (Native-code probe) |
 | `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |
 | `-VANVcpus N` | vCPUs offered to the kernel (default the runtime's: 4 where the device has at least 4 cores) |
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |

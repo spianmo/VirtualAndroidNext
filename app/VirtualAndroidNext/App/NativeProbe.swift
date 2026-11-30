@@ -9,12 +9,14 @@
 // its data are never touched. Every step and its time go to standard error
 // and to Documents/logs/native-probe.log; the process then exits, 0 when
 // every expectation held. -VANNativeProbeForget YES deletes the probe's
-// identity from the keychain and its generated dylibs, and exits.
+// identity from the keychain (and checks that its key and certificate are
+// gone), its generated dylibs and Documents/native-probe, and exits.
 //
 // The log never holds the identity's password, its certificate, its names or
 // the Team ID: certificates appear as SHA-256 fingerprints, the team as
 // whether it matches.
 #if os(iOS) && DEBUG
+import CryptoKit
 import Darwin
 import Foundation
 import Security
@@ -28,9 +30,9 @@ enum NativeProbe {
         let defaults = UserDefaults.standard
         if defaults.bool(forKey: "VANNativeProbeForget") {
             let log = ProbeLog()
-            forget(log)
-            log.line("done: forgotten, exit 0")
-            exit(0)
+            let ok = forget(log)
+            log.line("done: forgotten, exit \(ok ? 0 : 1)")
+            exit(ok ? 0 : 1)
         }
         guard defaults.bool(forKey: "VANNativeProbe") else { return }
         let log = ProbeLog()
@@ -53,16 +55,90 @@ enum NativeProbe {
             .appendingPathComponent("native-probe", isDirectory: true)
     }
 
-    static func forget(_ log: ProbeLog) {
+    /// the public key hash an imported identity's key and certificate carry
+    /// (kSecAttrApplicationLabel, kSecAttrPublicKeyHash), recorded at import
+    static var keyHashFile: URL { generatedDir.appendingPathComponent("identity.keyhash") }
+
+    /// SHA-1 of the certificate's public key (its PKCS#1 form): what iOS
+    /// stores as an RSA key's kSecAttrApplicationLabel and a certificate's
+    /// kSecAttrPublicKeyHash
+    static func publicKeyHash(_ certificate: SecCertificate) -> Data? {
+        guard let pub = SecCertificateCopyKey(certificate),
+              let der = SecKeyCopyExternalRepresentation(pub, nil) as Data? else { return nil }
+        return Data(Insecure.SHA1.hash(data: der))
+    }
+
+    static func keychainCount(_ query: [String: Any]) -> Int {
+        var q = query
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
+        q[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess else { return 0 }
+        return (result as? [[String: Any]])?.count ?? 0
+    }
+
+    static func findIdentity() -> SecIdentity? {
+        var result: CFTypeRef?
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassIdentity,
+            kSecAttrLabel as String: keychainLabel,
+            kSecReturnRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let result else { return nil }
+        return (result as! SecIdentity)
+    }
+
+    /// Deletes the probe's identity: its key and certificate by reference,
+    /// every item of the probe's label, the key and certificate of the
+    /// recorded public key hash; then checks by that hash that neither is
+    /// left. True when nothing of it is left.
+    @discardableResult
+    static func removeIdentity(_ log: ProbeLog, context: String) -> Bool {
+        var hash = try? Data(contentsOf: keyHashFile)
+        if let identity = findIdentity() {
+            var cert: SecCertificate?
+            var key: SecKey?
+            if SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert {
+                hash = publicKeyHash(cert) ?? hash
+                let st = SecItemDelete([kSecClass as String: kSecClassCertificate, kSecValueRef as String: cert] as CFDictionary)
+                log.line("\(context): its certificate deleted by reference: status \(st)")
+            }
+            if SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key {
+                let st = SecItemDelete([kSecClass as String: kSecClassKey, kSecValueRef as String: key] as CFDictionary)
+                log.line("\(context): its private key deleted by reference: status \(st)")
+            }
+        }
         for cls in [kSecClassIdentity, kSecClassCertificate, kSecClassKey] {
             let status = SecItemDelete([kSecClass as String: cls, kSecAttrLabel as String: keychainLabel] as CFDictionary)
-            log.line("forget: keychain \(cls) items: status \(status)\(status == errSecItemNotFound ? " (none)" : "")")
+            log.line("\(context): keychain \(cls) items of the probe's label: status \(status)"
+                     + (status == errSecItemNotFound ? " (none)" : ""))
         }
+        guard let hash else {
+            log.line("\(context): no identity and no recorded public key hash: nothing of the probe's to look for")
+            return true
+        }
+        SecItemDelete([kSecClass as String: kSecClassKey, kSecAttrApplicationLabel as String: hash] as CFDictionary)
+        SecItemDelete([kSecClass as String: kSecClassCertificate, kSecAttrPublicKeyHash as String: hash] as CFDictionary)
+        let keyLeft = keychainCount([kSecClass as String: kSecClassKey, kSecAttrApplicationLabel as String: hash])
+        let certLeft = keychainCount([kSecClass as String: kSecClassCertificate, kSecAttrPublicKeyHash as String: hash])
+        log.line("\(context): private key gone: \(keyLeft == 0 ? "yes" : "no"), certificate gone: "
+                 + "\(certLeft == 0 ? "yes" : "no") (looked up by the public key hash)")
+        if keyLeft == 0 && certLeft == 0 { try? FileManager.default.removeItem(at: keyHashFile) }
+        return keyLeft == 0 && certLeft == 0
+    }
+
+    static func forget(_ log: ProbeLog) -> Bool {
+        let gone = removeIdentity(log, context: "forget")
+        // the app keeps nothing else in its keychain: every item left is the probe's
+        let left = [kSecClassIdentity, kSecClassCertificate, kSecClassKey].map { keychainCount([kSecClass as String: $0]) }
+        log.line("forget: left in the app's keychain: \(left[0]) identities, \(left[1]) certificates, \(left[2]) keys")
         let removed = (try? FileManager.default.removeItem(at: generatedDir)) != nil
         log.line("forget: generated dylibs \(removed ? "deleted" : "none")")
         let inputs = documents.appendingPathComponent("native-probe", isDirectory: true)
         let removedInputs = (try? FileManager.default.removeItem(at: inputs)) != nil
         log.line("forget: Documents/native-probe \(removedInputs ? "deleted" : "none")")
+        return gone && left.allSatisfy { $0 == 0 }
     }
 }
 
@@ -129,14 +205,18 @@ private struct ProbeRun {
     let log: ProbeLog
     var passed = 0
     var failed = 0
+    var skipped = 0
     static let x: UInt64 = 0x0123_4567_89ab_cdef
 
     init(log: ProbeLog) { self.log = log }
 
     mutating func run() -> Bool {
+        // the identity's files first, before any dylib is tried: a launch
+        // killed later leaves no .p12 and no password behind
+        takeIdentityFiles()
         let profile = readProfile()
         loadInbox(expecting: "load")
-        let identity = importOrFindIdentity(profile: profile)
+        let identity = keychainIdentity(profile: profile)
         loadEarlier()
         if let identity {
             generate(identity: identity, textSize: 16 << 10)
@@ -148,8 +228,8 @@ private struct ProbeRun {
         }
         refuseAdHoc()
         loadInbox(expecting: "refuse")
-        log.line("summary: \(passed) passed, \(failed) failed")
-        return failed == 0
+        log.line("summary: \(passed) passed, \(failed) failed, \(skipped) skipped (dylibs that killed an earlier launch)")
+        return failed == 0 && skipped == 0
     }
 
     mutating func pass(_ text: String) {
@@ -160,6 +240,11 @@ private struct ProbeRun {
     mutating func fail(_ text: String) {
         failed += 1
         log.line(text + ": FAIL")
+    }
+
+    mutating func skip(_ text: String) {
+        skipped += 1
+        log.line(text + ": SKIP")
     }
 
     // ---- the profile ---------------------------------------------------------------
@@ -237,7 +322,7 @@ private struct ProbeRun {
 
     /// dlopen, dlsym, call, compare: a dylib that must load
     mutating func load(label: String, path: String, seed: UInt64, textSize: Int) {
-        guard begin(label: label, path: path) else { return }
+        guard begin(label: label, path: path, fingerprint: Self.fileFingerprint(path)) else { return }
         defer { end(path: path) }
         // a line before each step: a kill there (a page whose signature does
         // not hold) leaves it as the log's last
@@ -265,9 +350,10 @@ private struct ProbeRun {
         if got == want && tableOK { pass(text) } else { fail(text) }
     }
 
-    /// a dylib that must be refused: dlopen fails, the process lives on
-    mutating func refuse(label: String, path: String) {
-        guard begin(label: label, path: path) else { return }
+    /// a dylib that must be refused: dlopen fails, the process lives on;
+    /// `fingerprint` nil: the file's SHA-256
+    mutating func refuse(label: String, path: String, fingerprint: String? = nil) {
+        guard begin(label: label, path: path, fingerprint: fingerprint ?? Self.fileFingerprint(path)) else { return }
         defer { end(path: path) }
         log.line("\(label): dlopen (expect a refusal) ...")
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -280,17 +366,36 @@ private struct ProbeRun {
              + Self.dlerrorText())
     }
 
-    /// `<path>.attempt` marks a dylib while it is tried: one left by an
-    /// earlier launch means that launch died there (a kill is the failure
-    /// reported); it is reported, removed and the dylib skipped this time
-    mutating func begin(label: String, path: String) -> Bool {
-        let marker = path + ".attempt"
-        if FileManager.default.fileExists(atPath: marker) {
-            try? FileManager.default.removeItem(atPath: marker)
-            fail("\(label): an earlier launch died while trying it (the process was killed); skipped this time")
-            return false
+    /// `<path>.attempt` (the dylib's fingerprint) marks a dylib while it is
+    /// tried. One left by an earlier launch means that launch was killed
+    /// there: the kill is reported (FAIL) and the mark becomes
+    /// `<path>.killed`, and every later launch skips the dylib (SKIP) while
+    /// its fingerprint is the killed one's, until the file changes or
+    /// -VANNativeProbeForget
+    mutating func begin(label: String, path: String, fingerprint: String) -> Bool {
+        let fm = FileManager.default
+        let attempt = path + ".attempt", killed = path + ".killed"
+        var reported = false
+        if fm.fileExists(atPath: attempt) {
+            let tried = (try? String(contentsOfFile: attempt, encoding: .utf8)) ?? ""
+            try? Data(tried.utf8).write(to: URL(fileURLWithPath: killed), options: .atomic)
+            try? fm.removeItem(atPath: attempt)
+            fail("\(label): an earlier launch was killed while trying it")
+            reported = true
         }
-        FileManager.default.createFile(atPath: marker, contents: nil)
+        if let mark = try? String(contentsOfFile: killed, encoding: .utf8) {
+            if mark == fingerprint {
+                if reported {
+                    log.line("\(label): skipped from now on (until the file changes or -VANNativeProbeForget)")
+                } else {
+                    skip("\(label): killed an earlier launch (reported then); skipped")
+                }
+                return false
+            }
+            try? fm.removeItem(atPath: killed)
+            log.line("\(label): changed since it killed an earlier launch: tried again")
+        }
+        fm.createFile(atPath: attempt, contents: Data(fingerprint.utf8))
         return true
     }
 
@@ -303,24 +408,38 @@ private struct ProbeRun {
         let certificate: Data
     }
 
-    mutating func importOrFindIdentity(profile: Profile?) -> Identity? {
+    /// Documents/native-probe/identity.p12 and identity.pass: whenever either
+    /// exists, both are read and deleted at once (whatever follows), then the
+    /// identity imported; one alone is deleted and a FAIL
+    mutating func takeIdentityFiles() {
+        let fm = FileManager.default
         let dir = NativeProbe.documents.appendingPathComponent("native-probe", isDirectory: true)
         let p12URL = dir.appendingPathComponent("identity.p12")
         let passURL = dir.appendingPathComponent("identity.pass")
-        if FileManager.default.fileExists(atPath: p12URL.path) {
-            let p12 = try? Data(contentsOf: p12URL)
-            let password = (try? String(contentsOf: passURL, encoding: .utf8))?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            // both files go at once, whatever the import does
-            let deleted = [p12URL, passURL].allSatisfy { url in
-                (try? FileManager.default.removeItem(at: url)) != nil || !FileManager.default.fileExists(atPath: url.path)
-            }
-            if deleted { pass("identity: identity.p12 and identity.pass read and deleted") }
-            else { fail("identity: identity.p12 or identity.pass could not be deleted") }
-            if let p12, let password { importIdentity(p12: p12, password: password) }
-            else { fail("identity: identity.p12 or identity.pass unreadable") }
+        let hasP12 = fm.fileExists(atPath: p12URL.path), hasPass = fm.fileExists(atPath: passURL.path)
+        guard hasP12 || hasPass else { return }
+        var p12: Data?
+        var password: String?
+        if hasP12 { p12 = try? Data(contentsOf: p12URL) }
+        // one line: the newline printf wrote goes, any other character stays
+        if hasPass { password = (try? String(contentsOf: passURL, encoding: .utf8))?.trimmingCharacters(in: .newlines) }
+        let deleted = [p12URL, passURL].allSatisfy { url in
+            (try? fm.removeItem(at: url)) != nil || !fm.fileExists(atPath: url.path)
         }
-        guard let identity = findIdentity() else { return nil }
+        guard hasP12 && hasPass else {
+            fail("identity: only \(hasP12 ? "identity.p12" : "identity.pass") was there, "
+                 + "\(deleted ? "deleted" : "NOT deleted"); push identity.p12 first, then identity.pass")
+            return
+        }
+        if deleted { pass("identity: identity.p12 and identity.pass read and deleted (before any dylib is tried)") }
+        else { fail("identity: identity.p12 or identity.pass could not be deleted") }
+        if let p12, let password { importIdentity(p12: p12, password: password) }
+        else { fail("identity: identity.p12 or identity.pass unreadable") }
+    }
+
+    /// the keychain's probe identity, its facts checked against the profile
+    mutating func keychainIdentity(profile: Profile?) -> Identity? {
+        guard let identity = NativeProbe.findIdentity() else { return nil }
         var certRef: SecCertificate?
         var keyRef: SecKey?
         guard SecIdentityCopyCertificate(identity, &certRef) == errSecSuccess, let certRef,
@@ -346,8 +465,8 @@ private struct ProbeRun {
         let identity = ref as! SecIdentity
         let t1 = DispatchTime.now().uptimeNanoseconds
         // one probe identity: an earlier one is replaced
-        for cls in [kSecClassIdentity, kSecClassCertificate, kSecClassKey] {
-            SecItemDelete([kSecClass as String: cls, kSecAttrLabel as String: NativeProbe.keychainLabel] as CFDictionary)
+        if !NativeProbe.removeIdentity(log, context: "identity: the earlier one") {
+            fail("identity: the earlier identity's key or certificate is still in the keychain")
         }
         let add: [String: Any] = [
             kSecValueRef as String: identity,
@@ -358,18 +477,18 @@ private struct ProbeRun {
         let text = "identity: imported (SecPKCS12Import \(Self.ms(t0, t1))), stored in the app's keychain "
             + "(after first unlock, this device only): status \(added)"
         if added == errSecSuccess { pass(text) } else { fail(text) }
-    }
-
-    func findIdentity() -> SecIdentity? {
-        var result: CFTypeRef?
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassIdentity,
-            kSecAttrLabel as String: NativeProbe.keychainLabel,
-            kSecReturnRef as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let result else { return nil }
-        return (result as! SecIdentity)
+        // the public key hash, recorded for -VANNativeProbeForget's check;
+        // the key and the certificate found by it now
+        var cert: SecCertificate?
+        guard added == errSecSuccess, SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert,
+              let hash = NativeProbe.publicKeyHash(cert) else { return }
+        try? FileManager.default.createDirectory(at: NativeProbe.generatedDir, withIntermediateDirectories: true)
+        try? hash.write(to: NativeProbe.keyHashFile, options: .atomic)
+        let keys = NativeProbe.keychainCount([kSecClass as String: kSecClassKey, kSecAttrApplicationLabel as String: hash])
+        let certs = NativeProbe.keychainCount([kSecClass as String: kSecClassCertificate,
+                                               kSecAttrPublicKeyHash as String: hash])
+        let found = "identity: by its public key hash the keychain holds \(keys) private key(s), \(certs) certificate(s)"
+        if keys == 1 && certs == 1 { pass(found) } else { fail(found) }
     }
 
     /// the renewal check's facts: the certificate's fingerprint and expiry,
@@ -392,7 +511,7 @@ private struct ProbeRun {
         let text = "identity: certificate sha256 \(Self.hex(Data(sha))), RSA \(van_pack_certificate_rsa_bits(c)), "
             + "expires \(Self.date(notAfter)) (in \(Self.days(until: notAfter)) days), in the profile: "
             + "\(inProfile ? "yes" : "no"), team matches the profile: \(teamMatches ? "yes" : "no"), "
-            + "issued by Apple's WWDR G3: \(appleChain ? "yes" : "no"); packs it signs load until "
+            + "its issuer named as Apple's WWDR G3: \(appleChain ? "yes" : "no"); packs it signs load until "
             + "\(Self.date(until)) (the earlier of its expiry and the profile's)"
         if inProfile && teamMatches && appleChain { pass(text) } else { fail(text) }
     }
@@ -540,7 +659,8 @@ private struct ProbeRun {
             fail("\(label): write failed")
             return
         }
-        refuse(label: label, path: file.path)
+        // the file is new each launch: a kill skips this negative by its name
+        refuse(label: label, path: file.path, fingerprint: "in-app negative " + name)
         try? FileManager.default.removeItem(at: file)
     }
 
@@ -598,6 +718,8 @@ private struct ProbeRun {
         for old in sorted.dropFirst(keep) {
             try? fm.removeItem(at: old)
             try? fm.removeItem(at: old.deletingPathExtension().appendingPathExtension("json"))
+            try? fm.removeItem(atPath: old.path + ".attempt")
+            try? fm.removeItem(atPath: old.path + ".killed")
         }
     }
 
@@ -607,6 +729,11 @@ private struct ProbeRun {
     }
 
     static func dlerrorText() -> String { dlerror().map { String(cString: $0) } ?? "unknown" }
+    /// a file's SHA-256 (hex), what a kill mark holds
+    static func fileFingerprint(_ path: String) -> String {
+        guard let data = FileManager.default.contents(atPath: path) else { return "unreadable" }
+        return hex(Data(SHA256.hash(data: data)))
+    }
     static func ms(_ a: UInt64, _ b: UInt64) -> String { String(format: "%.2f ms", Double(b &- a) / 1e6) }
     static func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
     static func date(_ t: Int64) -> String {
