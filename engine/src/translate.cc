@@ -61,6 +61,7 @@ bool Tx::peek(uint32_t k, uint32_t* insn) {
     const uint64_t p = pc + 4ull * k;
     if (idx + k >= max_insns) return false;
     if ((p & kPageMask) != (start_pc & kPageMask)) return false;
+    if (stop && stop[(p & ~kPageMask) >> 2]) return false;  // an exit block does not fuse past its end
     *insn = fetch(p);
     return true;
 }
@@ -1177,7 +1178,7 @@ bool may_misalign_sp(const FormDesc* f, uint32_t insn) {
 }  // namespace
 
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns, bool head, const van_page* code) {
+                       uint32_t max_insns, bool head, const van_page* code, uint64_t mode, bool region) {
     *exit = {};
     if (pc & 3) {
         exit->kind = VAN_EXIT_PC_ALIGNMENT;
@@ -1210,6 +1211,15 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     const uint64_t code_gen =
         e->code_gen[code_bucket(reinterpret_cast<uintptr_t>(pg.host))].load(std::memory_order_acquire);
     VAN_TEST_POINT(kCodeGenRead, c, pc);
+    // Native units: the unit of the code's frame. A block whose first word
+    // it covers is a head block; an exit block ends before the next word it
+    // covers.
+    uint64_t rgn_gen = e->rgn_gen.load(std::memory_order_acquire);
+    const UnitRec* unit = nullptr;
+    if (region && (mode == kModeExit || (mode == 0 && head)))
+        unit = rgn_match(e, c, pg.host, code_gen, &rgn_gen);
+    const uint32_t word0 = uint32_t((pc & ~kPageMask) >> 2);
+    const bool rgn_head = mode == 0 && head && unit && unit->u.entries[word0] != 0;
     Tx t;
     t.e = e;
     t.as = as;
@@ -1217,6 +1227,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     t.page = static_cast<const uint8_t*>(pg.host);
     t.max_insns = max_insns ? max_insns : e->cfg.max_block_insns;
     t.pc = pc;
+    t.stop = mode == kModeExit && unit ? unit->u.entries : nullptr;
     // The vCPU's buffers, with the capacity of earlier translations: a
     // translation allocates only its block
     if (c) {
@@ -1237,6 +1248,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
     int prev_dst = -1;  // the slot (x0-x30) the previous instruction's gadget left in x19, or -1
     while (!t.ended && t.idx < t.max_insns) {
         if (t.idx > 0 && (t.pc & ~kPageMask) == 0) break;  // next page
+        if (t.idx > 0 && t.stop && t.stop[(t.pc & ~kPageMask) >> 2]) break;  // the unit resumes here
         const uint32_t insn = t.fetch(t.pc);
         t.slot_start.push_back(uint16_t(t.w.size()));
         const FormDesc* f = decode(insn);
@@ -1329,8 +1341,34 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
 
     // Head: the block's entry counter, then its precompiled code (whose
     // fallback is the stream behind it). Inserted in front of the stream.
+    // A head block of a unit keeps only its extent (ninsn, the profile key):
+    // its stream is the counter and rgn_enter, whose data the publication
+    // binds; every exit of the unit continues in exit blocks.
     BlockHead bh;
-    if (head) {
+    uint32_t rgn_word = 0;
+    if (rgn_head) {
+        if (e->profile) {
+            block_head(e, as, pc, t.code, t.idx, &bh);
+            bh.pre = nullptr;  // precompiled code is not consulted for a unit's page
+            bh.fn = nullptr;
+        }
+        t.w.clear();
+        t.recs.clear();
+        t.fixes.clear();
+        t.gpos.clear();
+        t.slot_start.assign(1, 0);
+        if (bh.prof) {
+            t.w.push_back(gaddr(G_count));
+            t.w.push_back(reinterpret_cast<uint64_t>(&bh.prof->count));
+        }
+        const bool state_map = e->rgn_map.load(std::memory_order_acquire) == int(VAN_UNIT_MAP_STATE);
+        t.w.push_back(gaddr(state_map ? G_rgn_enter_s : G_rgn_enter));
+        t.w.push_back(reinterpret_cast<uint64_t>(static_cast<const uint8_t*>(unit->u.code) +
+                                                 4 * size_t(unit->u.entries[word0])));
+        rgn_word = uint32_t(t.w.size());
+        t.w.push_back(0);  // the binding
+        t.w.push_back(t.idx);
+    } else if (head) {
         block_head(e, as, pc, t.code, t.idx, &bh);
         uint64_t hw[6];
         uint32_t nh = 0;
@@ -1434,6 +1472,9 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         b->pre = bh.pre;
         b->pre_gen = bh.pre_gen;
     }
+    b->rgn_unit = rgn_head ? unit : nullptr;
+    b->rgn_word = rgn_word;
+    b->rgn_gen = rgn_gen;
     Link& s = b->self;
     s.gadget = reinterpret_cast<const void*>(b->stream[0]);
     s.op = &b->stream[1];
@@ -1467,6 +1508,7 @@ Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_g
     b->tmpl = false;
     b->retire_gen = 0;
     b->as = as;
+    b->rgn = nullptr;  // a head block is bound in its own space at publication
     b->code_gen = code_gen;
     b->in_head = nullptr;
     b->stream = reinterpret_cast<uint64_t*>(rel(src->stream));

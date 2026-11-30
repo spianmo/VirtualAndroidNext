@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Native units (region ABI, engine/README.md "Native units"): the identity
-// functions units are matched with, and their registration. The region
-// runtime itself (bindings, heads, exits, links) is not built yet:
-// registration reports VAN_UNIT_E_UNSUPPORTED.
+// functions units are matched with, their registration, the frame cache,
+// bindings and their kills, the region return ring, and the helpers region
+// code calls through its trampolines (TLB fill, SP window, the indirect and
+// link resolvers).
+#include <algorithm>
 #include <cstring>
+#include <new>
+#include <set>
+#include <unordered_set>
 
 #include "internal.h"
 
@@ -88,21 +93,565 @@ void sha256(const void* data, size_t n, uint8_t out[32]) {
     }
 }
 
+// The engine-private part of a binding (engine mutex).
+struct BindingPriv {
+    van_aspace* as = nullptr;
+    uintptr_t frame = 0;
+    bool dead = false;
+    uint32_t nlinks = 0, nics = 0, nexits = 0;
+    uint32_t frame_idx = 0;                         // index in van_engine::rgn_frame_bindings[frame]
+    size_t bytes = 0;
+    std::vector<Block*> heads;                      // head blocks that enter through it
+    std::unordered_map<uint32_t, RgnRec*> recs;     // entry records by word
+    std::vector<Binding*> out;                      // per link and IC slot: the binding it leads into
+    std::set<std::pair<Binding*, uint32_t>> in;     // the slots of bindings that lead into this one
+    std::unordered_set<uint32_t> ntab_idx;          // native table entries it filled
+};
+
+namespace {
+
+constexpr uint64_t kNoPc = VAN_RGN_NO_PC;
+constexpr uint64_t kVaTop = 1ull << 56;
+constexpr size_t kFrameCacheMax = size_t(1) << 16;
+
+const void* const kTails[2][VAN_RGN_RH_COUNT] = {
+    {reinterpret_cast<const void*>(&van_rgn_exit_p), reinterpret_cast<const void*>(&van_rgn_step_p),
+     reinterpret_cast<const void*>(&van_rgn_poll_p), reinterpret_cast<const void*>(&van_rgn_insn_p),
+     reinterpret_cast<const void*>(&van_rgn_fill), reinterpret_cast<const void*>(&van_rgn_resolve),
+     reinterpret_cast<const void*>(&van_rgn_indirect_p), reinterpret_cast<const void*>(&van_rgn_link_resolve),
+     reinterpret_cast<const void*>(&van_rgn_link_gadgets_p), reinterpret_cast<const void*>(&van_rgn_spw)},
+    {reinterpret_cast<const void*>(&van_rgn_exit_s), reinterpret_cast<const void*>(&van_rgn_step_s),
+     reinterpret_cast<const void*>(&van_rgn_poll_s), reinterpret_cast<const void*>(&van_rgn_insn_s),
+     reinterpret_cast<const void*>(&van_rgn_fill), reinterpret_cast<const void*>(&van_rgn_resolve),
+     reinterpret_cast<const void*>(&van_rgn_indirect_s), reinterpret_cast<const void*>(&van_rgn_link_resolve),
+     reinterpret_cast<const void*>(&van_rgn_link_gadgets_s), reinterpret_cast<const void*>(&van_rgn_spw)},
+};
+static_assert(VAN_RGN_RH_EXIT == 0 && VAN_RGN_RH_STEP == 1 && VAN_RGN_RH_POLL == 2 && VAN_RGN_RH_INSN == 3 &&
+              VAN_RGN_RH_FILL == 4 && VAN_RGN_RH_RESOLVE == 5 && VAN_RGN_RH_INDIRECT == 6 &&
+              VAN_RGN_RH_LINK_RESOLVE == 7 && VAN_RGN_RH_LINK_GADGETS == 8 && VAN_RGN_RH_SPW == 9);
+
+inline van_cpu* cpu_of(VcpuAsm* a) { return reinterpret_cast<van_cpu*>(a); }
+inline uint64_t u64(const void* p) { return reinterpret_cast<uint64_t>(p); }
+inline uint32_t ntab_index(uint64_t pc) {
+    return uint32_t((pc ^ (pc >> VAN_RGN_NT_SHIFT)) >> 2) & (VAN_RGN_NT_ENTRIES - 1);
+}
+inline uint32_t word_of(uint64_t pc) { return uint32_t((pc & ~kPageMask) >> 2); }
+
+NtEntry* ntab_alloc() {
+    auto* t = static_cast<NtEntry*>(std::aligned_alloc(64, sizeof(NtEntry) * VAN_RGN_NT_ENTRIES));
+    if (!t) out_of_memory("native target table");
+    for (uint32_t i = 0; i < VAN_RGN_NT_ENTRIES; ++i) t[i] = {kNoPc, nullptr};
+    return t;
+}
+
+// A slot back to its empty value: an unresolved link, or an empty IC.
+void slot_reset(Binding* owner, uint32_t k) {
+    if (k < owner->priv->nlinks) store_pair(owner->slot(k), u64(reinterpret_cast<const void*>(&van_rgn_link_resolve)), u64(owner));
+    else store_pair(owner->slot(k), kNoPc, 0);
+}
+
+// Slot k of owner no longer leads into the binding it was resolved to.
+void slot_unlink(Binding* owner, uint32_t k) {
+    Binding* t = owner->priv->out[k];
+    if (!t) return;
+    t->priv->in.erase({owner, k});
+    owner->priv->out[k] = nullptr;
+    slot_reset(owner, k);
+}
+
+void slot_link(Binding* owner, uint32_t k, Binding* t, uint64_t a, uint64_t b) {
+    owner->priv->out[k] = t;
+    t->priv->in.insert({owner, k});
+    store_pair(owner->slot(k), a, b);
+}
+
+// The entry record of word in b (made on first use), or null when the unit
+// does not cover it.
+RgnRec* rec_of(Binding* b, uint32_t word) {
+    const uint16_t off = b->entries[word];
+    if (!off) return nullptr;
+    RgnRec*& r = b->priv->recs[word];
+    if (!r) {
+        r = new (std::nothrow) RgnRec{static_cast<const uint8_t*>(b->code) + 4 * size_t(off), b};
+        if (!r) out_of_memory("entry record");
+    }
+    return r;
+}
+
+void ntab_put(van_engine* e, van_aspace* as, uint64_t pc, RgnRec* r) {
+    if (!as->ntab) {
+        // every vCPU that has the space selected uses it from its next
+        // indirect branch on (one 8-byte store; the empty table stays valid)
+        as->ntab = ntab_alloc();
+        for (van_cpu* x : e->cpus)
+            if (x->as.load(std::memory_order_relaxed) == as)
+                __atomic_store_n(&x->a.ntab, static_cast<const void*>(as->ntab), __ATOMIC_RELEASE);
+    }
+    const uint32_t i = ntab_index(pc);
+    store_pair(&as->ntab[i], pc, u64(r));
+    r->binding->priv->ntab_idx.insert(i);
+}
+
+bool unit_valid(const van_unit& u) {
+    if (u.flags || !u.code || (u64(u.code) & 3) || u.code_size == 0 || u.code_size > VAN_RGN_MAX_CODE ||
+        !u.entries)
+        return false;
+    if (u.nlinks > VAN_RGN_MAX_SLOTS || u.nics > VAN_RGN_MAX_SLOTS || u.nexits > VAN_RGN_MAX_SLOTS) return false;
+    if ((u.nlinks && !u.links) || (u.nexits && !u.exits)) return false;
+    for (uint32_t i = 0; i < VAN_GUEST_PAGE_SIZE / 4; ++i)
+        if (u.entries[i] && 4ull * u.entries[i] >= u.code_size) return false;
+    for (uint32_t i = 0; i < u.nexits; ++i)
+        if ((u.exits[i].target & 3) || u.exits[i].mode > VAN_UNIT_EXIT_BLOCK) return false;
+    for (uint32_t i = 0; i < u.nlinks; ++i) {
+        const van_unit_link& l = u.links[i];
+        if ((l.target & 3) || l.exit >= u.nexits) return false;
+        if (u.exits[l.exit].mode != VAN_UNIT_EXIT_BLOCK || u.exits[l.exit].target != l.target) return false;
+    }
+    return true;
+}
+
+// The target binding and record for an executable page of as at target, or
+// null; looked up without the mutex (the provider, the frame cache). Fills
+// *frame, *u, *gens for the check under the mutex.
+struct Lookup {
+    uintptr_t frame = 0;
+    const UnitRec* u = nullptr;
+    uint64_t map_gen = 0, code_gen = 0, rgn_gen = 0;
+    bool mapped = false;
+};
+Lookup lookup_target(van_cpu* c, van_aspace* as, uint64_t target) {
+    van_engine* e = c->e;
+    Lookup r;
+    r.map_gen = as->map_gen.load(std::memory_order_acquire);
+    van_page pg{};
+    if (as->ops.translate(as->ctx, target & kPageMask, VAN_ACCESS_EXEC, &pg) != 0 || !pg.host ||
+        !(pg.prot & VAN_PROT_EXEC))
+        return r;
+    r.mapped = true;
+    r.frame = reinterpret_cast<uintptr_t>(pg.host);
+    r.code_gen = e->code_gen[code_bucket(r.frame)].load(std::memory_order_acquire);
+    r.u = rgn_match(e, c, pg.host, r.code_gen, &r.rgn_gen);
+    return r;
+}
+bool lookup_current(van_engine* e, van_aspace* as, const Lookup& l) {
+    return as->map_gen.load(std::memory_order_relaxed) == l.map_gen &&
+           e->code_gen[code_bucket(l.frame)].load(std::memory_order_relaxed) == l.code_gen &&
+           e->rgn_gen.load(std::memory_order_relaxed) == l.rgn_gen;
+}
+
+}  // namespace
+
+const UnitRec* rgn_match(van_engine* e, van_cpu* c, const void* host, uint64_t code_gen, uint64_t* gen) {
+    *gen = e->rgn_gen.load(std::memory_order_acquire);
+    if (e->rgn_live.load(std::memory_order_acquire) == 0) return nullptr;
+    const uintptr_t frame = reinterpret_cast<uintptr_t>(host);
+    {
+        std::lock_guard<std::mutex> lock(e->aux_mu);
+        auto it = e->rgn_frames.find(frame);
+        if (it != e->rgn_frames.end() && it->second.code_gen == code_gen && it->second.rgn_gen == *gen)
+            return it->second.unit;
+    }
+    // The page's bytes, each word read once (another thread may rewrite it;
+    // the code generation says whether the result may be cached).
+    alignas(16) uint32_t words[VAN_GUEST_PAGE_SIZE / 4];
+    const auto* src = static_cast<const uint32_t*>(host);
+    for (uint32_t i = 0; i < VAN_GUEST_PAGE_SIZE / 4; ++i) words[i] = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
+    const uint64_t index = code_hash(words, VAN_GUEST_PAGE_SIZE / 4);
+    bool candidates;
+    {
+        std::lock_guard<std::mutex> lock(e->aux_mu);
+        candidates = e->rgn_index.count(index) != 0;
+    }
+    const UnitRec* found = nullptr;
+    uint8_t digest[32];
+    if (candidates) sha256(words, VAN_GUEST_PAGE_SIZE, digest);
+    std::lock_guard<std::mutex> lock(e->aux_mu);
+    if (candidates) {
+        auto [it, end] = e->rgn_index.equal_range(index);
+        for (; it != end; ++it)
+            if (it->second->live && std::memcmp(it->second->u.digest, digest, 16) == 0) {
+                found = it->second;
+                break;
+            }
+    }
+    if (e->code_gen[code_bucket(frame)].load(std::memory_order_acquire) == code_gen &&
+        e->rgn_gen.load(std::memory_order_acquire) == *gen) {
+        if (e->rgn_frames.size() >= kFrameCacheMax) e->rgn_frames.clear();
+        e->rgn_frames[frame] = {code_gen, *gen, found};
+    }
+    if (found && c) c->stats.rgn_frames_matched++;
+    return found;
+}
+
+Binding* rgn_bind(van_engine* e, van_cpu* c, van_aspace* as, uint64_t page_va, uintptr_t frame, const UnitRec* u) {
+    auto it = as->bindings.find(page_va);
+    if (it != as->bindings.end()) {
+        Binding* b = it->second;
+        if (b->priv->frame == frame && b->unit == u) return b;
+        rgn_kill(e, b);  // another frame or unit at this page: out of date
+    }
+    const van_unit& d = u->u;
+    const uint32_t nslots = d.nlinks + d.nics;
+    const size_t bytes =
+        (size_t(VAN_RGN_BND_SLOTS) + 16 * size_t(nslots) + size_t(VAN_LK_SIZE) * d.nexits + 63) & ~size_t(63);
+    void* mem = std::aligned_alloc(VAN_RGN_BND_ALIGN, bytes);
+    if (!mem) out_of_memory("binding");
+    std::memset(mem, 0, bytes);
+    auto* b = new (mem) Binding;
+    auto* p = new (std::nothrow) BindingPriv;
+    if (!p) out_of_memory("binding");
+    b->va = page_va;
+    b->code = d.code;
+    b->entries = d.entries;
+    b->unit = u;
+    b->priv = p;
+    p->as = as;
+    p->frame = frame;
+    p->nlinks = d.nlinks;
+    p->nics = d.nics;
+    p->nexits = d.nexits;
+    p->bytes = bytes;
+    p->out.assign(nslots, nullptr);
+    for (uint32_t k = 0; k < nslots; ++k) slot_reset(b, k);
+    for (uint32_t i = 0; i < d.nexits; ++i) {
+        Link* l = b->exit(nslots, i);
+        const bool step = d.exits[i].mode == VAN_UNIT_EXIT_STEP;
+        l->gadget = kGadgetAddr[step ? G_unresolved_x : G_unresolved];
+        l->op = reinterpret_cast<const uint64_t*>(&l->self);
+        l->target_pc = page_va + uint64_t(int64_t(d.exits[i].target));
+        l->self = l;
+        l->bmode = u64(b) | (step ? kModeExit : 0);
+    }
+    as->bindings[page_va] = b;
+    auto& fv = e->rgn_frame_bindings[frame];
+    p->frame_idx = uint32_t(fv.size());
+    fv.push_back(b);
+    e->live_bytes += bytes;
+    if (c) c->stats.rgn_bindings++;
+    return b;
+}
+
+void rgn_attach(Binding* bd, Block* b) {
+    b->rgn = bd;
+    b->rgn_idx = uint32_t(bd->priv->heads.size());
+    bd->priv->heads.push_back(b);
+    b->stream[b->rgn_word] = u64(bd);
+}
+
+void rgn_detach(Block* b) {
+    Binding* bd = b->rgn;
+    if (!bd) return;
+    auto& v = bd->priv->heads;
+    const uint32_t i = b->rgn_idx;
+    if (i < v.size() && v[i] == b) {
+        v[i] = v.back();
+        v[i]->rgn_idx = i;
+        v.pop_back();
+    }
+}
+
+void rgn_kill(van_engine* e, Binding* b) {
+    BindingPriv* p = b->priv;
+    if (p->dead) return;
+    p->dead = true;
+    van_aspace* as = p->as;
+    auto it = as->bindings.find(b->va);
+    if (it != as->bindings.end() && it->second == b) as->bindings.erase(it);
+    auto ft = e->rgn_frame_bindings.find(p->frame);
+    if (ft != e->rgn_frame_bindings.end()) {
+        auto& v = ft->second;
+        const uint32_t i = p->frame_idx;
+        if (i < v.size() && v[i] == b) {
+            v[i] = v.back();
+            v[i]->priv->frame_idx = i;
+            v.pop_back();
+        }
+        if (v.empty()) e->rgn_frame_bindings.erase(ft);
+    }
+    const uint32_t nslots = p->nlinks + p->nics;
+    for (uint32_t i = 0; i < p->nexits; ++i) link_reset(b->exit(nslots, i));
+    for (uint32_t k = 0; k < nslots; ++k) slot_unlink(b, k);
+    while (!p->in.empty()) {
+        const auto [owner, k] = *p->in.begin();
+        slot_unlink(owner, k);
+    }
+    if (as->ntab)
+        for (uint32_t i : p->ntab_idx)
+            if (as->ntab[i].rec && as->ntab[i].rec->binding == b) store_pair(&as->ntab[i], kNoPc, 0);
+    p->ntab_idx.clear();
+    const std::vector<Block*> heads = p->heads;
+    for (Block* h : heads) kill_block(e, h);
+    p->heads.clear();
+    e->live_bytes -= p->bytes;
+    b->retire_gen = retire_gen_next(e);
+    e->rgn_dead.push_back(b);
+    ndead_update(e);
+    // vCPUs of the space may hold ring entries into it or run its code:
+    // they leave region code at their next poll and clear their rings.
+    for (van_cpu* c : e->cpus)
+        if (c->as.load(std::memory_order_relaxed) == as)
+            __atomic_fetch_or(&c->a.pending, uint32_t(VAN_RGN_PENDING_KILL), __ATOMIC_SEQ_CST);
+}
+
+void rgn_kill_range(van_engine* e, van_aspace* as, uint64_t lo, uint64_t hi) {
+    std::vector<Binding*> v;
+    for (auto it = as->bindings.lower_bound(lo); it != as->bindings.end() && it->first < hi; ++it)
+        v.push_back(it->second);
+    for (Binding* b : v) rgn_kill(e, b);
+}
+
+void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last) {
+    if (e->rgn_frame_bindings.empty()) return;
+    std::vector<Binding*> v;
+    const uintptr_t npages = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
+    if (npages <= e->rgn_frame_bindings.size()) {
+        for (uintptr_t f = first;; f += VAN_GUEST_PAGE_SIZE) {
+            auto it = e->rgn_frame_bindings.find(f);
+            if (it != e->rgn_frame_bindings.end()) v.insert(v.end(), it->second.begin(), it->second.end());
+            if (f == last) break;
+        }
+    } else {
+        for (auto& [f, bs] : e->rgn_frame_bindings)
+            if (f >= first && f <= last) v.insert(v.end(), bs.begin(), bs.end());
+    }
+    for (Binding* b : v) rgn_kill(e, b);
+}
+
+void rgn_table_enter(van_cpu* c, Block* b, uint64_t pc) {
+    Binding* bd = b->rgn;
+    if (!bd || bd->priv->dead) return;
+    if (RgnRec* r = rec_of(bd, word_of(pc))) ntab_put(c->e, bd->priv->as, pc, r);
+}
+
+void rgn_ring_clear(van_engine* e, VcpuAsm* a) {
+    // Only its owner reads the ring: plain stores. Nothing writes it before
+    // the first registration, so an initialized ring stays empty until then.
+    if (a->rr_top && e->rgn_map.load(std::memory_order_relaxed) < 0) return;
+    for (RgnRingEntry& r : a->rr) {
+        r.pc = kNoPc;
+        r.host = reinterpret_cast<const void*>(&van_rgn_ring_empty);
+        r.binding = &e->rgn_dummy;
+    }
+    a->rr_top = &a->rr[0];
+}
+
+// The owner reads the window, and only inside van_run, where nobody else
+// drops it: a plain 16-byte store.
+void rgn_spw_drop(VcpuAsm* a) {
+    __asm__ volatile("stp %1, %2, [%0]" ::"r"(&a->spw_va), "r"(kInvalidTag), "r"(uint64_t(0)) : "memory");
+}
+
+void rgn_fill_tails(van_engine* e, VcpuAsm* a) {
+    const int map = e->rgn_map.load(std::memory_order_acquire);
+    if (map < 0) return;
+    for (uint32_t k = 0; k < VAN_RGN_RH_COUNT; ++k) a->rh[k] = kTails[map][k];
+}
+
+void rgn_init(van_engine* e) {
+    e->rgn_empty_ntab = ntab_alloc();
+    e->rgn_dummy.va = kNoPc;
+}
+
+void rgn_destroy(van_engine* e) {
+    std::free(e->rgn_empty_ntab);
+    e->rgn_empty_ntab = nullptr;
+}
+
+bool rgn_binding_dead(const Binding* b) { return b->priv->dead; }
+
+void free_binding(Binding* b) {
+    for (auto& [w, r] : b->priv->recs) delete r;
+    delete b->priv;
+    std::free(b);
+}
+
 }  // namespace van
+
+using namespace van;
+
+// ---- helpers called by the trampolines (AAPCS64, on the vCPU's thread) --------------
 
 extern "C" {
 
+// RH_FILL: fills the TLB for an access of the descriptor's size at the
+// untagged va; 0 when the TLB holds its page now, 1 when it cannot (a
+// fault, a page crossing): region code then leaves for gadget code there.
+uint64_t van_rgn_fill_c(VcpuAsm* a, uint64_t va, uint64_t desc) {
+    van_cpu* c = cpu_of(a);
+    c->stats.rgn_fills++;
+    const uint64_t size = (desc & 0xff) + 1;
+    if (va >= kVaTop || (va & ~kPageMask) + size > VAN_GUEST_PAGE_SIZE) return 1;
+    const uint64_t page = va & kPageMask;
+    const bool rw = desc & VAN_RGN_FILL_RW;
+    const bool write = rw || (desc & VAN_RGN_FILL_WRITE);
+    const bool read = rw || !write;
+    uint32_t fault = 0;
+    if (read && !tlb_page(c, page, VAN_ACCESS_READ, &fault)) return 1;
+    if (write && !tlb_page(c, page, VAN_ACCESS_WRITE, &fault)) return 1;
+    return 0;
+}
+
+// RH_SPW: the SP window covers the page of an SP-based access when the read
+// and the write TLB hold it with one addend; 0 when it does now. A read
+// does not ask the provider for write access.
+uint64_t van_rgn_spw_c(VcpuAsm* a, uint64_t va, uint64_t desc) {
+    van_cpu* c = cpu_of(a);
+    c->stats.rgn_fills++;
+    const uint64_t size = (desc & 0xff) + 1;
+    if (va >= kVaTop || (va & ~kPageMask) + size > VAN_GUEST_PAGE_SIZE) return 1;
+    const uint64_t page = va & kPageMask;
+    const bool write = desc & (VAN_RGN_FILL_WRITE | VAN_RGN_FILL_RW);
+    uint32_t fault = 0;
+    if (!tlb_page(c, page, VAN_ACCESS_READ, &fault)) return 1;
+    if (write && !tlb_page(c, page, VAN_ACCESS_WRITE, &fault)) return 1;
+    const uint32_t i = uint32_t(page >> VAN_GUEST_PAGE_SHIFT) & (VAN_TLB_ENTRIES - 1);
+    if (a->rtlb[i].tag != page || a->wtlb[i].tag != page || a->rtlb[i].addend != a->wtlb[i].addend) return 1;
+    store_pair(&a->spw_va, page, a->rtlb[i].addend);
+    return 0;
+}
+
+// RH_RESOLVE: the entry record for an indirect branch to target (BranchAddr),
+// or null (the gadget path then takes it). Fills the IC slot icslot of the
+// current binding cur once in its life, and the native table. Only tries the
+// engine mutex.
+const RgnRec* van_rgn_resolve_c(VcpuAsm* a, uint64_t target, uint64_t icslot, Binding* cur) {
+    van_cpu* c = cpu_of(a);
+    van_engine* e = c->e;
+    c->stats.rgn_resolves++;
+    van_aspace* as = c->as.load(std::memory_order_relaxed);
+    if (!as || (target & 3) || target >= kVaTop) return nullptr;
+    const Lookup l = lookup_target(c, as, target);
+    if (!l.u || !l.u->u.entries[word_of(target)]) return nullptr;
+    EngineLock lk(e->mu, std::try_to_lock);
+    if (!lk.owns_lock() || !lookup_current(e, as, l)) return nullptr;
+    Binding* t = rgn_bind(e, c, as, target & kPageMask, l.frame, l.u);
+    RgnRec* r = rec_of(t, word_of(target));
+    if (icslot && cur && cur != &e->rgn_dummy && !cur->priv->dead) {
+        const uint64_t base = u64(cur) + VAN_RGN_BND_SLOTS;
+        const uint64_t k = (icslot - base) / 16;
+        BindingPriv* p = cur->priv;
+        if (icslot >= base && (icslot - base) % 16 == 0 && k >= p->nlinks && k < uint64_t(p->nlinks) + p->nics &&
+            !p->out[k] && cur->slot(uint32_t(k))[0] == kNoPc)
+            slot_link(cur, uint32_t(k), t, target, u64(r));
+    }
+    ntab_put(e, as, target, r);
+    return r;
+}
+
+// RH_LINK_RESOLVE: link slot `slot` of owner reached unresolved. Returns the
+// pair region code loads {code, x27} and branches through: the slot once it
+// is patched to the target's native entry (or to gadget code when the target
+// page has no entry for it), or a one-time pair when the slot stays as it is
+// (the target is not mapped, or its mapping or code changed meanwhile).
+const uint64_t* van_rgn_link_resolve_c(VcpuAsm* a, Binding* owner, uint64_t* slot) {
+    van_cpu* c = cpu_of(a);
+    van_engine* e = c->e;
+    c->stats.rgn_resolves++;
+    van_aspace* as = c->as.load(std::memory_order_relaxed);
+    const van_unit& d = owner->unit->u;
+    const uint32_t k = uint32_t((u64(slot) - u64(owner) - VAN_RGN_BND_SLOTS) / 16);
+    const van_unit_link& ln = d.links[k];
+    Link* ex = owner->exit(d.nlinks + d.nics, ln.exit);
+    const uint64_t target = owner->va + uint64_t(int64_t(ln.target));
+    const uint64_t gadgets = u64(a->rh[VAN_RGN_RH_LINK_GADGETS]);
+    auto once = [&](uint64_t x, uint64_t y) -> const uint64_t* {
+        c->rgn_once[0] = x;
+        c->rgn_once[1] = y;
+        return c->rgn_once;
+    };
+    if (!as || (target & 3) || target >= kVaTop) return once(gadgets, u64(ex));
+    const Lookup l = lookup_target(c, as, target);
+    if (!l.mapped) return once(gadgets, u64(ex));
+    EngineLock lk(e->mu);
+    BindingPriv* p = owner->priv;
+    if (p->dead || !lookup_current(e, as, l)) return once(gadgets, u64(ex));
+    if (p->out[k]) return slot;  // resolved by another vCPU meanwhile
+    uint64_t x, y;
+    load_pair(slot, &x, &y);
+    if (x == gadgets) return slot;
+    if (!l.u || !l.u->u.entries[word_of(target)]) {
+        store_pair(slot, gadgets, u64(ex));  // gadget code while the target's frame stays
+        return slot;
+    }
+    Binding* t = rgn_bind(e, c, as, target & kPageMask, l.frame, l.u);
+    if (p->dead) return once(gadgets, u64(ex));  // rgn_bind replaced the owner itself
+    RgnRec* r = rec_of(t, word_of(target));
+    slot_link(owner, k, t, u64(r->entry), u64(t));
+    return slot;
+}
+
 int van_engine_register_units(van_engine* e, const van_unit* units, size_t n, uint64_t* handle) {
-    (void)e;
-    (void)units;
-    (void)n;
     if (handle) *handle = 0;
-    return VAN_UNIT_E_UNSUPPORTED;
+    if (!e || !units || n == 0 || !handle) return VAN_UNIT_E_INVALID;
+    const uint64_t profile = van_unit_profile_hash();
+    const uint32_t map = units[0].map;
+    for (size_t i = 0; i < n; ++i) {
+        const van_unit& u = units[i];
+        if (u.abi != VAN_UNIT_ABI_VERSION || u.map != map || u.map > VAN_UNIT_MAP_STATE ||
+            u.map_hash != van_unit_map_hash(u.map) || u.profile_hash != profile)
+            return VAN_UNIT_E_ABI;
+        if (!unit_valid(u)) return VAN_UNIT_E_INVALID;
+    }
+    auto reg = std::unique_ptr<UnitReg>(new (std::nothrow) UnitReg);
+    if (!reg) return VAN_UNIT_E_INVALID;
+    for (size_t i = 0; i < n; ++i) {
+        auto r = std::unique_ptr<UnitRec>(new (std::nothrow) UnitRec);
+        if (!r) return VAN_UNIT_E_INVALID;
+        r->u = units[i];
+        reg->units.push_back(std::move(r));
+    }
+    std::lock_guard<EngineMutex> lock(e->mu);
+    std::lock_guard<std::mutex> aux(e->aux_mu);
+    const int fixed = e->rgn_map.load(std::memory_order_relaxed);
+    if (fixed >= 0 && uint32_t(fixed) != map) return VAN_UNIT_E_ABI;
+    if (fixed < 0) {
+        e->rgn_map.store(int(map), std::memory_order_release);
+        for (van_cpu* c : e->cpus) rgn_fill_tails(e, &c->a);
+    }
+    reg->handle = e->next_unit_handle++;
+    for (auto& r : reg->units) {
+        r->handle = reg->handle;
+        e->rgn_index.insert({r->u.index, r.get()});
+    }
+    *handle = reg->handle;
+    e->rgn_live.fetch_add(n, std::memory_order_release);
+    e->rgn_gen.fetch_add(1, std::memory_order_release);
+    e->rgn_regs.push_back(std::move(reg));
+    return 0;
 }
 
 void van_engine_unregister_units(van_engine* e, uint64_t handle) {
-    (void)e;
-    (void)handle;
+    if (!e || handle == 0) return;
+    std::unordered_set<const UnitRec*> gone;
+    {
+        std::lock_guard<std::mutex> aux(e->aux_mu);
+        UnitReg* reg = nullptr;
+        for (auto& r : e->rgn_regs)
+            if (r->handle == handle && r->live) reg = r.get();
+        if (!reg) return;
+        reg->live = false;
+        for (auto& r : reg->units) {
+            r->live = false;
+            gone.insert(r.get());
+            auto [it, end] = e->rgn_index.equal_range(r->u.index);
+            for (; it != end; ++it)
+                if (it->second == r.get()) {
+                    e->rgn_index.erase(it);
+                    break;
+                }
+        }
+        e->rgn_live.fetch_sub(reg->units.size(), std::memory_order_release);
+        // translations that looked a unit up before this point and are
+        // published after it are made again (acquire checks it)
+        e->rgn_gen.fetch_add(1, std::memory_order_release);
+    }
+    std::lock_guard<EngineMutex> lock(e->mu);
+    std::vector<Binding*> victims;
+    for (van_aspace* as : e->spaces)
+        for (auto& [va, b] : as->bindings)
+            if (gone.count(b->unit)) victims.push_back(b);
+    for (Binding* b : victims) rgn_kill(e, b);
+    free_dead(e);
 }
 
 uint64_t van_unit_map_hash(uint32_t map) {
