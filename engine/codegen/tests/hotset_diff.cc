@@ -6,14 +6,20 @@
 // blocks' content hashes, and generated with both register maps from all of
 // the set's block starts in it. The unit is registered with an engine of its
 // own; from the page's block starts (the hottest first, at most --starts),
-// with register states drawn per run (pointers into a data window and a
-// stack, small and random values), the page runs on that engine and on one
-// without units, warm and with the TLBs dropped first. Other pages are not
-// mapped, so a run ends where it leaves the page (an instruction abort), at a
-// fault, an exception or the budget. Every run must end with the same exit
-// and state; runs ending at the budget on the gadgets are counted, not
-// compared. Reports coverage, code size and host instructions per guest
-// instruction, weighted by the hot set's counts, per map.
+// with register states drawn per run (mostly pointers into a data window and
+// a stack, some small and random values; half of the windows' doublewords
+// point into them), the page runs on that engine and on one without units,
+// warm and with the TLBs dropped first. The pages the code's ADR, ADRP and
+// literal loads name are mapped as data like the windows. A gadget run that
+// ends at a translation fault maps the page and runs again (a data page like
+// the windows; a code page from the hot page's file at the same distance, so
+// calls run their callees on gadgets and return), up to kLazyMax pages per
+// hot page; a run ends at a fault on a page that cannot be mapped, an
+// exception or the budget. Every run must end with the same exit and state,
+// and a run from a covered word must enter the unit; runs ending at the
+// budget on the gadgets are counted, not compared. Reports coverage,
+// code size, host instructions per guest instruction (weighted by the hot
+// set's counts), and the compared runs' lengths and ends, per map.
 //
 //   hotset_diff --hotset FILE --root DIR [--map pinned|state|both] [--states K] [--starts N]
 //               [--shard I --shards N] [--max-pages N] [--min-share F] [--verbose]
@@ -42,6 +48,9 @@ constexpr uint64_t kCodeVa = 0x10000000;
 constexpr uint64_t kDataVa = 0x20000000, kDataSize = 64 * 1024;
 constexpr uint64_t kStackVa = 0x30000000, kStackSize = 32 * 1024;
 constexpr uint64_t kBudget = 20000;
+constexpr size_t kPcrelMax = 32;               // pages named by the code's pc-relative forms
+constexpr size_t kLazyMax = 256;               // pages mapped after a fault, per hot page
+constexpr size_t kExtraMax = kPcrelMax + kLazyMax;
 
 struct Rng {
     uint64_t s;
@@ -54,9 +63,36 @@ struct Rng {
     uint64_t below(uint64_t n) { return next() % n; }
 };
 
+// The pages outside the code page that its ADR, ADRP and literal loads
+// name (at most kPcrelMax).
+std::vector<uint64_t> pcrel_pages(const uint32_t* w) {
+    std::vector<uint64_t> v;
+    for (uint32_t i = 0; i < 1024; ++i) {
+        const uint64_t pc = kCodeVa + 4ull * i;
+        uint64_t t = 0;
+        if ((w[i] & 0x1F000000u) == 0x10000000u) {  // ADR, ADRP
+            const int64_t imm = int64_t(uint64_t(((w[i] >> 5) & 0x7FFFF) << 2 | ((w[i] >> 29) & 3)) << 43) >> 43;
+            t = (w[i] & 0x80000000u) ? (pc & ~0xFFFull) + uint64_t(imm << 12) : pc + uint64_t(imm);
+        } else if ((w[i] & 0x3B000000u) == 0x18000000u) {  // LDR (literal), LDRSW, PRFM, SIMD&FP
+            t = pc + uint64_t(int64_t(uint64_t((w[i] >> 5) & 0x7FFFF) << 45) >> 43);
+        } else {
+            continue;
+        }
+        t &= ~0xFFFull;
+        if (t == kCodeVa || (t >= kDataVa && t < kDataVa + kDataSize) || (t >= kStackVa && t < kStackVa + kStackSize))
+            continue;
+        if (std::find(v.begin(), v.end(), t) == v.end() && v.size() < kPcrelMax) v.push_back(t);
+    }
+    return v;
+}
+
 // ---- the address space of one page: the same VAs and host memory for both engines ----
 alignas(4096) uint8_t g_code[4096];
 std::vector<uint8_t> g_data(kDataSize), g_stack(kStackSize);
+alignas(4096) uint8_t g_extra[kExtraMax][4096];  // host memory of the extra pages (stable)
+uint64_t g_extra_va[kExtraMax];
+bool g_extra_code[kExtraMax];  // a code page of the hot page's file (else data)
+size_t g_nextra = 0;
 
 int provider(void*, uint64_t va, uint32_t, van_page* out) {
     if (va == kCodeVa) {
@@ -64,6 +100,12 @@ int provider(void*, uint64_t va, uint32_t, van_page* out) {
         out->prot = VAN_PROT_READ | VAN_PROT_EXEC;
         return 0;
     }
+    for (size_t i = 0; i < g_nextra; ++i)
+        if (va == g_extra_va[i]) {
+            out->host = g_extra[i];
+            out->prot = g_extra_code[i] ? VAN_PROT_READ | VAN_PROT_EXEC : VAN_PROT_READ | VAN_PROT_WRITE;
+            return 0;
+        }
     if (va >= kDataVa && va < kDataVa + kDataSize) {
         out->host = g_data.data() + (va - kDataVa);
         out->prot = VAN_PROT_READ | VAN_PROT_WRITE;
@@ -97,20 +139,79 @@ struct Outcome {
     van_cpu_state st;
     van_exit ex{};
     uint32_t kind = 0;
-    std::vector<uint8_t> data, stack;
+    uint64_t charged = 0, enters = 0;
+    std::vector<uint8_t> data, stack, extra;
 };
 
 Outcome run(Eng& g, const van_cpu_state& init, const std::vector<uint8_t>& d0, const std::vector<uint8_t>& s0,
-            bool cold) {
+            const std::vector<uint8_t>& e0, bool cold) {
     Outcome o;
     o.st = init;
     g_data = d0;
     g_stack = s0;
+    for (size_t i = 0; i < g_nextra; ++i)
+        if (!g_extra_code[i]) std::memcpy(g_extra[i], e0.data() + 4096 * i, 4096);
     if (cold) van_cpu_flush_tlb(g.cpu);
+    van_stats before{}, after{};
+    van_cpu_get_stats(g.cpu, &before);
     o.kind = van_run(g.cpu, &o.st, kBudget, &o.ex);
+    van_cpu_get_stats(g.cpu, &after);
+    o.charged = after.insns_entered - before.insns_entered;
+    o.enters = after.rgn_enters - before.rgn_enters;
     o.data = g_data;
     o.stack = g_stack;
+    o.extra.resize(4096 * g_nextra);
+    for (size_t i = 0; i < g_nextra; ++i) std::memcpy(o.extra.data() + 4096 * i, g_extra[i], 4096);
     return o;
+}
+
+// Fills a window: half of its doublewords point into the data window or the
+// stack (8-aligned), the rest are random.
+void fill(Rng& rng, uint8_t* v, size_t n) {
+    for (size_t i = 0; i + 8 <= n; i += 8) {
+        const uint64_t c = rng.below(4);
+        const uint64_t x = c == 0   ? kDataVa + (rng.below(kDataSize - 1024) & ~7ull)
+                           : c == 1 ? kStackVa + (rng.below(kStackSize - 1024) & ~7ull)
+                                    : rng.next();
+        std::memcpy(v + i, &x, 8);
+    }
+}
+void fill(Rng& rng, std::vector<uint8_t>& v) { fill(rng, v.data(), v.size()); }
+// The extra data pages' contents (code pages keep their file's bytes).
+void fill_extra(Rng& rng, std::vector<uint8_t>& e0) {
+    for (size_t i = 0; i < g_nextra; ++i)
+        if (!g_extra_code[i]) fill(rng, e0.data() + 4096 * i, 4096);
+}
+
+// After a gadget run ended at translation fault ex, maps its page (data like
+// the windows; code from the hot page's file at the same distance); false
+// when it cannot (mapped already, out of slots, not in the file).
+bool map_faulted(const van::hotset_pages::Set& set, const van::hotset_pages::Page& pg, const char* root,
+                 const van_exit& ex, size_t lazy_base, Rng& rng, std::vector<uint8_t>& e0) {
+    if (ex.fault != VAN_FAULT_TRANSLATION || g_nextra >= lazy_base + kLazyMax || g_nextra >= kExtraMax) return false;
+    const bool code = ex.access == VAN_ACCESS_EXEC;
+    const uint64_t va = (code ? ex.fault_addr : ex.fault_addr & ((1ull << 56) - 1)) & ~0xFFFull;
+    if (va == kCodeVa || (va >= kDataVa && va < kDataVa + kDataSize) || (va >= kStackVa && va < kStackVa + kStackSize))
+        return false;
+    for (size_t i = 0; i < g_nextra; ++i)
+        if (g_extra_va[i] == va) return false;
+    const size_t i = g_nextra;
+    e0.resize(4096 * (i + 1));
+    if (code) {
+        const int64_t d = int64_t(va - kCodeVa);
+        if (int64_t(pg.offset) + d < 0 || !van::hotset_pages::read_page(set, pg.file, pg.offset + uint64_t(d), root,
+                                                                      g_extra[i])) {
+            e0.resize(4096 * i);
+            return false;
+        }
+        std::memcpy(e0.data() + 4096 * i, g_extra[i], 4096);
+    } else {
+        fill(rng, e0.data() + 4096 * i, 4096);
+    }
+    g_extra_va[i] = va;
+    g_extra_code[i] = code;
+    g_nextra = i + 1;
+    return true;
 }
 
 std::string compare(const Outcome& a, const Outcome& b) {
@@ -136,6 +237,7 @@ std::string compare(const Outcome& a, const Outcome& b) {
     if (a.st.tpidr_el0 != b.st.tpidr_el0) return "tpidr differs";
     if (a.data != b.data) return "data window differs";
     if (a.stack != b.stack) return "stack differs";
+    if (a.extra != b.extra) return "a pc-relative page differs";
     return {};
 }
 
@@ -143,8 +245,17 @@ struct MapTotals {
     uint64_t units = 0, reached = 0, covered = 0, code_bytes = 0, hot = 0, cold = 0, merged = 0;
     double w_cov = 0, w_host = 0;
     uint64_t runs = 0, mismatches = 0, budget = 0, enters = 0, exits = 0, steps = 0, polls = 0, fills = 0;
+    uint64_t covered_starts = 0, not_entered = 0;
     uint64_t by_class[VAN_CODEGEN_CLASSES] = {};
+    // compared runs by the gadgets' charged instructions (<= 1, 4, 16, 64, 256, 1024, 4096, more) and by
+    // their end: leaving the page, a data fault, SVC, another exit
+    uint64_t len[8] = {}, leave = 0, dfault = 0, svc = 0, other = 0;
 };
+int len_bucket(uint64_t n) {
+    int b = 0;
+    for (uint64_t lim = 1; b < 7 && n > lim; lim *= 4) ++b;
+    return b;
+}
 
 }  // namespace
 
@@ -201,8 +312,8 @@ int main(int argc, char** argv) {
     std::map<std::string, double> uncovered;  // form -> weight (pinned map)
     Eng ref;
     Rng rng{0x9e3779b97f4a7c15ull ^ (shard * 0x1000193)};
-    std::vector<uint8_t> data0(kDataSize), stack0(kStackSize);
-    uint64_t done = 0;
+    std::vector<uint8_t> data0(kDataSize), stack0(kStackSize), extra0;
+    uint64_t done = 0, extra_pages = 0, lazy_pages = 0;
     for (size_t pi = 0; pi < set.pages.size() && done < max_pages; ++pi) {
         if (pi % shards != shard) continue;
         ++done;
@@ -215,9 +326,20 @@ int main(int argc, char** argv) {
         }
         static const bool trace = std::getenv("VAN_HOTSET_TRACE") != nullptr;
         if (trace) std::fprintf(stderr, "page %s+0x%" PRIx64 "\n", name.c_str(), pg.offset);
-        van_engine_invalidate_code(ref.e, g_code, sizeof g_code);
-        van_aspace_invalidate_all(ref.as);
         const uint32_t* words = reinterpret_cast<const uint32_t*>(g_code);
+        // the reference's translations of the last page's code pages go with
+        // them (their host pages are reused)
+        for (size_t i = 0; i < g_nextra; ++i)
+            if (g_extra_code[i]) van_engine_invalidate_code(ref.e, g_extra[i], 4096);
+        const std::vector<uint64_t> extra = pcrel_pages(words);
+        g_nextra = extra.size();
+        const size_t lazy_base = g_nextra;
+        std::copy(extra.begin(), extra.end(), g_extra_va);
+        std::fill(g_extra_code, g_extra_code + kExtraMax, false);
+        extra_pages += g_nextra;
+        extra0.resize(4096 * g_nextra);
+        van_engine_invalidate_code(ref.e, g_code, sizeof g_code);
+        van_aspace_invalidate_all(ref.as);  // and its TLBs: the extra pages changed
         ++npages;
         w_pages += pg.weight;
         for (size_t mi = 0; mi < map_list.size(); ++mi) {
@@ -281,15 +403,16 @@ int main(int argc, char** argv) {
                     const size_t ns = std::min<size_t>(hints.size(), starts_max);
                     for (size_t h = 0; h < ns; ++h) {
                         for (uint64_t k = 0; k < states; ++k) {
-                            for (auto& b : data0) b = uint8_t(rng.next());
-                            for (auto& b : stack0) b = uint8_t(rng.next());
+                            fill(rng, data0);
+                            fill(rng, stack0);
+                            fill_extra(rng, extra0);
                             van_cpu_state s0;
                             van_cpu_state_init(&s0);
                             for (int r = 0; r < 31; ++r) {
                                 const uint64_t c = rng.below(10);
-                                s0.x[r] = c < 4 ? kDataVa + (rng.below(kDataSize - 1024) & ~7ull)
-                                          : c < 6 ? kStackVa + (rng.below(kStackSize - 1024) & ~7ull)
-                                          : c < 8 ? rng.below(64) : rng.next();
+                                s0.x[r] = c < 5 ? kDataVa + (rng.below(kDataSize - 1024) & ~7ull)
+                                          : c < 7 ? kStackVa + (rng.below(kStackSize - 1024) & ~7ull)
+                                          : c < 9 ? rng.below(64) : rng.next();
                             }
                             s0.sp = kStackVa + kStackSize / 2 - 16 * rng.below(64);
                             s0.pc = kCodeVa + 4ull * hints[h];
@@ -299,20 +422,42 @@ int main(int argc, char** argv) {
                                 v[0] = rng.next();
                                 v[1] = rng.next();
                             }
+                            const bool covered = van_codegen_word_state(u, hints[h]) == 2;
                             for (int cold = 0; cold < 2; ++cold) {
-                                const Outcome a = run(ref, s0, data0, stack0, cold);
+                                Outcome a = run(ref, s0, data0, stack0, extra0, cold);
+                                // the page it faulted on mapped, again (the mapping only grows within a hot
+                                // page, so nothing either engine holds goes stale)
+                                while (a.kind == VAN_EXIT_PAGE_FAULT &&
+                                       map_faulted(set, pg, root, a.ex, lazy_base, rng, extra0)) {
+                                    ++lazy_pages;
+                                    a = run(ref, s0, data0, stack0, extra0, cold);
+                                }
                                 if (a.kind == VAN_EXIT_BUDGET) {
                                     ++T.budget;
                                     continue;
                                 }
-                                const Outcome b = run(ue, s0, data0, stack0, cold);
+                                const Outcome b = run(ue, s0, data0, stack0, extra0, cold);
                                 ++T.runs;
+                                T.len[len_bucket(a.charged)]++;
+                                if (a.kind == VAN_EXIT_PAGE_FAULT && a.ex.access == VAN_ACCESS_EXEC) ++T.leave;
+                                else if (a.kind == VAN_EXIT_PAGE_FAULT) ++T.dfault;
+                                else if (a.kind == VAN_EXIT_SYSCALL) ++T.svc;
+                                else ++T.other;
                                 const std::string why = compare(a, b);
                                 if (!why.empty()) {
                                     ++T.mismatches;
                                     if (T.mismatches <= 20 || verbose)
                                         std::fprintf(stderr, "MISMATCH %s+0x%" PRIx64 " word %u map %u cold %d: %s\n",
                                                      name.c_str(), pg.offset, hints[h], map, cold, why.c_str());
+                                }
+                                if (covered) {
+                                    ++T.covered_starts;
+                                    if (b.enters == 0) {
+                                        ++T.not_entered;
+                                        if (T.not_entered <= 20 || verbose)
+                                            std::fprintf(stderr, "NOT ENTERED %s+0x%" PRIx64 " word %u map %u cold %d\n",
+                                                         name.c_str(), pg.offset, hints[h], map, cold);
+                                    }
                                 }
                             }
                         }
@@ -345,14 +490,27 @@ int main(int argc, char** argv) {
                     T.w_host, T.runs, T.budget, T.mismatches, T.enters, T.exits, T.steps, T.polls, T.fills);
         for (int c = 0; c < VAN_CODEGEN_CLASSES; ++c) std::printf("%s%" PRIu64, c ? "," : "", T.by_class[c]);
         std::printf("\n");
+        std::printf("RUNS %s covered_starts=%" PRIu64 " not_entered=%" PRIu64 " leave=%" PRIu64 " data_fault=%" PRIu64
+                    " svc=%" PRIu64 " other=%" PRIu64 " charged<=1,4,16,64,256,1024,4096,more=",
+                    names[m], T.covered_starts, T.not_entered, T.leave, T.dfault, T.svc, T.other);
+        for (int b = 0; b < 8; ++b) std::printf("%s%" PRIu64, b ? "," : "", T.len[b]);
+        std::printf("\n");
     }
     std::printf("TOTAL pages=%" PRIu64 " pages_bad=%" PRIu64 " blocks_bad=%" PRIu64 " gen_failed=%" PRIu64
-                " reg_failed=%" PRIu64 " w_total=%.0f w_all=%.0f\n",
-                npages, pages_bad, words_bad, gen_failed, reg_failed, set.weight_files, set.weight_all);
+                " reg_failed=%" PRIu64 " pcrel_pages=%" PRIu64 " faulted_pages=%" PRIu64 " w_total=%.0f w_all=%.0f\n",
+                npages, pages_bad, words_bad, gen_failed, reg_failed, extra_pages, lazy_pages, set.weight_files,
+                set.weight_all);
     std::vector<std::pair<double, std::string>> unc;
     for (auto& x : uncovered) unc.push_back({x.second, x.first});
     std::sort(unc.rbegin(), unc.rend());
     for (size_t k = 0; k < unc.size() && k < 60; ++k) std::printf("UNCOVERED %s %.0f\n", unc[k].second.c_str(), unc[k].first);
-    const uint64_t bad = mt[0].mismatches + mt[1].mismatches + gen_failed + reg_failed;
+    // a map whose units ran from covered words and never entered one ran no unit code at all
+    uint64_t bad = mt[0].mismatches + mt[1].mismatches + gen_failed + reg_failed + mt[0].not_entered +
+                   mt[1].not_entered;
+    for (const MapTotals& T : mt)
+        if (T.units && T.runs && T.enters == 0) {
+            std::fprintf(stderr, "no unit code ran\n");
+            ++bad;
+        }
     return bad ? 1 : 0;
 }
