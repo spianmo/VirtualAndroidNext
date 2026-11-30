@@ -19,6 +19,14 @@
 #include "guest.h"
 #include "internal.h"
 
+#if defined(__SANITIZE_THREAD__)
+#define VAN_TEST_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define VAN_TEST_TSAN 1
+#endif
+#endif
+
 extern "C" {
 extern const uint8_t rgnu_a[], rgnu_a_end[], rgnu_b[], rgnu_b_end[], rgnu_c[], rgnu_c_end[];
 extern const uint8_t rgnu_s[], rgnu_s_end[];
@@ -485,6 +493,12 @@ void on_signal(int) { van_cpu_post(g_sig_cpu, VAN_PENDING_KICK); }
 // An interrupt arriving as a signal on the vCPU's thread while it loops in a
 // unit (the handler runs on the host stack below van_enter's frame).
 TEST(rgn_signal_in_loop) {
+#if defined(VAN_TEST_TSAN)
+    // ThreadSanitizer holds a signal back until its thread makes an
+    // instrumented call, which a vCPU looping in unit code never does.
+    std::printf("rgn_signal_in_loop: not under ThreadSanitizer (it defers signals)\n");
+    return;
+#endif
     World u(true);
     struct sigaction sa{}, old{};
     sa.sa_handler = on_signal;
