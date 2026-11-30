@@ -95,21 +95,31 @@ def main() -> int:
     raw = run([args.objdump, "-d", f"--mattr={FEATURES}", str(obj)])
     got = []
     for line in raw.splitlines():
-        m = re.match(r"^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2} ){4})", line)
+        # the raw word as four bytes (ELF: "20 7e 5f 08") or one word (Mach-O: "085f7e20")
+        m = re.match(r"^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2} ){4}|[0-9a-f]{8}\s)", line)
         if m:
-            b = bytes(int(x, 16) for x in m.group(1).split())
-            got.append(struct.unpack("<I", b)[0])
+            f = m.group(1).split()
+            if len(f) == 4:
+                got.append(struct.unpack("<I", bytes(int(x, 16) for x in f))[0])
+            else:
+                got.append(int(f[0], 16))
     if len(got) != len(items):
         print(f"reassembled {len(got)} words for {len(items)} instructions", file=sys.stderr)
         return 1
+    # A word that assembles back to another encoding must be an equivalent
+    # one: a guest instruction renamed (the generator keeps the guest's
+    # encoding, which may be non-canonical, e.g. a logical immediate's
+    # ignored immr bits) disassembles to the same text.
+    other = [(w, t, g) for (w, t), g in zip(items, got) if w != g]
+    again = disassemble([g for _, _, g in other], scratch, args.cc, args.objdump, "again") if other else {}
     mism = 0
-    for (w, t), g in zip(items, got):
-        if w != g:
+    for k, (w, t, g) in enumerate(other):
+        if again.get(k, "") != t:
             mism += 1
             if mism <= 20:
-                print(f"round trip: {w:08x} '{t}' assembles to {g:08x}", file=sys.stderr)
-    print(f"codegen-llvm: {len(words)} words, {len(items)} distinct non-PC-relative instructions round-tripped, "
-          f"{bad} undecodable or x18, {mism} round-trip mismatches")
+                print(f"round trip: {w:08x} '{t}' assembles to {g:08x} '{again.get(k, '')}'", file=sys.stderr)
+    print(f"codegen-llvm: {len(words)} words, {len(items)} distinct non-PC-relative instructions round-tripped "
+          f"({len(other) - mism} to an equivalent encoding), {bad} undecodable or x18, {mism} round-trip mismatches")
     return 1 if bad or mism else 0
 
 

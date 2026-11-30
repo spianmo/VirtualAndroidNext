@@ -31,6 +31,29 @@ if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
     van_add_test(NAME engine-unit-diff SUITE unit TIMEOUT 900
         COMMAND engine_unit_diff --cases 150 --seed 1)
 
+    # Generated code through LLVM's disassembler and assembler (an llvm-objdump:
+    # Xcode's objdump is one).
+    add_executable(codegen_unit_dump unit_dump.cc)
+    target_link_libraries(codegen_unit_dump PRIVATE van_codegen van_engine_internal)
+    van_target_defaults(codegen_unit_dump)
+    find_program(VAN_CODEGEN_OBJDUMP NAMES llvm-objdump llvm-objdump-20 llvm-objdump-19 llvm-objdump-18)
+    set(codegen_objdump "${VAN_CODEGEN_OBJDUMP}")
+    if(NOT codegen_objdump AND CMAKE_OBJDUMP)
+        execute_process(COMMAND "${CMAKE_OBJDUMP}" --version OUTPUT_VARIABLE objdump_version
+                        ERROR_QUIET INPUT_FILE /dev/null)
+        if(objdump_version MATCHES "LLVM")
+            set(codegen_objdump "${CMAKE_OBJDUMP}")
+        endif()
+    endif()
+    if(codegen_objdump)
+        van_add_python_test(NAME codegen-llvm SUITE tooling TIMEOUT 600
+            SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_units.py"
+            ARGS --dump "$<TARGET_FILE:codegen_unit_dump>" --cc "${CMAKE_C_COMPILER}"
+                 --objdump "${codegen_objdump}")
+    else()
+        message(STATUS "codegen-llvm: skipped, no llvm-objdump found")
+    endif()
+
     # The hot set's pages from a guest root (an API image's files), both maps,
     # against the gadgets; needs both cache paths (the build server has them).
     add_executable(codegen_hotset_diff hotset_diff.cc)
