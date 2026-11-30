@@ -109,6 +109,20 @@ inline bool read(const char* path, double share, Set* s) {
     return true;
 }
 
+// The 4096 bytes at offset of file (an id of s.files) from root, zero-filled
+// past its end; false when the file cannot be read or the page is past it.
+inline bool read_page(const Set& s, uint64_t file, uint64_t offset, const char* root, uint8_t page[4096]) {
+    auto it = s.files.find(file);
+    if (it == s.files.end()) return false;
+    const std::string path = std::string(root) + it->second;
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    std::memset(page, 0, 4096);
+    const ssize_t got = pread(fd, page, 4096, off_t(offset));
+    close(fd);
+    return got > 0;
+}
+
 // The page's 4096 bytes from root, and its block starts (hottest first)
 // whose words match their content hash; *mismatched counts the others.
 // False when the file cannot be read.

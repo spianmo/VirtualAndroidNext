@@ -10,6 +10,7 @@
 #   codegen-tier   the units tier from a page-set file (unit)
 #   engine-unit-diff  generated units registered with the engine against its gadgets (unit)
 #   codegen-llvm   generated code through llvm-objdump and the assembler (tooling)
+#   codegen-unit-pages  van_unit_pages on a synthetic guest root, with and without --copies (tooling)
 #   codegen-hotset-diff  the pages of a hot set from a guest root (integration)
 
 add_executable(codegen_unit_tests test_codegen.cc test_encoder.cc test_lowering.cc)
@@ -64,6 +65,11 @@ if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
     else()
         message(STATUS "codegen-llvm: skipped, no llvm-objdump found")
     endif()
+
+    # van_unit_pages on a synthetic guest root and hot set (--copies).
+    van_add_python_test(NAME codegen-unit-pages SUITE tooling TIMEOUT 120
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_unit_pages.py"
+        ARGS --tool "$<TARGET_FILE:van_unit_pages>")
 
     # The hot set's pages from a guest root (an API image's files), both maps,
     # against the gadgets; needs both cache paths (the build server has them).

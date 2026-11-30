@@ -102,11 +102,19 @@ image bytes: it stays out of the repository (generate it from the image's
 own files).
 
 ```sh
-van_unit_pages --hotset <hot set> --root <guest root> --out <file> [--share 0.999]
+van_unit_pages --hotset <hot set> --root <guest root> --out <file> [--share 0.999] \
+    [--copies <name>:<first>:<n>:<stride>]...
 ```
 
 writes the pages that hold the hot set's hottest `share` of executed words
-(entries x words) with their block starts. `van_codegen_tier_load(engine,
+(entries x words) with their block starts. `--copies` names code a file holds
+in `n` copies `stride` bytes apart from `first` (hex, page multiples), of
+which a run uses one: a page of the set inside them brings the same page of
+every other copy with its hints, after the set's own pages. ART's libart has
+four copies of nterp's handlers and a boot uses one of them, so a profile
+sees only that one (for API 37.0's libart: `libart.so:718000:4:5000`, from
+the symbols `artNterpAsmInstructionStart` and `nterp1_op_nop`..`nterp3_op_nop`
+of its MiniDebugInfo). `van_codegen_tier_load(engine,
 file, map, ...)` generates and registers their units (Mac and Linux only);
 the freestanding kernel's host does it with `engine_units = <file>`
 (`runtime/README.md`).
@@ -119,6 +127,7 @@ the freestanding kernel's host does it with `engine_units = <file>`
 | `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
 | `codegen-tier` | unit | the units tier from a page-set file (both maps): a page's unit registered and entered with the gadgets' result, a page whose words differ from its recorded index counted and skipped, a file cut short, another magic and a missing file refused |
 | `engine-unit-diff` | unit | units registered with the engine against an engine without units over engine-native-diff's classes and four of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `edgerun`: merged runs whose window holds a page edge, every page mapped, which must leave through no X2 before the case's end; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words with the case's budget and an unlimited one (a `BUDGET` exit then fails), in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
+| `codegen-unit-pages` | tooling | `van_unit_pages` on a synthetic guest root: the hot pages with their block starts as hints, a block whose words differ counted and left out, `--copies` adding the same page of every other copy after the set's own (none twice), bad `--copies` values refused |
 | `codegen-llvm` | tooling | the code of units of random pages (both maps, with and without merging) through llvm-objdump: every word decodes with the profile's features, none names x18, every non-PC-relative instruction assembles back to its word or, for a renamed guest encoding, an equivalent one |
 | `codegen-hotset-diff` | integration | with `VAN_CODEGEN_HOTSET` and `VAN_CODEGEN_ROOT` (a hot set and the guest root its words match): every page of the set's hottest 99.9 %, generated with both maps from its block starts and registered with an engine of its own, against the gadgets from random states (warm and cold TLBs); weighted coverage, code size and host instructions per guest instruction |
 
