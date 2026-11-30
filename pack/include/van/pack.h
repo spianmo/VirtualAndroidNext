@@ -61,9 +61,10 @@ typedef struct van_pack_sign_options {
     uint32_t reserve;       /* the signature's space; 0: what it needs */
 } van_pack_sign_options;
 
-/* Signs the thin arm64 Mach-O image in *image (replaced by the signed one).
- * identity NULL: ad hoc. A signature by an Apple Development certificate
- * carries the Apple WWDR G3 intermediate and Apple Root CA. */
+/* Signs the thin arm64 Mach-O dylib or bundle in *image (replaced by the
+ * signed one). identity NULL: ad hoc. An identity's signature carries the
+ * Apple WWDR G3 intermediate and Apple Root CA; a certificate whose issuer is
+ * not one of them (van_pack_certificate_apple_chain 0) is refused. */
 int van_pack_sign(van_pack_bytes *image, const van_pack_sign_options *options, const van_pack_identity *identity,
                   char *error, size_t error_len);
 
@@ -109,7 +110,8 @@ int64_t van_pack_certificate_not_after(const van_pack_certificate *cert);
 void van_pack_certificate_sha256(const van_pack_certificate *cert, uint8_t out[32]);
 /* the RSA key's modulus in bits; 0: not RSA */
 uint32_t van_pack_certificate_rsa_bits(const van_pack_certificate *cert);
-/* 1 when the bundled Apple chain (WWDR G3, Apple Root CA) issued it */
+/* 1 when its issuer's name is a bundled Apple CA's (WWDR G3, then Apple Root
+ * CA): names only, the certificate's signature is not verified */
 int van_pack_certificate_apple_chain(const van_pack_certificate *cert);
 
 /* ---- provisioning profiles ------------------------------------------------------- */

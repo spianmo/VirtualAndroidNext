@@ -51,8 +51,10 @@ fixup:
 
 ## The code signature
 
-`sign::sign_macho` (C: `van_pack_sign`) signs a thin arm64 image in place,
-as `codesign` does: it appends `LC_CODE_SIGNATURE` when there is none, puts
+`sign::sign_macho` (C: `van_pack_sign`) signs a thin arm64 `MH_DYLIB` or
+`MH_BUNDLE` in place, as `codesign` does (a main executable, which
+`codesign` gives the executable segment flag `CS_EXECSEG_MAIN_BINARY`, is
+refused): it appends `LC_CODE_SIGNATURE` when there is none, puts
 the signature at the end of `__LINKEDIT` (16-byte aligned), sets
 `__LINKEDIT`'s file size and its 16 KiB-rounded memory size, and zero-pads
 the reserved space (default: exactly what the signature needs, rounded to
@@ -66,7 +68,7 @@ signature. The SuperBlob:
   segment (`__TEXT`'s offset and size, flags 0 for a dylib); flags 0x2 for
   ad hoc, 0 for an identity.
 - Requirements: ad hoc and test identities none (`fade0c01`, count 0); a
-  leaf issued by Apple's WWDR G3 gets Xcode's designated requirement
+  leaf whose issuer is Apple's WWDR G3 gets Xcode's designated requirement
   `identifier "<id>" and anchor apple generic and certificate leaf[subject.CN]
   = "<CN>" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */`,
   nested to the right as `codesign` encodes it (`csreq -b` nests the same
@@ -74,7 +76,9 @@ signature. The SuperBlob:
 - CMS (`fade0b01`): empty for ad hoc; for an identity a DER SignedData,
   detached, digest SHA-256, the certificates leaf plus chain in DER order
   (by default Apple's WWDR G3 intermediate and Apple Root CA, matched by the
-  leaf's issuer; a caller may give another chain), one SignerInfo by issuer
+  leaf's issuer name, no signature verified; a leaf whose issuer is neither
+  is refused, so no signature carries a Team ID without its chain; a C++
+  caller, `van-pack sign --chain`, may give another chain), one SignerInfo by issuer
   and serial with the signed attributes content type, signing time
   (UTCTime), message digest (SHA-256 of the CodeDirectory),
   1.2.840.113635.100.9.2 (SHA-256 and the full CDHash) and

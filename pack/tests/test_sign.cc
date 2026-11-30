@@ -176,6 +176,24 @@ TEST(sign, reserve_and_page_size)
     CHECK(!sign::sign_macho(none, o, nullptr, error));
 }
 
+TEST(sign, dylibs_and_bundles_only)
+{
+    // codesign gives a main executable's executable segment the flag
+    // CS_EXECSEG_MAIN_BINARY; pack signs what packs are, dylibs and bundles
+    Bytes base = probe_image(macho::Platform::iOS);
+    std::string error;
+    Bytes exe = base;
+    set_le32(exe.data() + 12, 2);   // MH_EXECUTE
+    CHECK(!sign::sign_macho(exe, options(), nullptr, error));
+    CHECK(error.find("not a dylib or bundle") != std::string::npos);
+    Bytes bundle = base;
+    set_le32(bundle.data() + 12, 8);   // MH_BUNDLE
+    CHECK_OK(sign::sign_macho(bundle, options(), nullptr, error), error);
+    sign::Signature sig;
+    CHECK_OK(sign::read_signature(bundle, sig, error), error);
+    CHECK_EQ(sig.exec_seg_flags, std::uint64_t(0));
+}
+
 TEST(sign, designated_requirement_as_codesign_encodes_it)
 {
     // designated => identifier "libvan_gfx" and anchor apple generic and
@@ -360,11 +378,20 @@ TEST(cms, refuses)
     id.certificate = Bytes{1, 2, 3};
     Bytes e = image;
     CHECK(!sign::sign_macho(e, options(), &id, error));
-    // a test identity's own chain: no Apple requirement
+    // a leaf whose issuer is no bundled Apple CA, without a chain of the
+    // caller's: refused (a Team ID without a chain to it never loads)
     spec.rsa = true;
+    spec.issuer = der::seq({der::set_of({der::seq({der::oid("2.5.4.3"), der::utf8("Not An Apple CA")})})});
+    id.certificate = test::make_certificate(spec);
+    id.chain.clear();
+    fake.size = 256;
+    Bytes g = image;
+    CHECK(!sign::sign_macho(g, options(), &id, error));
+    CHECK(error.find("not issued by a bundled Apple CA") != std::string::npos);
+    spec.issuer.clear();
+    // a test identity's own chain: no Apple requirement
     id.certificate = test::make_certificate(spec);
     id.chain = {test::make_certificate({})};
-    fake.size = 256;
     Bytes f = image;
     CHECK_OK(sign::sign_macho(f, options(), &id, error), error);
     sign::Signature sig;
@@ -412,6 +439,15 @@ TEST(capi, probe_sign_read)
     CHECK_EQ(calls, 1);
     CHECK_EQ(van_pack_signature_read(image.data, image.size, &info, error, sizeof error), 0);
     CHECK_EQ(info.flags, std::uint32_t(0));
+    CHECK_EQ(info.has_cms, 1);
+    // a leaf no bundled Apple CA issued: the C API (no chain parameter) refuses it
+    test::CertSpec other;
+    other.issuer = der::seq({der::set_of({der::seq({der::oid("2.5.4.3"), der::utf8("Not An Apple CA")})})});
+    Bytes other_leaf = test::make_certificate(other);
+    van_pack_identity other_id{other_leaf.data(), other_leaf.size(), fake_c_signer, &calls};
+    CHECK(van_pack_sign(&image, &o, &other_id, error, sizeof error) != 0);
+    CHECK(std::strstr(error, "not issued by a bundled Apple CA") != nullptr);
+    CHECK_EQ(van_pack_signature_read(image.data, image.size, &info, error, sizeof error), 0);   // unchanged
     CHECK_EQ(info.has_cms, 1);
     CHECK_EQ(van_pack_probe_expected(9, 8192, 1), probe_expected(9, 8192, 1));
     CHECK_EQ(van_pack_probe_magic(), PROBE_MAGIC);

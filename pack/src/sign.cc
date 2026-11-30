@@ -262,8 +262,10 @@ bool sign_macho(Bytes &image, const Options &options, const Identity *identity, 
     macho::Image info;
     if (!macho::parse(image, info, error))
         return false;
-    if (info.filetype != macho::FILE_DYLIB && info.filetype != 2 /* MH_EXECUTE */ && info.filetype != 8 /* MH_BUNDLE */) {
-        error = "signing: not a dylib, bundle or executable";
+    // a main executable would need CS_EXECSEG_MAIN_BINARY, as codesign sets
+    // it; packs are dylibs
+    if (info.filetype != macho::FILE_DYLIB && info.filetype != 8 /* MH_BUNDLE */) {
+        error = "signing: not a dylib or bundle";
         return false;
     }
     if (options.identifier.empty()) {
@@ -312,11 +314,17 @@ bool sign_macho(Bytes &image, const Options &options, const Identity *identity, 
             return false;
         }
         chain = identity->chain.empty() ? apple_chain(*leaf) : identity->chain;
+        // a leaf alone, with a Team ID, never loads: no signature without a chain
+        if (chain.empty()) {
+            error = "signing: the certificate is not issued by a bundled Apple CA (its issuer's name is none of "
+                    "theirs) and no chain was given";
+            return false;
+        }
         if (team.empty())
             team = leaf->subject.org_unit;
         // Apple's chain gets Xcode's designated requirement; another chain
         // (a test identity) none, as ad hoc
-        if (identity->chain.empty() && !chain.empty())
+        if (identity->chain.empty())
             requirements = apple_designated_requirement(options.identifier, leaf->subject.common_name);
     }
 

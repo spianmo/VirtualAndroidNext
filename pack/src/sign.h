@@ -63,9 +63,11 @@ struct Options {
     std::size_t reserve = 0;       // the signature's space; 0: what it needs
 };
 
-// Signs `image` in place: adds LC_CODE_SIGNATURE when it has none (there must
-// be 16 bytes free after the load commands), puts the signature at the end of
-// __LINKEDIT (16-byte aligned), sets __LINKEDIT's sizes. identity null: ad hoc.
+// Signs `image` (MH_DYLIB or MH_BUNDLE) in place: adds LC_CODE_SIGNATURE when
+// it has none (there must be 16 bytes free after the load commands), puts the
+// signature at the end of __LINKEDIT (16-byte aligned), sets __LINKEDIT's
+// sizes. identity null: ad hoc. An identity without a chain of the caller's
+// needs a leaf whose issuer is a bundled Apple CA (apple_chain), else fails.
 bool sign_macho(Bytes &image, const Options &options, const Identity *identity, std::string &error);
 
 // ---- pieces (the signer's and the tests') ---------------------------------------------
@@ -88,7 +90,8 @@ Bytes apple_designated_requirement(const std::string &identifier, const std::str
 // the cdhashes property list of attribute 1.2.840.113635.100.9.1
 std::string cdhashes_plist(const std::vector<Bytes> &truncated_cdhashes);
 // the leaf's issuers among the bundled Apple certificates (intermediate,
-// root); empty when the leaf is not issued by one of them
+// root), matched by name (issuer and subject DER; no signature is verified);
+// empty when the leaf's issuer is none of them
 std::vector<Bytes> apple_chain(const Certificate &leaf);
 
 struct CmsInput {
