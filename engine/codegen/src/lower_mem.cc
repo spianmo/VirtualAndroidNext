@@ -204,7 +204,14 @@ void spw_probe(Gen& g, Label start, Label access, uint32_t size, bool write, Rec
     const Label miss = a.label();
     a.ldp(true, kS30, kS17, kVcpu, VAN_RGN_VC_SPW_VA);
     a.sub_reg(true, kS30, kS16, kS30);
-    a.tbnz(kS30, 63, miss);
+    if (g.flags & 0x100u) {  // a unit too large for TBNZ's range to the cold stubs
+        const Label ok = a.label();
+        a.tbz(kS30, 63, ok);
+        a.b(miss);
+        a.bind(ok);
+    } else {
+        a.tbnz(kS30, 63, miss);
+    }
     if (size > 1) a.add_imm(true, kS30, kS30, size - 1);
     a.lsr(kS30, kS30, 12);
     a.cbnz(true, kS30, miss);

@@ -332,6 +332,9 @@ int main(int argc, char** argv) {
                 if (err != VAN_CODEGEN_E_EMPTY) {
                     std::fprintf(stderr, "GENERATION FAILED %s+0x%" PRIx64 " map %u: %d\n", fit->second.c_str(),
                                  key.off, map, err);
+                    std::fprintf(stderr, "  hints:");
+                    for (uint16_t h : hints) std::fprintf(stderr, " %u", h);
+                    std::fprintf(stderr, "\n");
                     ++gen_failed;
                 }
                 continue;
