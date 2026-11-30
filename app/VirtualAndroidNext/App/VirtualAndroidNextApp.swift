@@ -17,6 +17,8 @@ struct VirtualAndroidNextApp: App {
     init() {
 #if os(iOS) && DEBUG
         EmbeddedRuntimeCheck.runIfAsked()
+        // -VANNativeProbe YES: native-code packs' check (README.md, Native-code probe)
+        NativeProbe.runIfAsked()
 #endif
         // taps of Android's notifications (before the launch ends, so a tap
         // that launched the app reaches it); an earlier process's copies

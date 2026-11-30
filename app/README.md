@@ -35,6 +35,7 @@ Simplified Chinese and follows the system's language (Localization).
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestPauseDeviceUITests.swift` the iPhone's side of `scripts/device-pause-test.sh` (Android paused in the background); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
+| `VirtualAndroidNext/App/NativeProbe.swift`, `scripts/native-probe-inputs.sh` | the native-code probe (Debug, iPhone: Native-code probe) and the Mac's dylibs for it |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone; `HomeUITests`, `LibraryUITests`, `GuestFilesUITests`, `GuestKeyboardUITests` (The guest on the iPhone) |
 | `scripts/device-adb-network-test.sh` | ADB over the network on the connected iPhone with this Mac's adb as the computer (The guest on the iPhone) |
@@ -47,8 +48,11 @@ Simplified Chinese and follows the system's language (Localization).
 | `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
 | `scripts/check-key-table.py` | `app-key-table`: `GuestKeys.stock` is the virtio keyboard's list, and the host keys that are not text reach the Android keys qwerty2.kl gives their codes (only F4 reaches End Call, none the Home button) |
 
-The app depends on `images` only, through its C API
-(`images/include/van/images.h`, module `VanImages` from the xcframework).
+The app depends on `images` through its C API
+(`images/include/van/images.h`, module `VanImages` from the xcframework),
+and on the runtime through `VanVM.framework` (module `VanVM`: `van/vm.h`,
+and pack's `van/pack.h`, whose `van_pack_*` the framework exports: The
+guest's frameworks).
 `Images.swift` copies every string the library returns at once, serialises
 calls on a catalog handle, and runs installs and `prepare` off the main
 actor. The images profiles (`images/profiles/`) are bundled as the
@@ -445,16 +449,77 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   (BSD-3-Clause `LICENSE`, `COPYRIGHT`, `MIT-NOTICES`: the notice of each
   of its MIT-licensed files, `SOURCE`: the pin) for the libslirp in
   `VanVM.framework`. The app does not show them yet.
+- `VanVM.framework` also carries `pack/` (pack/README.md: the dylib writer,
+  the code signer, the certificate and profile readers) and exports its C
+  API (`van_pack_*`, module `VanVM`'s `van/pack.h`), which the app's
+  native-code packs use (Native-code probe).
 - `install-device.sh` builds in a fresh derived-data directory, requires
   `codesign --verify --deep --strict`, every embedded item signed by the
   app's team and every embedded binary's notices (`notices.py check`),
   installs with `tools/dev/ios-device` and with
   `--check-runtime` (Debug) launches the app with
   `-VANCheckEmbeddedRuntime YES`: it loads each framework and library on
-  the device, looks up one symbol of each and exits 0 when all are there.
+  the device, looks up one symbol of each (`VanVM`'s `van_vm_create` and
+  `van_pack_sign`) and exits 0 when all are there.
   `--no-entitlements` builds without the kernel memory entitlements, under
   the bundle id `<VAN_BUNDLE_ID>.noentitlements` (the guest cannot run
   there: docs/architecture.md, Darwin host on iOS).
+
+## Native-code probe
+
+Whether this app may run native code that it, or a Mac, signed (the plan for
+packs of generated host code: a sideloaded app may `dlopen` a dylib in its
+container that a certificate of its provisioning profile signed). A Debug
+build on an iPhone launched with `-VANNativeProbe YES` (without
+`-VANAutoStart`: it never touches the guest or its data) runs these steps,
+each a line of standard error and of `Documents/logs/native-probe.log`
+(appended) with its time, and exits 0 when every expectation held, else 1:
+
+1. The app's `embedded.mobileprovision` (pack's reader): the team's length
+   (never the team), the expiry and the days left, each developer
+   certificate's SHA-256 and expiry, `get-task-allow`.
+2. Every `Documents/native-probe/in/<name>.dylib` whose `<name>.json`
+   (`{"expect": "load", "seed": N, "text_size": N}`) says `load`: `dlopen`,
+   `dlsym` of `van_pack_probe` and `van_pack_probe_table`, a call, its result
+   against `van_pack_probe_expected` (pack/README.md, The probe dylib), with
+   the times of the `dlopen` and of the call.
+3. The identity: when `Documents/native-probe/identity.p12` and
+   `identity.pass` (its password, one line) exist, both are read and deleted
+   at once (whatever follows), the identity imported (`SecPKCS12Import`) and
+   stored in the app's keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`,
+   label `VirtualAndroidNext native-probe`, replacing an earlier one); then
+   the keychain's identity, if any: its certificate's SHA-256, RSA size and
+   expiry, whether the profile lists it, whether its team is the profile's,
+   whether Apple's WWDR G3 issued it, and until when packs it signs can load
+   (the earlier of its expiry and the profile's).
+4. The dylibs earlier launches generated
+   (`Library/Application Support/native-probe/`, which a reinstall over the
+   app keeps and a delete of the app removes), loaded and called as in 2.
+5. With an identity: a probe dylib of 16 KiB and one of 4 MiB of code
+   generated in the app (`van_pack_probe_dylib`), signed with pack and the
+   keychain's key (`van_pack_sign` with a `SecKeyCreateSignature` callback,
+   RSA PKCS#1 v1.5 SHA-256), read back, written to
+   `Library/Application Support/native-probe/` with their expectation (the
+   newest six kept), loaded and called as in 2, with the times of the build,
+   the signature and the write.
+6. Must be refused (`dlopen` fails, the process lives on): a probe signed in
+   the app with the identity's certificate and a throwaway key (when there is
+   an identity), one signed ad hoc, and every `Documents/native-probe/in`
+   dylib whose JSON says `refuse`.
+
+`-VANNativeProbeForget YES` deletes the probe's identity (identity,
+certificate and key of that label) from the keychain and the generated
+dylibs, logs it and exits. The log holds no password, certificate, name or
+Team ID (fingerprints and "matches" only). Release builds ignore both.
+
+`scripts/native-probe-inputs.sh --van-pack <host build>/pack/van-pack --out
+<dir>` makes the Mac's dylibs for `in/` (each with its JSON): `mac-team`
+(expect load; `codesign` with this Mac's Apple Development identity of
+`DEVELOPMENT_TEAM`, found at run time and never printed),
+`neg-throwaway-team` and `neg-throwaway-other` (expect refuse; pack with a
+throwaway CA and leaf made then, the leaf's OU the team or another),
+`neg-adhoc` (expect refuse; `codesign -s -`). They reach the app with
+`tools/dev/ios-device push <bundle id> <dir>/in Documents/native-probe/in`.
 
 ## The guest on the iPhone
 
@@ -2657,6 +2722,8 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror; a relative path is a directory below the app's temporary directory) |
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
+| `-VANNativeProbe YES` | (iPhone) the native-code probe: the Mac's and the app's own signed dylibs loaded and called, an imported identity kept in the keychain, refusals; `Documents/logs/native-probe.log`; exits (Native-code probe) |
+| `-VANNativeProbeForget YES` | (iPhone) deletes the native-code probe's keychain identity and generated dylibs and exits (Native-code probe) |
 | `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |
 | `-VANVcpus N` | vCPUs offered to the kernel (default the runtime's: 4 where the device has at least 4 cores) |
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |

@@ -341,8 +341,9 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
 endif()
 if(TARGET van_kernel_host)
     # libvan_vm: the in-process guest of an application (include/van/vm.h;
-    # README.md, The in-process guest), exporting only van_vm_*; macOS
-    # (libvan_vm.dylib), iOS and the iOS Simulator (VanVM.framework)
+    # README.md, The in-process guest), exporting only van_vm_* and pack's
+    # van_pack_*; macOS (libvan_vm.dylib), iOS and the iOS Simulator
+    # (VanVM.framework)
     if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
         add_library(van_vm SHARED src/vm.cpp src/vm_files.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -357,6 +358,12 @@ if(TARGET van_kernel_host)
         endif()
         target_link_options(van_vm PRIVATE
             "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
+        # pack's C API (pack/include/van/pack.h) for the application's
+        # native-code packs: the probe today, the signing callback's packs next
+        if(TARGET van_pack)
+            target_link_libraries(van_vm PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_pack>")
+            target_link_options(van_vm PRIVATE "LINKER:-exported_symbol,_van_pack_*")
+        endif()
         set_target_properties(van_vm PROPERTIES
             CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
             INSTALL_NAME_DIR "@rpath"

@@ -16,6 +16,7 @@ enum EmbeddedRuntimeCheck {
         // (path in Frameworks, a symbol it exports)
         let items: [(String, String)] = [
             ("VanVM.framework/VanVM", "van_vm_create"),
+            ("VanVM.framework/VanVM", "van_pack_sign"),
             ("VanKernel.framework/VanKernel", "van_kernel_package_anchor"),
             ("libGLESv2.dylib", "EGL_GetDisplay"),
             ("libgfxstream_backend.dylib", "gfxstream_set_post_texture_hook"),

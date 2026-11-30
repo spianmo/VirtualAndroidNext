@@ -826,7 +826,8 @@ van-run --kernel <image> --vm <instance dir> --logs <dir> [--options <file>] [--
 
 An application that cannot fork or exec (iOS) runs the guest inside its
 own process: `libvan_vm` (a dylib on macOS, `VanVM.framework` on iOS,
-exporting only `van_vm_*`)
+exporting only `van_vm_*`, and pack's C API `van_pack_*`,
+`pack/include/van/pack.h`, for the application's native-code packs)
 plans an instance as van-run does (`src/instance.*`: boot.json, the option
 file with the logs, the Android extension with the renderer, whose host
 composition is on) and runs `van_kernel_host_run()` on a boot
@@ -3505,7 +3506,7 @@ The `ios-device` preset (iOS 17.4, the idle wait's `os_sync_wait_on_address`)
 builds the runtime's libraries for an iPhone: `van_kernel_host` with the
 Darwin platform (`kernel_host_darwin.cpp`, as on macOS), `van_runtime`,
 `van_runtime_instance`, `van_runtime_android`, the kernel package and
-`van_vm` as `VanVM.framework` (exporting only `van_vm_*`); not the
+`van_vm` as `VanVM.framework` (exporting only `van_vm_*` and `van_pack_*`); not the
 launchers (`van-kernel`, `van-run`: an application can neither fork nor
 exec). The `ios-simulator` preset builds the same libraries and
 frameworks for the iOS Simulator (`app/scripts/build-core.sh --runtime
