@@ -133,9 +133,10 @@ void Gen::emit_poll(uint32_t word) {
     a.cbnz(true, kS16, stub);
 }
 
-void Gen::goto_target(int32_t target, bool poll_first) {
+void Gen::goto_target(int32_t target, bool poll_first, uint32_t poll_word) {
+    if (poll_word == UINT32_MAX) poll_word = cur;
     if (target >= 0 && target < 4096 && in[target / 4].covered) {
-        if (poll_first) emit_poll(cur);
+        if (poll_first) emit_poll(poll_word);
         a.b(entry[target / 4]);
         return;
     }
@@ -143,7 +144,7 @@ void Gen::goto_target(int32_t target, bool poll_first) {
         a.b(exit_to(target, VAN_UNIT_EXIT_STEP));
         return;
     }
-    emit_poll(cur);
+    emit_poll(poll_word);
     const uint32_t k = link_index(target);
     a.add_any(kS17, kBinding, int64_t(link_off(k)), kS16);  // one add, two past slot 247
     a.ldp(true, kS16, kBinding, kS17, 0);
@@ -338,7 +339,7 @@ bool lower_all(Gen& g) {
         if (last && i.flow == Flow::kNext) g.a.sub_imm(true, kBudget, kBudget, charge);
         // fall through to the next word
         if (i.flow != Flow::kJump && i.flow != Flow::kInd) {
-            if (w + 1 == kWords) g.goto_target(4096, true);
+            if (w + 1 == kWords) g.goto_target(4096, true, kWords);  // word 1023 has run: X3 at 1024
             else if (!g.in[w + 1].covered) g.a.b(g.exit_to(g.off_of(w + 1), VAN_UNIT_EXIT_STEP));
         }
     }

@@ -138,8 +138,12 @@ struct Gen {
     // Poll inline (3 instructions) leaving through X3 at word.
     void emit_poll(uint32_t word);
     // Leaves for the target (byte offset from the page): an intra-unit host
-    // branch when it is covered, else a link (other page) or an exit.
-    void goto_target(int32_t target, bool poll_first);
+    // branch when it is covered, else a link (other page) or an exit. A poll
+    // there (before a link, or poll_first) exits at word poll_word: the
+    // transfer instruction when it has not run (the default, the current
+    // word), 1024 for the fall-through at the page end, whose last
+    // instruction has run.
+    void goto_target(int32_t target, bool poll_first, uint32_t poll_word = UINT32_MAX);
     // The binding's page VA into rd.
     void page_va(Reg rd) { a.ldr_u(3, rd, kBinding, VAN_RGN_BND_VA); }
     // rd = page_va + off (any off).

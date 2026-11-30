@@ -67,7 +67,9 @@ x27) at run time. It never names x18.
   probes the window again.
 - Control: a poll (`ldr w16, [x25, #VC_PENDING]; orr x16, x16, x26, lsr
   #63; cbnz x16, X3`) before every backward branch, call, return, indirect
-  branch, link to another page and after ISB. A basic block is charged at
+  branch, link to another page and after ISB; it exits at the transfer
+  instruction, which has not run, or at word 1024 for the fall-through at the
+  page end and the word after an ISB, which have. A basic block is charged at
   its end (before its last instruction when that one transfers control); an
   entry inside a block credits the words before it; so region code leaves
   within 1024 guest instructions of a pending bit or the budget's end.
@@ -111,7 +113,7 @@ the freestanding kernel's host does it with `engine_units = <file>`
 | `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
 | `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
 | `codegen-tier` | unit | the units tier from a page-set file (both maps): a page's unit registered and entered with the gadgets' result, a page whose words differ from its recorded index counted and skipped, a file cut short, another magic and a missing file refused |
-| `engine-unit-diff` | unit | units registered with the engine against an engine without units over engine-native-diff's classes and two of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words, in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
+| `engine-unit-diff` | unit | units registered with the engine against an engine without units over engine-native-diff's classes and two of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words, in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
 | `codegen-llvm` | tooling | the code of units of random pages (both maps, with and without merging) through llvm-objdump: every word decodes with the profile's features, none names x18, every non-PC-relative instruction assembles back to its word or, for a renamed guest encoding, an equivalent one |
 | `codegen-hotset-diff` | integration | with `VAN_CODEGEN_HOTSET` and `VAN_CODEGEN_ROOT` (a hot set and the guest root its words match): every page of the set's hottest 99.9 %, generated with both maps from its block starts and registered with an engine of its own, against the gadgets from random states (warm and cold TLBs); weighted coverage, code size and host instructions per guest instruction |
 

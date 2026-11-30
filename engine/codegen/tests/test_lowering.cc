@@ -167,6 +167,19 @@ void run_lowering_tests() {
                 step5 |= d.exits[e].target == 20 && d.exits[e].mode == VAN_UNIT_EXIT_STEP;
             CHECK(bl_link && step5);
             (void)end_link;
+            // the fall-through at the page end polls with word 1024 (word 1023
+            // has run), never 1023: `movz w17, #1024` before the RH_POLL tail
+            const uint32_t* c = van_codegen_code(u);
+            const size_t nw = van_codegen_code_size(u) / 4;
+            const uint32_t ldr_poll = 0xF9400000u | ((uint32_t(VAN_RGN_VC_RH + 8 * VAN_RGN_RH_POLL) / 8) << 10) |
+                                      (25u << 5) | 16u;  // ldr x16, [x25, #VC_RH + 8 * RH_POLL]
+            bool poll1024 = false, poll1023 = false;
+            for (size_t k = 0; k + 1 < nw; ++k) {
+                if (c[k + 1] != ldr_poll) continue;
+                poll1024 |= c[k] == (0x52800000u | (1024u << 5) | 17u);
+                poll1023 |= c[k] == (0x52800000u | (1023u << 5) | 17u);
+            }
+            CHECK(poll1024 && !poll1023);
             CHECK(van_codegen_word_state(u, 4) == 0 && van_codegen_word_state(u, 5) == 1);
             CHECK(van_codegen_word_state(u, 1023) == 2);
             for (uint32_t i = 0; i < 1024; ++i)

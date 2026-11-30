@@ -11,7 +11,9 @@
 // must match. Besides engine-native-diff's classes: monitor (exclusive
 // sequences beyond the retry loop: a store-exclusive without or after
 // another, other sizes and addresses, plain accesses between) and spedge
-// (SP and another base at a page edge, merged runs across it). Runs per case:
+// (SP and another base at a page edge, merged runs across it), pageend
+// (instructions that are not idempotent falling through a page end of the
+// code). Runs per case:
 //   - from the sequence start and from covered words inside it (every covered
 //     word of a short sequence, a sample of a long one), TLBs warm;
 //   - in short budget slices with the vCPU's TLBs dropped between slices, so
@@ -261,6 +263,31 @@ void gen_spedge(Gen& g, int n) {
     }
 }
 
+
+// Instructions that are not idempotent (accumulating adds, stores of a
+// changing value, loads into their own base) straddling a page end of the
+// code: hints pad the sequence so that it falls through from one page's last
+// word into the next page (a link with a poll), where polls of the sliced
+// runs exit.
+void gen_pageend(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_bases(g, m, false);
+    const uint64_t code = reinterpret_cast<uint64_t>(g_code);
+    const uint64_t edge = code + 0x1000;
+    const uint64_t at = edge - 4 * uint64_t(g.r.range(1, 6));
+    while (g.pc() < at) g.put(nop());
+    const uint32_t acc = g.reg_not({m.bases[0], m.index}, false);
+    for (int i = 0; i < n && g.c.seq.size() < 1200; ++i) {
+        switch (g.r.below(4)) {
+        case 0: g.put(addi(acc, acc, 1)); break;
+        case 1: g.put(str_u(3, acc, m.bases[0], 8 * uint32_t(g.r.below(8)))); break;
+        case 2: g.put(addr(acc, acc, acc)); break;
+        default: g.put(subsi(acc, acc, 3)); break;
+        }
+    }
+}
+
 // Units for the case's code pages, registered with g's engine.
 bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& t) {
     const uint64_t code = reinterpret_cast<uint64_t>(g_code);
@@ -369,6 +396,7 @@ int main(int argc, char** argv) {
         {"pairs", [](Gen& g) { gen_pairs(g, int(g.r.range(1, 12))); }},
         {"monitor", [](Gen& g) { gen_monitor(g, int(g.r.range(1, 24))); }},
         {"spedge", [](Gen& g) { gen_spedge(g, int(g.r.range(1, 24))); }},
+        {"pageend", [](Gen& g) { gen_pageend(g, int(g.r.range(2, 16))); }},
     };
     std::vector<uint32_t> map_list;
     if (!std::strcmp(maps, "pinned") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_PINNED);
