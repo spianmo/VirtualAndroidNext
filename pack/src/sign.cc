@@ -113,12 +113,14 @@ Bytes empty_requirements()
 Bytes apple_designated_requirement(const std::string &identifier, const std::string &leaf_common_name)
 {
     Bytes expr;
-    put_be32(expr, OP_AND);
-    put_be32(expr, OP_AND);
+    // right-nested, as codesign encodes the requirement it generates (csreq
+    // nests the same text to the left)
     put_be32(expr, OP_AND);
     put_be32(expr, OP_IDENT);
     put_req_string(expr, identifier);
+    put_be32(expr, OP_AND);
     put_be32(expr, OP_APPLE_GENERIC_ANCHOR);
+    put_be32(expr, OP_AND);
     put_be32(expr, OP_CERT_FIELD);
     put_be32(expr, 0);   // leaf
     put_req_string(expr, "subject.CN");

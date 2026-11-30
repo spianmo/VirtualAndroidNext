@@ -176,18 +176,28 @@ TEST(sign, reserve_and_page_size)
     CHECK(!sign::sign_macho(none, o, nullptr, error));
 }
 
-TEST(sign, designated_requirement_matches_csreq)
+TEST(sign, designated_requirement_as_codesign_encodes_it)
 {
-    // csreq -r='designated => identifier "libvan_gfx" and anchor apple generic and
+    // designated => identifier "libvan_gfx" and anchor apple generic and
     //   certificate leaf[subject.CN] = "Apple Development: Test Person (ABCDE12345)" and
-    //   certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */' -b out
-    const char *csreq =
+    //   certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */
+    // csreq -b compiles this text nested to the left: and(and(and(ident,
+    // anchor), leaf CN), issuer marker)
+    const std::string csreq =
         "fade0c01000000ac000000010000000300000014fade0c000000009800000001000000060000000600000006000000020000000a"
         "6c696276616e5f67667800000000000f0000000b000000000000000a7375626a6563742e434e0000000000010000002b4170706c"
         "6520446576656c6f706d656e743a205465737420506572736f6e20284142434445313233343529000000000e000000010000000a"
         "2a864886f76364060201000000000000";
+    // codesign, generating it for an Apple Development leaf, nests it to the
+    // right: and(ident, and(anchor, and(leaf CN, issuer marker))) (observed in
+    // its signatures); the same leaves, the same size
+    const std::string left = "000000060000000600000006000000020000000a6c696276616e5f67667800000000000f";
+    const std::string right = "00000006000000020000000a6c696276616e5f6766780000000000060000000f00000006";
+    std::string codesign = csreq;
+    CHECK(codesign.find(left) != std::string::npos);
+    codesign.replace(codesign.find(left), left.size(), right);
     CHECK_EQ(to_hex(sign::apple_designated_requirement("libvan_gfx", "Apple Development: Test Person (ABCDE12345)")),
-             std::string(csreq));
+             codesign);
 }
 
 TEST(sign, cdhashes_plist_as_codesign_writes_it)

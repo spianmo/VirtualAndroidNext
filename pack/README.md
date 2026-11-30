@@ -68,7 +68,9 @@ signature. The SuperBlob:
 - Requirements: ad hoc and test identities none (`fade0c01`, count 0); a
   leaf issued by Apple's WWDR G3 gets Xcode's designated requirement
   `identifier "<id>" and anchor apple generic and certificate leaf[subject.CN]
-  = "<CN>" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */`.
+  = "<CN>" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */`,
+  nested to the right as `codesign` encodes it (`csreq -b` nests the same
+  text to the left).
 - CMS (`fade0b01`): empty for ad hoc; for an identity a DER SignedData,
   detached, digest SHA-256, the certificates leaf plus chain in DER order
   (by default Apple's WWDR G3 intermediate and Apple Root CA, matched by the
@@ -139,7 +141,7 @@ cmake --workflow --preset check-tooling   # pack-cms-openssl; on macOS pack-code
 | `pack-unit-x509`, `-profile` | unit | the bundled Apple certificates' facts and fingerprints, synthetic leaves, Apple's chain by issuer; profiles in DER and segmented BER |
 | `pack-unit-macho`, `-trie` | unit | the dylib's structure, alignment, exports, refusals; the trie with shared prefixes |
 | `pack-unit-probe` | unit | the expected values, no x18, the code run in this process (arm64) |
-| `pack-unit-sign`, `-cms`, `-capi` | unit | ad hoc and identity signatures' every field, the requirement equal to `csreq -b`'s, the cdhashes plist, the CMS's structure and attributes, refusals, the C API |
+| `pack-unit-sign`, `-cms`, `-capi` | unit | ad hoc and identity signatures' every field, the requirement as `codesign` encodes it (`csreq -b`'s leaves), the cdhashes plist, the CMS's structure and attributes, refusals, the C API |
 | `pack-unit-seckey` | unit (Darwin) | the callback through Security.framework (an in-memory RSA key; message and digest algorithms) verifies with `SecKeyVerifySignature` |
 | `pack-codesign-equal` | tooling (Darwin) | equal to `codesign -s -`'s file, `codesign -v`, `-dvvvvvv`'s fields, a changed byte refused |
 | `pack-cms-openssl` | tooling (needs OpenSSL with cms; skipped with LibreSSL) | `openssl cms -verify` with a throwaway CA and leaf made at test time; a changed CodeDirectory fails; the attributes |
