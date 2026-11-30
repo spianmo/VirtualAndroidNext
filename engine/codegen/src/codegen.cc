@@ -145,7 +145,7 @@ void Gen::goto_target(int32_t target, bool poll_first) {
     }
     emit_poll(cur);
     const uint32_t k = link_index(target);
-    a.add_imm(true, kS17, kBinding, link_off(k));  // links come first: always one add
+    a.add_any(kS17, kBinding, int64_t(link_off(k)), kS16);  // one add, two past slot 247
     a.ldp(true, kS16, kBinding, kS17, 0);
     a.br(kS16);
 }

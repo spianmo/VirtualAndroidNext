@@ -150,7 +150,7 @@ void lower_branch(Gen& g, const Insn& i) {
         if (in_page) {
             a.bl(g.entry[t / 4]);
         } else {
-            a.add_imm(true, kS17, kBinding, g.link_off(g.link_index(t)));
+            a.add_any(kS17, kBinding, int64_t(g.link_off(g.link_index(t))), kS16);
             a.ldp(true, kS16, kBinding, kS17, 0);
             a.blr(kS16);
         }

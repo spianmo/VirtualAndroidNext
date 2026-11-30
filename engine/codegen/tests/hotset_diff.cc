@@ -292,6 +292,8 @@ int main(int argc, char** argv) {
             continue;
         }
         const std::string path = std::string(root) + fit->second;
+        static const bool trace = std::getenv("VAN_HOTSET_TRACE") != nullptr;
+        if (trace) std::fprintf(stderr, "page %s+0x%" PRIx64 "\n", fit->second.c_str(), key.off);
         const int fd = open(path.c_str(), O_RDONLY);
         std::memset(g_code, 0, sizeof g_code);
         const ssize_t got = fd >= 0 ? pread(fd, g_code, 4096, off_t(key.off)) : -1;

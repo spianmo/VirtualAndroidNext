@@ -175,6 +175,33 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- more link slots than one ADD immediate reaches (slot 248 and up) ----
+    {
+        Page p;
+        std::vector<uint16_t> hints;
+        for (uint32_t i = 0; i < 600; ++i) {
+            p.w[i] = 0x14000000u | 0x800u;  // b +0x2000: another page, a distinct target per word
+            hints.push_back(uint16_t(i));
+        }
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, hints.data(), hints.size(), VAN_UNIT_MAP_PINNED,
+                                                   VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            van_unit d;
+            van_codegen_describe(u, van_codegen_code(u), &d);
+            CHECK_EQ(d.nlinks, 600);
+            // the last link's slot: add x17, x27, #hi, lsl #12; add x17, x17, #lo; ldp x16, x27, [x17]
+            const uint32_t* c = van_codegen_code(u);
+            const uint32_t e = van_codegen_entry(u, 599);
+            const uint32_t off = VAN_RGN_BND_LINK(599);
+            CHECK(expect_list(c, van_codegen_code_size(u) / 4, e + 4, {
+                "ADD_imm rd=17 rn=27 sh=1 imm12=" + std::to_string(off >> 12),
+                "ADD_imm rd=17 rn=17 sh=0 imm12=" + std::to_string(off & 0xfff), "LDP_x_off rt=16 rt2=27 rn=17",
+                "BR rn=16"}));
+            van_codegen_free(u);
+        }
+    }
     // ---- the lint over pages of random words (every word a hint) ----
     {
         uint64_t x = 0x243f6a8885a308d3ull;
