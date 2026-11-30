@@ -1000,6 +1000,10 @@ void wait_arrived(int slot) {
     std::unique_lock<std::mutex> lk(g_mu);
     if (!g_cv.wait_for(lk, kWait, [&] { return g_pause[slot].arrived; })) give_up("a thread never reached its pause");
 }
+bool arrived(int slot) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_pause[slot].arrived;
+}
 void release(int slot) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_pause[slot].released = true;
@@ -1118,4 +1122,40 @@ TEST(rgn_race_indirect) {
     van_cpu_destroy(c2);
 }
 
+namespace {
+struct Inval {
+    van_engine* e;
+    void* frame;
+};
+void invalidate(void* arg) {
+    auto* x = static_cast<Inval*>(arg);
+    van_engine_invalidate_code(x->e, x->frame, 4096);
+}
+}  // namespace
+
+// A head translation that races with an invalidation of another frame of
+// its code-generation bucket is made again without a head and runs once:
+// the next run at that PC has its head.
+TEST(rgn_race_head_retry) {
+    World u(true);
+    const uintptr_t frame = reinterpret_cast<uintptr_t>(u.g.host(kA));
+    auto* pages = static_cast<uint8_t*>(std::aligned_alloc(4096, 4096 * van::kCodeGenBuckets));
+    uint8_t* other = nullptr;
+    for (size_t i = 0; i < van::kCodeGenBuckets; ++i) {
+        uint8_t* p = pages + 4096 * i;
+        if (van::code_bucket(reinterpret_cast<uintptr_t>(p)) == van::code_bucket(frame)) other = p;
+    }
+    CHECK(other != nullptr);
+    Inval inv{u.g.e, other};
+    Hooked h;
+    arm(0, u.g.c, TestPoint::kCodeGenRead, kA, &invalidate, &inv);
+    van_exit ex{};
+    CHECK_EQ(run_from(u.g.c, kA + 16, 5, 0, 0, 0, 0, &ex), 5u);
+    CHECK(arrived(0));  // the translation at A+16 raced
+    CHECK_EQ(ex.pc, kA + 24);
+    CHECK_EQ(stats(u).rgn_enters, 0u);
+    for (int i = 0; i < 3; ++i) CHECK_EQ(run_from(u.g.c, kA + 16, 5, 0, 0), 5u);
+    CHECK_EQ(stats(u).rgn_enters, 3u);
+    std::free(pages);
+}
 #endif

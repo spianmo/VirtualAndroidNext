@@ -114,7 +114,7 @@ add_executable(engine_region_race test_main.cc test_region.cc tsan_suppressions.
 target_link_libraries(engine_region_race PRIVATE van_engine_hooked Threads::Threads)
 van_target_defaults(engine_region_race)
 van_add_test(NAME engine-region-race SUITE unit
-    COMMAND engine_region_race rgn_race_head rgn_race_link rgn_race_indirect)
+    COMMAND engine_region_race rgn_race_head rgn_race_link rgn_race_indirect rgn_race_head_retry)
 
 # ThreadSanitizer builds (-fsanitize=thread in CMAKE_CXX_FLAGS) check the
 # suppressions' scope.

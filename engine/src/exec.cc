@@ -785,13 +785,14 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
         if (nb->rgn_unit && (raced || e->rgn_gen.load(std::memory_order_relaxed) != nb->rgn_gen)) {
             // A head block runs only through a live binding: made again,
             // without a region head after a race with the page's code or
-            // mapping (that one runs once, as transient blocks do).
+            // mapping (that one runs once, as transient blocks do, so the
+            // next dispatch here makes the head again).
             free_block(nb);
             no_region = no_region || raced;
             lk.unlock();
             continue;
         }
-        if (raced || (nb->pre && e->pre_gen.load(std::memory_order_acquire) != nb->pre_gen)) {
+        if (raced || no_region || (nb->pre && e->pre_gen.load(std::memory_order_acquire) != nb->pre_gen)) {
             *transient = true;
             return nb;
         }
