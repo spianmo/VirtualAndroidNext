@@ -36,6 +36,7 @@ extern const uint64_t rgnu_a_tab[], rgnu_b_tab[], rgnu_c_tab[], rgnu_s_tab[];
 namespace {
 
 using namespace a64;
+using van::NtEntry;
 
 constexpr uint64_t kA = 0x100000, kB = 0x101000, kC = 0x102000, kS = 0x104000;
 constexpr uint64_t kData = 0x200000, kStack = 0x300000, kStackTop = 0x303000;
@@ -797,4 +798,32 @@ TEST(rgn_kill_while_running) {
     CHECK(s.rgn_bindings > 1);
     CHECK(s.rgn_enters > 1);
     van_cpu_destroy(c2);
+}
+
+// The dispatcher enters a head block it puts in the gadget table into the
+// native table too: gadget code's BR to a covered word, then region code's
+// indirect branch to it hits the native table without the resolver.
+TEST(rgn_dispatcher_fills_table) {
+    constexpr uint64_t kG = 0x107000;  // a page without a unit: br x11
+    World r(false), u(true);
+    for (World* w : {&r, &u}) w->g.load(kG, {br(11)});
+    run_both(r, u, kG, [](van_cpu_state& s) {
+        s.x[0] = 3;
+        s.x[11] = kC + 8;
+        s.x[30] = kB + 76;
+    }, "gadget br");
+    CHECK_EQ(u.g.ex.pc, kB + 84);
+    const NtEntry* t = u.g.as->ntab;
+    CHECK(t != nullptr);
+    const uint32_t i = uint32_t(((kC + 8) ^ ((kC + 8) >> VAN_RGN_NT_SHIFT)) >> 2) & (VAN_RGN_NT_ENTRIES - 1);
+    if (t) {
+        CHECK_EQ(t[i].pc, kC + 8);
+        CHECK(t[i].rec && t[i].rec->binding == u.g.as->bindings.at(kC));
+    }
+    CHECK_EQ(u.g.c->a.ntab, static_cast<const void*>(t));
+    const uint64_t resolves = stats(u).rgn_resolves;
+    // region code's BLR to C+8 with the IC holding C+0: the table hits
+    run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC; }, "fill the IC");
+    run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC + 8; }, "table hit");
+    CHECK_EQ(stats(u).rgn_resolves, resolves + 1);  // only the IC's first fill
 }
