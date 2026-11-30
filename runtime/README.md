@@ -60,6 +60,8 @@ Besides the board, `Config` keeps boot.json's `androidboot` and
 | `vcpu_qos` | boolean (default true): the freestanding kernel's host sets the vCPU thread's scheduling class from the kernel's hints |
 | `engine_profile` | a directory, or `none` (default): the freestanding kernel's host profiles the engine and writes hot-set files there (The freestanding kernel, Engine profile) |
 | `engine_stats` | boolean (default false): the same log lines of the engine's exits, times and counters without the block profile |
+| `engine_units` | a page-set file (`engine/codegen/README.md`, Page sets), or `none` (default): on the Mac and Linux the freestanding kernel's host generates native units for its pages and registers them when it creates the engine (The freestanding kernel, Engine units) |
+| `engine_units_map` | `pinned` (default) or `state`: the register map of those units |
 | `extensions` | names of extensions linked into the build |
 | `ext.<name>.<key>` | an extension's option |
 
@@ -3466,6 +3468,17 @@ The bridge's errors are Linux errno values on both.
   `engine/tools/van_hotset.py` merges and shows them. `engine_stats = true`
   logs the same line (`van-kernel: engine stats at ...`) with an engine
   that does not profile, and writes no file.
+- Engine units (`engine_units = <page set>`; macOS and Linux builds only,
+  for development and measurement, never iOS): when the host creates the
+  engine it generates a native unit for every page of the page set with
+  `van_codegen` (`engine_units_map`: the register map), places them in a
+  MAP_JIT (macOS) or mmap (Linux) arena that outlives the engine and
+  registers them (`van_engine_register_units()`), logging `van-kernel:
+  engine units: <n> units of <m> pages ...`, or why it runs on gadgets
+  only. A unit matches a page by its bytes, so the page set needs no file
+  identity. With `engine_stats` or `engine_profile`, each report is
+  followed by `van-kernel: engine units at boot|exit: ...` (the region
+  counters of `van_stats`).
 - The rest of the table: the log (standard error), entropy (`getrandom`;
   Darwin: `arc4random_buf`), the engine (`engine/`; the page provider is
   called with the vCPU whose run asks), the device runtime (this

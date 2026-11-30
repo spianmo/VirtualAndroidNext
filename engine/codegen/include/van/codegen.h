@@ -92,6 +92,24 @@ int van_jit_arena_seal(van_jit_arena* a);
 size_t van_jit_arena_used(const van_jit_arena* a);
 void van_jit_arena_destroy(van_jit_arena* a);
 
+/* The units tier (Mac and Linux only): units for every page of a page-set
+   file (engine/codegen/README.md, "Page sets"), generated with map, placed in
+   one arena and registered with e as one handle. Destroy it after
+   van_engine_destroy(). Returns null and a message in err on failure. */
+#define VAN_CODEGEN_PAGESET_MAGIC "VANPGS01"
+typedef struct van_codegen_tier van_codegen_tier;
+typedef struct van_codegen_tier_info {
+    uint32_t pages;       /* pages in the file */
+    uint32_t bad_pages;   /* pages whose words do not match their recorded index */
+    uint32_t failed;      /* pages the generator refused (a limit) */
+    uint32_t units;       /* units registered */
+    uint64_t covered_words;
+    uint64_t code_bytes;
+} van_codegen_tier_info;
+van_codegen_tier* van_codegen_tier_load(van_engine* e, const char* path, uint32_t map, char* err, size_t errlen);
+const van_codegen_tier_info* van_codegen_tier_info_of(const van_codegen_tier* t);
+void van_codegen_tier_destroy(van_codegen_tier* t);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

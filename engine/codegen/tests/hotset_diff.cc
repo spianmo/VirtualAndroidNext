@@ -31,6 +31,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../tools/hotset_pages.h"
 #include "internal.h"
 #include "van/codegen.h"
 #include "van/engine.h"
@@ -51,22 +52,6 @@ struct Rng {
         return s;
     }
     uint64_t below(uint64_t n) { return next() % n; }
-};
-
-struct Block {
-    uint64_t count, hash, file, offset;
-    uint32_t nwords;
-};
-
-struct PageKey {
-    uint64_t file, off;
-    bool operator<(const PageKey& o) const { return file != o.file ? file < o.file : off < o.off; }
-};
-
-struct PageInfo {
-    std::vector<size_t> blocks;  // indexes into the block list
-    double weight = 0;
-    bool selected = false;
 };
 
 // ---- the address space of one page: the same VAs and host memory for both engines ----
@@ -195,80 +180,17 @@ int main(int argc, char** argv) {
     }
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     // ---- the hot set ----
-    FILE* f = std::fopen(hotset, "r");
-    if (!f) {
+    van::hotset_pages::Set set;
+    if (!van::hotset_pages::read(hotset, min_share, &set)) {
         std::fprintf(stderr, "cannot read %s\n", hotset);
         return 1;
     }
-    std::unordered_map<uint64_t, std::string> files;
-    std::vector<Block> blocks;
-    static char buf[1 << 20];
-    uint64_t anon = 0;
-    double total_all = 0;
-    while (std::fgets(buf, sizeof buf, f)) {
-        std::string line = buf;
-        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
-        if (line.rfind("file ", 0) == 0) {
-            files[std::strtoull(line.c_str() + 5, nullptr, 16)] = line.substr(22);
-        } else if (line.rfind("block ", 0) == 0) {
-            char* p = nullptr;
-            Block b{};
-            b.count = std::strtoull(line.c_str() + 6, &p, 10);
-            b.hash = std::strtoull(p, &p, 16);
-            b.file = std::strtoull(p, &p, 16);
-            while (*p == ' ') ++p;
-            if (*p == '-') {  // anonymous code: no page to read; its words count in the total
-                ++anon;
-                p += 1;
-                while (*p == ' ') ++p;
-                size_t n = 1;
-                for (const char* q = p; *q; ++q) n += *q == ',';
-                total_all += double(b.count) * double(n);
-                continue;
-            }
-            b.offset = std::strtoull(p, &p, 16);
-            while (*p == ' ') ++p;
-            if (*p != '@') continue;
-            b.nwords = uint32_t(std::strtoul(p + 1, nullptr, 10));
-            blocks.push_back(b);
-            total_all += double(b.count) * b.nwords;
-        }
-    }
-    std::fclose(f);
-    // the pages of the hottest blocks (file-backed)
-    std::vector<size_t> order(blocks.size());
-    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-        return double(blocks[a].count) * blocks[a].nwords > double(blocks[b].count) * blocks[b].nwords;
-    });
-    double total = 0;
-    for (const Block& b : blocks) total += double(b.count) * b.nwords;
-    std::map<PageKey, PageInfo> pages;
-    for (size_t i = 0; i < blocks.size(); ++i) {
-        if ((blocks[i].offset & 0xfff) / 4 + blocks[i].nwords > 1024) continue;  // not one page
-        PageInfo& pi = pages[{blocks[i].file, blocks[i].offset & ~0xfffull}];
-        pi.blocks.push_back(i);
-        pi.weight += double(blocks[i].count) * blocks[i].nwords;
-    }
-    double acc = 0;
-    for (size_t i : order) {
-        if (acc >= min_share * total) break;
-        acc += double(blocks[i].count) * blocks[i].nwords;
-        auto it = pages.find({blocks[i].file, blocks[i].offset & ~0xfffull});
-        if (it != pages.end()) it->second.selected = true;
-    }
-    std::vector<std::pair<PageKey, PageInfo*>> sel;
     double w_sel = 0;
-    for (auto& p : pages)
-        if (p.second.selected) {
-            sel.push_back({p.first, &p.second});
-            w_sel += p.second.weight;
-        }
-    std::sort(sel.begin(), sel.end(), [](const auto& a, const auto& b) { return a.second->weight > b.second->weight; });
-    std::printf("hotset: %zu file-backed blocks, %" PRIu64 " anonymous; %zu pages; %zu pages hold %.1f%% of the "
-                "file-backed weight (%.1f%% with the rest of their pages; file-backed = %.1f%% of all)\n",
-                blocks.size(), anon, pages.size(), sel.size(), 100.0 * min_share, 100.0 * w_sel / total,
-                100.0 * total / total_all);
+    for (const auto& pg : set.pages) w_sel += pg.weight;
+    std::printf("hotset: %zu file-backed blocks, %" PRIu64 " anonymous; %zu pages hold %.1f%% of the file-backed "
+                "weight (%.1f%% with the rest of their pages; file-backed = %.1f%% of all)\n",
+                set.blocks.size(), set.anonymous, set.pages.size(), 100.0 * min_share, 100.0 * w_sel / set.weight_files,
+                100.0 * set.weight_files / set.weight_all);
 
     std::vector<uint32_t> map_list;
     if (!std::strcmp(maps, "pinned") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_PINNED);
@@ -281,50 +203,23 @@ int main(int argc, char** argv) {
     Rng rng{0x9e3779b97f4a7c15ull ^ (shard * 0x1000193)};
     std::vector<uint8_t> data0(kDataSize), stack0(kStackSize);
     uint64_t done = 0;
-    for (size_t pi = 0; pi < sel.size() && done < max_pages; ++pi) {
+    for (size_t pi = 0; pi < set.pages.size() && done < max_pages; ++pi) {
         if (pi % shards != shard) continue;
         ++done;
-        const PageKey& key = sel[pi].first;
-        const PageInfo& info = *sel[pi].second;
-        auto fit = files.find(key.file);
-        if (fit == files.end()) {
+        const van::hotset_pages::Page& pg = set.pages[pi];
+        std::vector<uint16_t> hints;
+        std::string name;
+        if (!van::hotset_pages::load(set, pg, root, g_code, &hints, &words_bad, &name) || hints.empty()) {
             ++pages_bad;
             continue;
         }
-        const std::string path = std::string(root) + fit->second;
         static const bool trace = std::getenv("VAN_HOTSET_TRACE") != nullptr;
-        if (trace) std::fprintf(stderr, "page %s+0x%" PRIx64 "\n", fit->second.c_str(), key.off);
-        const int fd = open(path.c_str(), O_RDONLY);
-        std::memset(g_code, 0, sizeof g_code);
-        const ssize_t got = fd >= 0 ? pread(fd, g_code, 4096, off_t(key.off)) : -1;
-        if (fd >= 0) close(fd);
-        if (got <= 0) {
-            ++pages_bad;
-            continue;
-        }
+        if (trace) std::fprintf(stderr, "page %s+0x%" PRIx64 "\n", name.c_str(), pg.offset);
         van_engine_invalidate_code(ref.e, g_code, sizeof g_code);
         van_aspace_invalidate_all(ref.as);
-        // hints: the block starts whose words match, hottest first
         const uint32_t* words = reinterpret_cast<const uint32_t*>(g_code);
-        std::vector<std::pair<uint64_t, uint16_t>> starts;
-        for (size_t bi : info.blocks) {
-            const Block& b = blocks[bi];
-            const uint32_t w0 = uint32_t((b.offset & 0xfff) / 4);
-            if (van_code_hash(words + w0, b.nwords) != b.hash) {
-                ++words_bad;
-                continue;
-            }
-            starts.push_back({b.count, uint16_t(w0)});
-        }
-        if (starts.empty()) {
-            ++pages_bad;
-            continue;
-        }
-        std::sort(starts.rbegin(), starts.rend());
-        std::vector<uint16_t> hints;
-        for (const auto& s : starts) hints.push_back(s.second);
         ++npages;
-        w_pages += info.weight;
+        w_pages += pg.weight;
         for (size_t mi = 0; mi < map_list.size(); ++mi) {
             const uint32_t map = map_list[mi];
             MapTotals& T = mt[map == VAN_UNIT_MAP_PINNED ? 0 : 1];
@@ -332,8 +227,8 @@ int main(int argc, char** argv) {
             van_codegen_unit* u = van_codegen_generate(g_code, hints.data(), hints.size(), map, VAN_CODEGEN_F_LINT, &err);
             if (!u) {
                 if (err != VAN_CODEGEN_E_EMPTY) {
-                    std::fprintf(stderr, "GENERATION FAILED %s+0x%" PRIx64 " map %u: %d\n", fit->second.c_str(),
-                                 key.off, map, err);
+                    std::fprintf(stderr, "GENERATION FAILED %s+0x%" PRIx64 " map %u: %d\n", name.c_str(),
+                                 pg.offset, map, err);
                     std::fprintf(stderr, "  hints:");
                     for (uint16_t h : hints) std::fprintf(stderr, " %u", h);
                     std::fprintf(stderr, "\n");
@@ -350,8 +245,8 @@ int main(int argc, char** argv) {
             T.cold += s->cold_words;
             T.merged += s->merged_accesses;
             for (int c = 0; c < VAN_CODEGEN_CLASSES; ++c) T.by_class[c] += s->covered_by_class[c];
-            for (size_t bi : info.blocks) {
-                const Block& b = blocks[bi];
+            for (size_t bi : pg.blocks) {
+                const van::hotset_pages::Block& b = set.blocks[bi];
                 const uint32_t w0 = uint32_t((b.offset & 0xfff) / 4);
                 for (uint32_t k = 0; k < b.nwords; ++k) {
                     const double wt = double(b.count);
@@ -417,7 +312,7 @@ int main(int argc, char** argv) {
                                     ++T.mismatches;
                                     if (T.mismatches <= 20 || verbose)
                                         std::fprintf(stderr, "MISMATCH %s+0x%" PRIx64 " word %u map %u cold %d: %s\n",
-                                                     fit->second.c_str(), key.off, hints[h], map, cold, why.c_str());
+                                                     name.c_str(), pg.offset, hints[h], map, cold, why.c_str());
                                 }
                             }
                         }
@@ -453,7 +348,7 @@ int main(int argc, char** argv) {
     }
     std::printf("TOTAL pages=%" PRIu64 " pages_bad=%" PRIu64 " blocks_bad=%" PRIu64 " gen_failed=%" PRIu64
                 " reg_failed=%" PRIu64 " w_total=%.0f w_all=%.0f\n",
-                npages, pages_bad, words_bad, gen_failed, reg_failed, total, total_all);
+                npages, pages_bad, words_bad, gen_failed, reg_failed, set.weight_files, set.weight_all);
     std::vector<std::pair<double, std::string>> unc;
     for (auto& x : uncovered) unc.push_back({x.second, x.first});
     std::sort(unc.rbegin(), unc.rend());

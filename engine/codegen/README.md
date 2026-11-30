@@ -1,0 +1,118 @@
+# engine/codegen: the native-unit generator
+
+`van_codegen` turns the bytes of one 4 KiB guest page and entry hints into a
+native unit for the engine's region ABI (`VAN_UNIT_ABI_VERSION` 1;
+`engine/README.md`, "Native units"): host code that keeps the guest
+registers of its map in host registers, and the tables the engine's
+`van_unit` description takes (entries, link slots, inline-cache slots,
+exits). The code is position and VA independent and carries no guest words;
+everything that depends on the page's VA is computed from the binding (host
+x27) at run time. It never names x18.
+
+## What it owns
+
+| Path | Content |
+| --- | --- |
+| `include/van/codegen.h` | C API: generate, describe, arenas, the units tier |
+| `src/a64enc.*` | the A64 host encoder: registers exist only as `Reg`, made by `R()`, which aborts for 18; labels, hot and cold sections, range checks |
+| `src/descent.cc` | recursive descent over the page from the hints with the engine's decoder; basic blocks and their charges |
+| `src/lower_int.cc` | integer data processing (the host instruction renamed), ADR/ADRP |
+| `src/lower_branch.cc` | direct branches, links, BL/BLR/RET with the region ring, BR/BLR through the inline cache and the native target table |
+| `src/lower_mem.cc` | integer loads and stores: probe, SP window, SP check, same-base merging |
+| `src/lower_atomic.cc` | LDXR/STXR with the engine's monitor, LSE atomics and CAS |
+| `src/lower_sys.cc` | system registers, barriers, hints, DC, ISB, SVC |
+| `src/lower_fp.cc` | FP/SIMD data processing and loads/stores through the register file (phase 1) |
+| `src/codegen.cc` | the driver: tables, stubs, polls, charges, the lint, the C API |
+| `src/jit_memory.cc`, `src/tier.cc` | Mac and Linux only (never iOS): executable arenas, the units tier |
+| `tools/` | `van_unit_pages` (page sets), `hotset_pages.h` (the pages of a hot set) |
+| `tests/` | see Tests |
+
+## Contract
+
+- `van_codegen_generate(page, hints, n, map, flags, &err)` makes the unit of
+  the page: words reached from the hints by direct control flow inside the
+  page are covered when their form is lowered (below), and every covered
+  word is an entry (`entries[i]`). Descent stops at an uncovered word, at an
+  indirect branch and at the page end. `VAN_UNIT_MAP_PINNED` keeps the 20
+  guest registers of the map in host registers, `VAN_UNIT_MAP_STATE` keeps
+  all of them in `van_cpu_state` (host x0-x15 are then scratch); both come
+  from the same lowering. `VAN_CODEGEN_F_LINT` checks every emitted word with
+  the engine's decoder (it decodes, no general-register field is 18).
+- Lowered (covered) forms: all integer data processing the engine
+  implements, as the host instruction with renamed registers (guest
+  registers in the state through scratch x16, x17, x30; with the state map
+  through host x0-x11), so results and NZCV are the host's; ADR/ADRP from
+  the binding's page VA; B, B.cond, CBZ/CBNZ, TBZ/TBNZ (host branches inside
+  the unit, link slots to other pages, exits to uncovered words); BL, BLR,
+  RET, BR; every integer load and store form (immediate, pre/post-index,
+  register offset, literal, pairs, LDAR/STLR/LDAPR, LDAPUR/STLUR, PRFM as
+  nothing); LDXR/LDAXR, STXR/STLXR, CLREX; LSE LD<op>/ST<op>/SWP and CAS;
+  MRS/MSR of TPIDR_EL0, TPIDRRO_EL0, NZCV, FPCR, FPSR, CNTVCT_EL0,
+  CNTVCTSS_EL0, CNTFRQ_EL0; hints; DMB/DSB; ISB; DC ZVA/CVAC/CVAU/CIVAC; SVC;
+  FP/SIMD data processing and FP/SIMD loads and stores (every form the
+  engine has a stub or emitter for). Not lowered (the instruction runs on
+  gadgets through an exit): LDXP/STXP, CASP, MRS of CTR, DCZID and the ID
+  space, IC IVAU, BRK, HLT, UDF, unallocated and out-of-profile encodings,
+  and the architecture's UNPREDICTABLE writeback and pair forms.
+- Memory: every access untags its address and probes the read or write TLB
+  inline (index by the first byte's page, accept when the entry's tag is the
+  last byte's page); SP-based accesses check the SP window first (its sign
+  test rejects an access starting below the window's page) and SP's
+  alignment once per basic block and after anything that may misalign SP; a
+  miss calls the fill helper and retries, or leaves through X2 at the
+  instruction with nothing done. Ordered, exclusive and atomic accesses check
+  their alignment first. A run of consecutive loads or stores with one
+  unchanged base in one basic block whose window fits 256 bytes is probed
+  once (`VAN_CODEGEN_F_NO_MERGE` turns it off); an entry inside the run
+  probes the window again.
+- Control: a poll (`ldr w16, [x25, #VC_PENDING]; orr x16, x16, x26, lsr
+  #63; cbnz x16, X3`) before every backward branch, call, return, indirect
+  branch, link to another page and after ISB. A basic block is charged at
+  its end (before its last instruction when that one transfers control); an
+  entry inside a block credits the words before it; so region code leaves
+  within 1024 guest instructions of a pending bit or the budget's end.
+- Calls push the region ring and set guest x30 from the binding's page VA;
+  RET compares the ring's top, pops, and returns with host `ret` or takes
+  the native table, the resolver and X5 with BranchAddr(Xn). BR/BLR take
+  their site's inline cache first. Every site keeps its own branch.
+- Limits: at most 4096 link slots, IC slots and exits each, code below 256
+  KiB and 65536 words (`VAN_CODEGEN_E_SIZE`). A unit whose conditional
+  branches to its stubs do not reach is made again with the long forms.
+- `van_codegen_describe(u, code, &unit)` fills the `van_unit` for code placed
+  at `code`; `u` owns the tables and must outlive the registration.
+  `van_codegen_word_state()`, `van_codegen_entry()` and
+  `van_codegen_word_size()` (host instructions of a word in the hot section)
+  are for tools and tests.
+
+## Page sets
+
+The units tier's input: a page set holds pages of guest code and their entry
+hints, version 1, little endian: the magic `VANPGS01`, a u32 page count and a
+u32 0; per page the u64 `van_code_hash()` of its 1024 words, a u32 hint count,
+a u32 0, the u16 hints padded to 8 bytes, and the page's 4096 bytes. Pages are
+matched by content (index and digest), so no file identity is kept. It holds
+image bytes: it stays out of the repository (generate it from the image's
+own files).
+
+```sh
+van_unit_pages --hotset <hot set> --root <guest root> --out <file> [--share 0.999]
+```
+
+writes the pages that hold the hot set's hottest `share` of executed words
+(entries x words) with their block starts. `van_codegen_tier_load(engine,
+file, map, ...)` generates and registers their units (Mac and Linux only);
+the freestanding kernel's host does it with `engine_units = <file>`
+(`runtime/README.md`).
+
+## Tests
+
+| Test | Suite | What it checks |
+| --- | --- | --- |
+| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
+| `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
+| `engine-unit-diff` | unit | units registered with the engine against an engine without units over engine-native-diff's classes, both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words, in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
+| `codegen-llvm` | tooling | the code of units of random pages (both maps, with and without merging) through llvm-objdump: every word decodes with the profile's features, none names x18, every non-PC-relative instruction assembles back to its word or, for a renamed guest encoding, an equivalent one |
+| `codegen-hotset-diff` | integration | with `VAN_CODEGEN_HOTSET` and `VAN_CODEGEN_ROOT` (a hot set and the guest root its words match): every page of the set's hottest 99.9 %, generated with both maps from its block starts and registered with an engine of its own, against the gadgets from random states (warm and cold TLBs); weighted coverage, code size and host instructions per guest instruction |
+
+`codegen_hotset_diff --shards N --shard I` splits the hot set's pages for
+parallel runs; `VAN_HOTSET_TRACE=1` names each page.

@@ -123,11 +123,15 @@ TEST(options_without_boot_json)
         "ext.test.x = 1\n"
         "battery.capacity = 77\n"
         "engine_profile = /work/profile\n"
-        "engine_stats = true\n";
+        "engine_stats = true\n"
+        "engine_units = /work/units.pages\n"
+        "engine_units_map = state\n";
     REQUIRE(parse_config(text, nullptr, c, &err));
     CHECK_EQ(c.api_level, 37);
     CHECK_EQ(c.engine_profile, std::string("/work/profile"));
     CHECK(c.engine_stats);
+    CHECK_EQ(c.engine_units, std::string("/work/units.pages"));
+    CHECK_EQ(c.engine_units_map, std::string("state"));
     CHECK_EQ(c.disks[0].path, std::string("/work/rootfs.img"));
     CHECK(!c.disks[0].read_only);
     CHECK(c.disks[1].path.empty());
