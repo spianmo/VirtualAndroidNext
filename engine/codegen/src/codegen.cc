@@ -289,6 +289,12 @@ bool lower_all(Gen& g) {
     g.nics_fixed = g.nics;
     g.tables_fixed = true;
 
+    // A basic block is charged at its end: before its last instruction when
+    // that one transfers control (its poll then sees the charge), after it
+    // otherwise. An exit inside a block (a fault, a miss the fill helper
+    // cannot satisfy) leaves before the block's charge, so a run entered at a
+    // word that must run on gadgets reaches the exit block with its budget
+    // (abi.md §13: at the latest at the next poll).
     uint32_t block_start = 0;
     for (uint32_t w = 0; w < kWords; ++w) {
         Insn& i = g.in[w];
@@ -298,20 +304,23 @@ bool lower_all(Gen& g) {
         if (i.start) {
             block_start = w;
             g.a.bind(g.entry[w]);
-            g.a.sub_imm(true, kBudget, kBudget, i.charge);
             g.sp_ok = false;
             g.a.bind(g.body[w]);
         } else {
             g.a.bind(g.body[w]);
-            // an entry inside the block: charge the rest, re-establish facts
-            const uint32_t rest = g.in[block_start].charge - (w - block_start);
-            g.a.cold();
+            // an entry inside the block: credit the words before it (the
+            // block's charge comes at its end), re-establish the facts the
+            // code after it assumes
+            ColdScope cs(g.a);
             g.a.bind(g.entry[w]);
-            g.a.sub_imm(true, kBudget, kBudget, rest);
+            g.a.add_imm(true, kBudget, kBudget, w - block_start);
             if (g.sp_ok) sp_test(g);
+            mid_entry(g, w);
             g.a.b(g.body[w]);
-            g.a.hot();
         }
+        const uint32_t charge = g.in[block_start].charge;
+        const bool last = w == block_start + charge - 1;
+        if (last && i.flow != Flow::kNext) g.a.sub_imm(true, kBudget, kBudget, charge);
         switch (i.cls) {
         case Cls::kDp: lower_dp(g, i); break;
         case Cls::kAdr: lower_adr(g, i); break;
@@ -326,6 +335,7 @@ bool lower_all(Gen& g) {
         case Cls::kNone: std::abort();
         }
         if (may_misalign_sp(i)) g.sp_ok = false;
+        if (last && i.flow == Flow::kNext) g.a.sub_imm(true, kBudget, kBudget, charge);
         // fall through to the next word
         if (i.flow != Flow::kJump && i.flow != Flow::kInd) {
             if (w + 1 == kWords) g.goto_target(4096, true);
@@ -370,6 +380,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
         g.step_stub.assign(kWords + 1, Label{});
         g.poll_stub.assign(kWords + 1, Label{});
         descend(g, hints, nhints);
+        plan_merges(g);
         if (!g.st.covered) {
             *err = VAN_CODEGEN_E_EMPTY;
             return nullptr;

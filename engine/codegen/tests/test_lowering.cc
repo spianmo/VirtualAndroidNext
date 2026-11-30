@@ -77,7 +77,6 @@ void run_lowering_tests() {
             CHECK(van_codegen_word_state(u, 5) == 0);
             CHECK(van_codegen_entry(u, 0) == 1);  // right after the header word
             CHECK(expect_list(c, n, 1, {
-                "SUB_imm rd=26 rn=26 imm12=5",
                 "ADD_reg rd=0 rn=1 rm=2",
                 "ADD_imm rd=16 rn=2 imm12=12", "AND_imm rd=16 rn=16 N=1 imms=55",
                 "UBFM rd=17 rn=16 immr=12 imms=24", "ADD_reg rd=17 rn=23 rm=17 imm6=4",
@@ -87,8 +86,10 @@ void run_lowering_tests() {
                 "STR_x_uimm rt=16 rn=20 imm12=5",
                 "AND_imm rd=16 rn=28", "CBNZ rt=16",
                 "ADD_imm rd=16 rn=28 imm12=16", "AND_imm rd=16 rn=16", "LDP_x_off rt=30 rt2=17 rn=25 imm7=12",
-                "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=7", "UBFM rd=30 rn=30 immr=12",
+                "SUB_reg rd=30 rn=16 rm=30", "TBNZ rt=30 b5=1 b40=31", "ADD_imm rd=30 rn=30 imm12=7",
+                "UBFM rd=30 rn=30 immr=12",
                 "CBNZ rt=30", "LDR_x_reg rt=8 rn=16 rm=17",
+                "SUB_imm rd=26 rn=26 imm12=5",  // the block's charge, before its last (transfer) instruction
                 "LDR_w_uimm rt=16 rn=25 imm12=0", "ORR_reg rd=16 rn=16 rm=26 shift=1 imm6=63", "CBNZ rt=16",
                 "LDR_x_uimm rt=17 rn=25 imm12=64", "LDR_x_uimm rt=30 rn=17 imm12=0", "EOR_reg rd=30 rn=30 rm=15",
                 "CBNZ rt=30", "LDP_x_off rt=30 rt2=27 rn=17 imm7=1", "SUB_imm rd=16 rn=17 imm12=32",
@@ -103,12 +104,13 @@ void run_lowering_tests() {
             uint8_t dg[16];
             van_unit_digest(p.w, dg);
             CHECK(!std::memcmp(dg, d.digest, 16));
-            // entries inside the block are stubs: charge the rest, then the body
+            // entries inside the block are stubs: credit the words before
+            // them (the block is charged at its end), then the body
             for (uint32_t i = 1; i < 5; ++i) {
                 const uint32_t e = van_codegen_entry(u, i);
                 CHECK(e > 1 && e < n);
-                if (e && e < n) CHECK(van::decode(c[e]) && van::form_id(van::decode(c[e])) == van::F_SUB_imm &&
-                                      bits(c[e], 21, 10) == 5 - i);
+                if (e && e < n) CHECK(van::decode(c[e]) && van::form_id(van::decode(c[e])) == van::F_ADD_imm &&
+                                      bits(c[e], 4, 0) == 26 && bits(c[e], 21, 10) == i);
             }
             van_codegen_free(u);
         }
@@ -124,8 +126,8 @@ void run_lowering_tests() {
         CHECK(u);
         if (u) {
             CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 1, {
-                "SUB_imm rd=26 imm12=2", "LDR_x_uimm rt=0 rn=20 imm12=1", "LDR_x_uimm rt=1 rn=20 imm12=2",
-                "ADD_reg rd=2 rn=0 rm=1", "STR_x_uimm rt=2 rn=20 imm12=0"}));
+                "LDR_x_uimm rt=0 rn=20 imm12=1", "LDR_x_uimm rt=1 rn=20 imm12=2",
+                "ADD_reg rd=2 rn=0 rm=1", "STR_x_uimm rt=2 rn=20 imm12=0", "SUB_imm rd=26 imm12=2"}));
             van_unit d;
             van_codegen_describe(u, van_codegen_code(u), &d);
             CHECK(d.map == VAN_UNIT_MAP_STATE && d.map_hash == VAN_RGN_MAP_HASH_STATE);

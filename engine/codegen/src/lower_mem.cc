@@ -11,6 +11,8 @@
 // base writeback, so the gadget path's fault is precise. Encodings the
 // architecture leaves UNPREDICTABLE (writeback into the transfer register,
 // LDP to one register) stay on gadgets.
+#include <algorithm>
+
 #include "gen.h"
 
 namespace van::cg {
@@ -196,11 +198,15 @@ namespace {
 template <typename Recompute>
 void spw_probe(Gen& g, Label start, Label access, uint32_t size, bool write, Recompute recompute) {
     Asm& a = g.a;
+    // The window has no index, so unlike a TLB probe the check must also
+    // reject an access that starts below the window's page and ends in it
+    // (va - window negative): tbnz on the sign before the last byte's check.
+    const Label miss = a.label();
     a.ldp(true, kS30, kS17, kVcpu, VAN_RGN_VC_SPW_VA);
     a.sub_reg(true, kS30, kS16, kS30);
+    a.tbnz(kS30, 63, miss);
     if (size > 1) a.add_imm(true, kS30, kS30, size - 1);
     a.lsr(kS30, kS30, 12);
-    const Label miss = a.label();
     a.cbnz(true, kS30, miss);
     ColdScope c(a);
     a.bind(miss);
@@ -274,6 +280,127 @@ bool may_misalign_sp(const Insn& i) {
     return false;
 }
 
+namespace {
+
+constexpr uint32_t kMergeWindow = 256;  // the fill descriptor's size field
+
+// An access a merged run may hold: offset addressing, no writeback, not
+// ordered, not a prefetch.
+bool mergeable(const Gen& g, uint32_t w, Acc* acc) {
+    const Insn& i = g.in[w];
+    if (!i.covered || i.cls != Cls::kMem || !decode_acc(i, acc)) return false;
+    return !acc->prefetch && !acc->ordered && acc->mode == Mode::kOff;
+}
+
+bool writes_base(const Acc& a) {
+    if (a.store || a.rn == 31) return false;
+    return a.rt == a.rn || (a.pair && a.rt2 == a.rn);
+}
+
+// Every member's offset from lo fits its host form ([x16, #d]: LDUR/STUR
+// imm9 0..255, LDP/STP imm7 scaled).
+bool fits(const std::vector<Acc>& m, int64_t lo, int64_t hi) {
+    if (hi - lo > kMergeWindow) return false;
+    for (const Acc& a : m) {
+        const int64_t d = a.off - lo;
+        if (d < 0 || d > 255) return false;
+        if (a.pair && (d % (int64_t(1) << a.size) || d / (int64_t(1) << a.size) > 63)) return false;
+    }
+    return true;
+}
+
+void transfer(Gen& g, const Acc& acc, bool merged, int64_t d) {
+    Asm& a = g.a;
+    auto host_of = [&](uint32_t r) -> uint32_t { return r == 31 ? 31 : g.hreg(r); };
+    if (!merged && (acc.pair || acc.ordered)) a.add_reg(true, kS16, kS16, kS17);
+    if (acc.pair) {
+        const uint32_t h1 = host_of(acc.rt), h2 = host_of(acc.rt2);
+        const Reg r1 = h1 == kNoReg ? kS17 : (h1 == 31 ? kZR : R(h1));
+        const Reg r2 = h2 == kNoReg ? kS30 : (h2 == 31 ? kZR : R(h2));
+        if (acc.store) {
+            if (h1 == kNoReg) a.ldr_u(3, kS17, kState, state_off(acc.rt));
+            if (h2 == kNoReg) a.ldr_u(3, kS30, kState, state_off(acc.rt2));
+        }
+        const uint32_t imm = merged ? uint32_t(d >> acc.size) & 0x7f : 0;
+        a.renamed(acc.host | (imm << 15), {{0, r1}, {10, r2}, {5, kS16}});
+        if (!acc.store) {
+            if (h1 == kNoReg) a.str_u(3, kS17, kState, state_off(acc.rt));
+            if (h2 == kNoReg) a.str_u(3, kS30, kState, state_off(acc.rt2));
+        }
+        return;
+    }
+    const uint32_t h = host_of(acc.rt);
+    const Reg rt = h == kNoReg ? kS30 : (h == 31 ? kZR : R(h));
+    if (acc.store && h == kNoReg) a.ldr_u(3, kS30, kState, state_off(acc.rt));
+    if (merged) {
+        // LDUR/STUR family of the same size and opc: size 111 0 00 opc 0 imm9 00
+        const uint32_t w = 0x38000000u | (acc.host & 0xC0C00000u) | ((uint32_t(d) & 0x1ff) << 12);
+        a.renamed(w, {{0, rt}, {5, kS16}});
+    } else if (acc.ordered) {
+        a.renamed(acc.host, {{0, rt}, {5, kS16}});
+    } else {
+        a.renamed(acc.host, {{0, rt}, {5, kS16}, {16, kS17}});
+    }
+    if (!acc.store && h == kNoReg) a.str_u(3, kS30, kState, state_off(acc.rt));
+}
+
+}  // namespace
+
+void plan_merges(Gen& g) {
+    if (g.flags & VAN_CODEGEN_F_NO_MERGE) return;
+    for (uint32_t w = 0; w < kWords;) {
+        Acc first;
+        if (!mergeable(g, w, &first)) {
+            ++w;
+            continue;
+        }
+        std::vector<Acc> m{first};
+        const uint32_t bytes0 = (first.pair ? 2u : 1u) << first.size;
+        int64_t lo = first.off, hi = first.off + bytes0;
+        uint32_t e = w;
+        while (e + 1 < kWords && !writes_base(m.back())) {
+            Acc n;
+            if (g.in[e + 1].start || !mergeable(g, e + 1, &n) || n.rn != first.rn || n.store != first.store) break;
+            const uint32_t nb = (n.pair ? 2u : 1u) << n.size;
+            const int64_t nlo = std::min(lo, n.off), nhi = std::max(hi, n.off + int64_t(nb));
+            m.push_back(n);
+            if (!fits(m, nlo, nhi)) {
+                m.pop_back();
+                break;
+            }
+            lo = nlo;
+            hi = nhi;
+            ++e;
+        }
+        if (e > w) {
+            const int32_t r = int32_t(g.runs.size());
+            g.runs.push_back({w, e, first.rn, lo, uint32_t(hi - lo), first.store});
+            for (uint32_t k = w; k <= e; ++k) g.run_of[k] = r;
+            g.st.merged_accesses += e - w;
+        }
+        w = e + 1;
+    }
+}
+
+// x16 = host address of the run's window start (probe of the whole window);
+// a miss the fill helper cannot satisfy leaves through X2 at the current word.
+void run_probe(Gen& g, const Gen::MergeRun& r, bool window) {
+    Asm& a = g.a;
+    const Label start = a.label(), access = a.label();
+    a.bind(start);
+    addr_imm(g, r.base, r.lo);
+    if (window && r.base == 31) spw_probe(g, start, access, r.bytes, r.write, [&] { addr_imm(g, r.base, r.lo); });
+    else probe(g, start, r.bytes, r.write, 0);
+    a.bind(access);
+    a.add_reg(true, kS16, kS16, kS17);
+}
+
+void mid_entry(Gen& g, uint32_t word) {
+    const int32_t ri = g.run_of[word];
+    if (ri < 0 || g.runs[size_t(ri)].first == word) return;
+    run_probe(g, g.runs[size_t(ri)], false);
+}
+
 void lower_mem(Gen& g, const Insn& i) {
     Asm& a = g.a;
     Acc acc;
@@ -282,6 +409,12 @@ void lower_mem(Gen& g, const Insn& i) {
     const uint32_t bytes = (acc.pair ? 2u : 1u) << acc.size;
     const bool sp = acc.mode != Mode::kLit && acc.rn == 31;
     if (sp) sp_check(g);
+    if (g.run_of[g.cur] >= 0) {
+        const Gen::MergeRun& r = g.runs[size_t(g.run_of[g.cur])];
+        if (r.first == g.cur) run_probe(g, r, true);
+        transfer(g, acc, true, acc.off - r.lo);
+        return;
+    }
 
     const Label start = a.label(), access = a.label();
     a.bind(start);
@@ -293,35 +426,7 @@ void lower_mem(Gen& g, const Insn& i) {
     if (sp) spw_probe(g, start, access, bytes, acc.store, [&] { emit_address(g, acc); });
     else probe(g, start, bytes, acc.store, 0);
     a.bind(access);
-
-    // the transfer registers (31: XZR)
-    auto host_of = [&](uint32_t r) -> uint32_t { return r == 31 ? 31 : g.hreg(r); };
-    if (acc.pair) {
-        a.add_reg(true, kS16, kS16, kS17);
-        const uint32_t h1 = host_of(acc.rt), h2 = host_of(acc.rt2);
-        const Reg r1 = h1 == kNoReg ? kS17 : (h1 == 31 ? kZR : R(h1));
-        const Reg r2 = h2 == kNoReg ? kS30 : (h2 == 31 ? kZR : R(h2));
-        if (acc.store) {
-            if (h1 == kNoReg) a.ldr_u(3, kS17, kState, state_off(acc.rt));
-            if (h2 == kNoReg) a.ldr_u(3, kS30, kState, state_off(acc.rt2));
-        }
-        a.renamed(acc.host, {{0, r1}, {10, r2}, {5, kS16}});
-        if (!acc.store) {
-            if (h1 == kNoReg) a.str_u(3, kS17, kState, state_off(acc.rt));
-            if (h2 == kNoReg) a.str_u(3, kS30, kState, state_off(acc.rt2));
-        }
-    } else {
-        const uint32_t h = host_of(acc.rt);
-        const Reg rt = h == kNoReg ? kS30 : (h == 31 ? kZR : R(h));
-        if (acc.store && h == kNoReg) a.ldr_u(3, kS30, kState, state_off(acc.rt));
-        if (acc.ordered) {
-            a.add_reg(true, kS16, kS16, kS17);
-            a.renamed(acc.host, {{0, rt}, {5, kS16}});
-        } else {
-            a.renamed(acc.host, {{0, rt}, {5, kS16}, {16, kS17}});
-        }
-        if (!acc.store && h == kNoReg) a.str_u(3, kS30, kState, state_off(acc.rt));
-    }
+    transfer(g, acc, false, 0);
 
     // base writeback, after the access
     if (writeback(acc) && acc.off) {

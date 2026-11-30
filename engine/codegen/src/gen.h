@@ -98,6 +98,17 @@ struct Gen {
     uint32_t nics = 0;
     std::vector<uint32_t> ic_of = std::vector<uint32_t>(kWords, UINT32_MAX);
 
+    // same-base merging (lower_mem.cc): runs of consecutive accesses with one
+    // unchanged base, probed once for their window [base + lo, + bytes)
+    struct MergeRun {
+        uint32_t first, last, base;
+        int64_t lo;
+        uint32_t bytes;
+        bool write;
+    };
+    std::vector<MergeRun> runs;
+    std::vector<int32_t> run_of = std::vector<int32_t>(kWords, -1);
+
     // per-instruction state while lowering
     uint32_t cur = 0;           // word being lowered
     bool sp_ok = false;         // SP known 16-byte aligned on every path to here (this block)
@@ -199,6 +210,10 @@ void sp_test(Gen& g);
 // Whether insn may leave SP misaligned when it was aligned (the gadget
 // translator's rule); the SP fact is dropped after it.
 bool may_misalign_sp(const Insn& i);
+// Same-base merging (lower_mem.cc): plans the runs before lowering;
+// mid_entry() re-establishes a run's probe at an entry inside it.
+void plan_merges(Gen& g);
+void mid_entry(Gen& g, uint32_t word);
 
 inline uint32_t bits(uint32_t v, unsigned hi, unsigned lo) { return (v >> lo) & ((1u << (hi - lo + 1)) - 1); }
 inline int64_t sext(uint64_t v, unsigned width) {
