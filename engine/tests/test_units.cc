@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Native units (region ABI): the identity functions units are matched with,
-// the register map's hash, the vCPU block's region area, and registration
-// before the region runtime exists.
+// the register map's hash, the vCPU block's region area, and what
+// registration accepts (the region runtime itself: test_region.cc).
 #include <cstdint>
 #include <cstring>
 
@@ -101,16 +101,78 @@ TEST(unit_vcpu_region_area) {
     van_engine_destroy(e);
 }
 
-TEST(unit_register_unsupported) {
+TEST(unit_register_validation) {
+    // A unit whose code is one instruction (never entered here): what makes
+    // a description malformed or of another ABI.
+    static const uint32_t code[4] = {0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
+    static uint16_t entries[1024];
+    entries[0] = 1;
+    static const van_unit_exit exits[2] = {{4096, VAN_UNIT_EXIT_BLOCK}, {8, VAN_UNIT_EXIT_STEP}};
+    static const van_unit_link links[1] = {{4096, 0}};
     van_engine* e = van_engine_create(nullptr);
     van_unit u{};
     u.abi = VAN_UNIT_ABI_VERSION;
     u.map = VAN_UNIT_MAP_PINNED;
     u.map_hash = van_unit_map_hash(VAN_UNIT_MAP_PINNED);
     u.profile_hash = van_unit_profile_hash();
+    u.index = 1;
+    u.code = code;
+    u.code_size = sizeof code;
+    u.entries = entries;
+    u.links = links;
+    u.nlinks = 1;
+    u.exits = exits;
+    u.nexits = 2;
     uint64_t handle = 7;
-    CHECK_EQ(van_engine_register_units(e, &u, 1, &handle), VAN_UNIT_E_UNSUPPORTED);
+    auto reg = [&](van_unit x) {
+        handle = 7;
+        return van_engine_register_units(e, &x, 1, &handle);
+    };
+    van_unit x = u;
+    x.abi = 2;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
     CHECK_EQ(handle, 0ull);
+    x = u;
+    x.map_hash ^= 1;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
+    x = u;
+    x.profile_hash ^= 1;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
+    x = u;
+    x.map = 2;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
+    x = u;
+    x.flags = 1;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x = u;
+    x.code_size = 4;  // entry 1 (byte 4) outside the code
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x = u;
+    x.code = reinterpret_cast<const uint8_t*>(code) + 2;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x = u;
+    x.nexits = 0;  // the link's exit is missing
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    static const van_unit_link bad[1] = {{4096, 1}};  // an exit of mode STEP
+    x = u;
+    x.links = bad;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x = u;
+    x.nics = 4097;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    CHECK_EQ(van_engine_register_units(e, nullptr, 1, &handle), uint64_t(VAN_UNIT_E_INVALID));
+    // a good one; the first registration fixes the engine's map
+    CHECK_EQ(reg(u), 0ull);
+    const uint64_t h1 = handle;
+    CHECK(h1 != 0);
+    x = u;
+    x.map = VAN_UNIT_MAP_STATE;
+    x.map_hash = van_unit_map_hash(VAN_UNIT_MAP_STATE);
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
+    CHECK_EQ(reg(u), 0ull);
+    CHECK(handle != h1 && handle != 0);
+    van_engine_unregister_units(e, h1);
+    van_engine_unregister_units(e, h1);  // twice: nothing
     van_engine_unregister_units(e, 0);
     van_engine_destroy(e);
 }
