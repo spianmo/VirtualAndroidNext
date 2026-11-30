@@ -4,7 +4,9 @@
 dylib is byte for byte the file `codesign -s - -i <id>` makes of it, for iOS
 and macOS dylibs of 4 KiB, 20000 bytes and 4 MiB of code (given codesign's
 reservation for the signature, the one number codesign estimates); pack's own
-exact reservation passes `codesign -v`; a changed byte of code fails it."""
+exact reservation passes `codesign -v`; a changed byte of code fails it.
+The designated requirement pack gives an Apple Development signature
+decompiles (`csreq -t`) to the text Xcode's signatures show."""
 from __future__ import annotations
 
 import argparse
@@ -65,6 +67,17 @@ def main() -> int:
     if v.returncode == 0:
         packtest.fail("codesign -v accepted a dylib whose code changed after signing")
     print(f"ok   tampered: codesign -v refuses it ({v.stderr.strip().splitlines()[-1]})")
+    # the designated requirement, read back by Apple's decompiler (it shows
+    # the meaning; the right nesting is checked byte for byte by pack-unit-sign)
+    cn = "Apple Development: Probe Test (ABCDE12345)"
+    req = d / "requirement.bin"
+    packtest.run([vp, "requirement", "--identifier", IDENT, "--common-name", cn, "--out", str(req)])
+    text = packtest.run(["csreq", "-r", str(req), "-t"]).stdout.strip()
+    want = (f'designated => identifier "{IDENT}" and anchor apple generic and certificate leaf[subject.CN] = "{cn}" '
+            'and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */')
+    if text != want:
+        packtest.fail(f"csreq -t of pack's designated requirement:\n  got  {text}\n  want {want}")
+    print("ok   designated requirement: csreq -t shows Xcode's text")
     return 0
 
 

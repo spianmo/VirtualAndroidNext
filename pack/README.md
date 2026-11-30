@@ -135,8 +135,12 @@ no instruction names x18 and runs the code in-process on arm64 hosts).
 
 ```sh
 cmake --workflow --preset check-unit      # pack-unit-* among them
-cmake --workflow --preset check-tooling   # pack-cms-openssl; on macOS pack-codesign-equal, pack-load-darwin
+cmake --workflow --preset check-tooling   # pack-cms-openssl; on macOS pack-codesign-equal, pack-load-darwin(-identity)
 ```
+
+The tests that need OpenSSL take the first `openssl` on `PATH` (then
+Homebrew's `openssl@3`) that is OpenSSL, not LibreSSL (macOS's
+`/usr/bin/openssl`); without one they are skipped, not passed.
 
 | Test | Suite | Checks |
 |---|---|---|
@@ -145,11 +149,12 @@ cmake --workflow --preset check-tooling   # pack-cms-openssl; on macOS pack-code
 | `pack-unit-x509`, `-profile` | unit | the bundled Apple certificates' facts and fingerprints, synthetic leaves, Apple's chain by issuer; profiles in DER and segmented BER |
 | `pack-unit-macho`, `-trie` | unit | the dylib's structure, alignment, exports, refusals; the trie with shared prefixes |
 | `pack-unit-probe` | unit | the expected values, no x18, the code run in this process (arm64) |
-| `pack-unit-sign`, `-cms`, `-capi` | unit | ad hoc and identity signatures' every field, the requirement as `codesign` encodes it (`csreq -b`'s leaves), the cdhashes plist, the CMS's structure and attributes, refusals, the C API |
+| `pack-unit-sign`, `-cms`, `-capi` | unit | ad hoc and identity signatures' every field, a changed byte of code in 4 KiB and 16 KiB pages, the requirement as `codesign` encodes it (`csreq -b`'s leaves; a fixed encoding), the cdhashes plist, the CMS's structure and attributes (the certificates in DER order, not the order given), refusals (a leaf of no bundled Apple CA without a chain, a main executable), the C API |
 | `pack-unit-seckey` | unit (Darwin) | the callback through Security.framework (an in-memory RSA key; message and digest algorithms) verifies with `SecKeyVerifySignature` |
-| `pack-codesign-equal` | tooling (Darwin) | equal to `codesign -s -`'s file, `codesign -v`, `-dvvvvvv`'s fields, a changed byte refused |
-| `pack-cms-openssl` | tooling (needs OpenSSL with cms; skipped with LibreSSL) | `openssl cms -verify` with a throwaway CA and leaf made at test time; a changed CodeDirectory fails; the attributes |
-| `pack-load-darwin` | tooling (Darwin) | `dlopen` and call of ad hoc 4 KiB and 4 MiB probes and of test-identity ones (loads without a Team ID; refused with one) |
+| `pack-codesign-equal` | tooling (Darwin) | equal to `codesign -s -`'s file, `codesign -v`, `-dvvvvvv`'s fields, a changed byte refused; the designated requirement (`van-pack requirement`) through `csreq -t` is Xcode's text |
+| `pack-cms-openssl` | tooling (needs OpenSSL; skipped without) | `openssl cms -verify` with a throwaway CA and leaf made at test time; a changed CodeDirectory fails; the attributes, the signing time the one given; a changed byte of code fails `van-pack inspect` |
+| `pack-load-darwin` | tooling (Darwin) | `dlopen` and call of ad hoc 4 KiB and 4 MiB probes; a changed byte fails `codesign -v` |
+| `pack-load-darwin-identity` | tooling (Darwin; needs OpenSSL, skipped without) | test-identity signed probes: `codesign -v` valid, load without a Team ID, refused with one |
 
 Test identities are made at test time (openssl, or an in-memory SecKey);
 no certificate or key of a real identity is in a test, a fixture or a log.

@@ -170,6 +170,11 @@ TEST(sign, reserve_and_page_size)
     CHECK_OK(sign::read_signature(four, sig, error), error);
     CHECK_EQ(sig.page_shift, std::uint32_t(12));
     CHECK_OK(sign::verify_hashes(four, sig, error), error);
+    // a changed byte of code in a 4 KiB page: that page's hash no longer matches
+    Bytes four_tampered = four;
+    four_tampered[std::size_t(sig.code_limit) - 4096 - 100] ^= 0x40;
+    CHECK(!sign::verify_hashes(four_tampered, sig, error));
+    CHECK(error.find("page") != std::string::npos);
     // no identifier: refused
     o = options("");
     Bytes none = base;
@@ -235,8 +240,13 @@ TEST(sign, cdhashes_plist_as_codesign_writes_it)
 
 TEST(cms, identity_signature)
 {
+    // a leaf larger than Apple's CA certificates (1109 and 1215 bytes), as a
+    // real one is: the certificate SET's DER order then differs from the
+    // order leaf, intermediate, root
     test::CertSpec spec;
+    spec.organization = "Probe Test " + std::string(480, 'p');
     Bytes leaf_der = test::make_certificate(spec);
+    CHECK(leaf_der.size() > apple_certificates()[1].der.size());
     std::string error;
     auto leaf = parse_certificate(leaf_der, error);
     CHECK_OK(leaf.has_value(), error);
@@ -252,7 +262,16 @@ TEST(cms, identity_signature)
     CHECK_EQ(sig.flags, std::uint32_t(0));
     CHECK_EQ(sig.team_id, std::string("TESTTEAM01"));
     CHECK_EQ(sig.code_slots, std::uint32_t((sig.code_limit + 16383) / 16384));
-    CHECK(sig.requirements == sign::apple_designated_requirement(sig.identifier, spec.common_name));
+    // designated => identifier "org.virtualandroidnext.pack.probe" and anchor
+    // apple generic and certificate leaf[subject.CN] = "Apple Development:
+    // Probe Test (ABCDE12345)" and certificate 1[field.1.2.840.113635.100.6.2.1]
+    // /* exists */, nested to the right (encoded independently of pack)
+    CHECK_EQ(to_hex(sig.requirements),
+             std::string("fade0c01000000c4000000010000000300000014fade0c00000000b00000000100000006000000020000002"
+                         "16f72672e7669727475616c616e64726f69646e6578742e7061636b2e70726f6265000000000000060000"
+                         "000f000000060000000b000000000000000a7375626a6563742e434e0000000000010000002a4170706c65"
+                         "20446576656c6f706d656e743a2050726f626520546573742028414243444531323334352900000000000e"
+                         "000000010000000a2a864886f76364060201000000000000"));
     // the team follows the identifier in the CodeDirectory
     const std::uint8_t *cd = sig.code_directory.data();
     CHECK_EQ(get_be32(cd + 48), std::uint32_t(0x58 + sig.identifier.size() + 1));
@@ -291,6 +310,12 @@ TEST(cms, identity_signature)
         CHECK(present);
     }
     CHECK(der::set_of(want) == der::tlv(der::SET, certs.content()));   // DER order
+    // ... which is not the order given: intermediate, root, then the leaf
+    Bytes given;
+    for (const Bytes &w : want)
+        put_bytes(given, w);
+    CHECK(Bytes(certs.content()) != given);
+    CHECK(got[0] == apple_certificates()[0].der && got[1] == apple_certificates()[1].der && got[2] == leaf_der);
     der::Element infos = child(s, der::SET);
     CHECK(s.at_end());
     der::Reader ir(infos);
@@ -341,6 +366,11 @@ TEST(cms, identity_signature)
     CHECK_EQ(oids[2], std::string("1.2.840.113549.1.9.4"));
     CHECK_EQ(oids[3], std::string("1.2.840.113635.100.9.2"));
     CHECK_EQ(oids[4], std::string("1.2.840.113635.100.9.1"));
+
+    // a changed byte of code on the last page: its hash no longer matches
+    Bytes tampered = image;
+    tampered[std::size_t(sig.code_limit) - 1] ^= 0x01;
+    CHECK(!sign::verify_hashes(tampered, sig, error));
 }
 
 TEST(cms, refuses)

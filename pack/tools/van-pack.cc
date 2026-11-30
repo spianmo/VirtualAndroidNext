@@ -13,6 +13,9 @@
 //   van-pack inspect FILE          the signature, its hashes checked (JSON)
 //   van-pack extract FILE CD CMS   the CodeDirectory and the CMS blob to files
 //   van-pack cert FILE.der         a certificate's facts (JSON)
+//   van-pack requirement --identifier ID --common-name CN --out FILE
+//                                  the requirements blob (fade0c01) a signature
+//                                  of an Apple Development leaf of that CN gets
 //   van-pack profile FILE          a provisioning profile's facts (JSON)
 //   van-pack load FILE SEED TEXT-SIZE   (Darwin) dlopen a probe dylib, call it,
 //                                  compare (exit 0: loaded, called, equal)
@@ -49,7 +52,8 @@ namespace {
 
 int usage()
 {
-    std::fprintf(stderr, "usage: van-pack probe|sign|inspect|extract|cert|profile|load ... (see the source's header)\n");
+    std::fprintf(stderr, "usage: van-pack probe|sign|inspect|extract|cert|requirement|profile|load ... "
+                         "(see the source's header)\n");
     return 2;
 }
 
@@ -300,6 +304,18 @@ int cmd_cert(const Args &a)
     return 0;
 }
 
+int cmd_requirement(const Args &a)
+{
+    if (a.get("identifier").empty() || a.get("common-name").empty() || a.get("out").empty())
+        return usage();
+    if (!write_file(a.get("out"), sign::apple_designated_requirement(a.get("identifier"), a.get("common-name")),
+                    false)) {
+        std::fprintf(stderr, "van-pack: cannot write %s\n", a.get("out").c_str());
+        return 1;
+    }
+    return 0;
+}
+
 int cmd_profile(const Args &a)
 {
     if (a.positional.empty())
@@ -372,6 +388,8 @@ int main(int argc, char **argv)
         return cmd_inspect(a, true);
     if (cmd == "cert")
         return cmd_cert(a);
+    if (cmd == "requirement")
+        return cmd_requirement(a);
     if (cmd == "profile")
         return cmd_profile(a);
     if (cmd == "load")

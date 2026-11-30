@@ -5,11 +5,14 @@
 #            seckey group, Security.framework, on Darwin)
 #   tooling  pack-cms-openssl: the CMS of an identity signature verified by
 #            openssl cms -verify, with a throwaway CA and leaf made at test
-#            time (skipped without an openssl that has cms);
+#            time (skipped without an OpenSSL);
 #            pack-codesign-equal (Darwin): ad hoc signatures equal byte for
-#            byte to codesign -s -'s for the same unsigned dylibs;
-#            pack-load-darwin (Darwin): codesign -dvvv/-v and dlopen in a test
-#            process of ad hoc and test-identity signed probe dylibs
+#            byte to codesign -s -'s for the same unsigned dylibs, the
+#            designated requirement through csreq -t;
+#            pack-load-darwin (Darwin): codesign -v and dlopen in a test
+#            process of ad hoc signed probe dylibs;
+#            pack-load-darwin-identity (Darwin): the same of test-identity
+#            signed ones (skipped without an OpenSSL)
 
 add_executable(van_pack_unit_tests
     check_main.cc
@@ -34,15 +37,29 @@ foreach(group IN LISTS groups)
     van_add_test(NAME pack-unit-${group} SUITE unit COMMAND van_pack_unit_tests ${group})
 endforeach()
 
-find_program(VAN_PACK_OPENSSL openssl)
+# an OpenSSL, not LibreSSL (macOS's /usr/bin/openssl, which has no cms): the
+# first on PATH, then Homebrew's openssl@3
+function(van_pack_openssl_validator result candidate)
+    execute_process(COMMAND "${candidate}" version INPUT_FILE /dev/null OUTPUT_VARIABLE out ERROR_QUIET
+        RESULT_VARIABLE rc TIMEOUT 20)
+    if(NOT rc EQUAL 0 OR NOT out MATCHES "^OpenSSL ")
+        set(${result} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+find_program(VAN_PACK_OPENSSL openssl
+    PATHS /opt/homebrew/opt/openssl@3/bin /usr/local/opt/openssl@3/bin
+    VALIDATOR van_pack_openssl_validator)
+set(van_pack_openssl_args "")   # no --openssl: the tests that need it skip
 if(VAN_PACK_OPENSSL)
-    van_add_python_test(NAME pack-cms-openssl SUITE tooling
-        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tooling/cms_openssl.py"
-        ARGS --van-pack "$<TARGET_FILE:van-pack>" --openssl "${VAN_PACK_OPENSSL}"
-        SKIP_RETURN_CODE 77)
+    set(van_pack_openssl_args --openssl "${VAN_PACK_OPENSSL}")
 else()
-    message(STATUS "pack-cms-openssl: skipped, no openssl")
+    message(STATUS "pack: no OpenSSL (LibreSSL is not enough): pack-cms-openssl and pack-load-darwin-identity skip")
 endif()
+
+van_add_python_test(NAME pack-cms-openssl SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tooling/cms_openssl.py"
+    ARGS --van-pack "$<TARGET_FILE:van-pack>" ${van_pack_openssl_args}
+    SKIP_RETURN_CODE 77)
 
 if(APPLE)
     van_add_python_test(NAME pack-codesign-equal SUITE tooling
@@ -51,6 +68,10 @@ if(APPLE)
         SKIP_RETURN_CODE 77)
     van_add_python_test(NAME pack-load-darwin SUITE tooling
         SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tooling/load_darwin.py"
-        ARGS --van-pack "$<TARGET_FILE:van-pack>" --openssl "${VAN_PACK_OPENSSL}"
+        ARGS --van-pack "$<TARGET_FILE:van-pack>" --cases adhoc
+        SKIP_RETURN_CODE 77)
+    van_add_python_test(NAME pack-load-darwin-identity SUITE tooling
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tooling/load_darwin.py"
+        ARGS --van-pack "$<TARGET_FILE:van-pack>" --cases identity ${van_pack_openssl_args}
         SKIP_RETURN_CODE 77)
 endif()
