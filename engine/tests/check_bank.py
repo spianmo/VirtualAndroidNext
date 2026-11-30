@@ -76,7 +76,7 @@ def main() -> int:
 
     gen = load_generator(args.generator)
     bank, tail = gen.build()
-    errors = gen.check(bank, tail)
+    errors = gen.check(bank, tail) + gen.check_map() + gen.check_region(tail)
     flag_gadgets = {name for name, _, sets in bank.gadgets if sets}
     all_gadgets = {name for name, _, _ in bank.gadgets}
 
