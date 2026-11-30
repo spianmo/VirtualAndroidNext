@@ -36,6 +36,7 @@ extern const uint64_t rgnu_a_tab[], rgnu_b_tab[], rgnu_c_tab[], rgnu_s_tab[];
 namespace {
 
 using namespace a64;
+using van::Binding;
 using van::NtEntry;
 
 constexpr uint64_t kA = 0x100000, kB = 0x101000, kC = 0x102000, kS = 0x104000;
@@ -826,4 +827,78 @@ TEST(rgn_dispatcher_fills_table) {
     run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC; }, "fill the IC");
     run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC + 8; }, "table hit");
     CHECK_EQ(stats(u).rgn_resolves, resolves + 1);  // only the IC's first fill
+}
+
+// An empty region ring entry: a RET whose register holds VAN_RGN_NO_PC
+// matches it and takes the gadget path's indirect branch to BranchAddr of
+// that value; selecting another space clears the ring.
+TEST(rgn_ring_empty_entry) {
+    World r(false), u(true);
+    run_both(r, u, kB + 20, [](van_cpu_state& s) { s.x[30] = VAN_RGN_NO_PC; }, "ret to NO_PC");
+    CHECK_EQ(u.g.ex.kind, VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(u.g.ex.pc, ~uint64_t(3));
+    CHECK_EQ(stats(u).rgn_indirect, 1u);
+    // a call leaves an entry; another space's selection clears it
+    run_both(r, u, kB, [](van_cpu_state&) {}, "call");
+    Space s2(u.g.e);
+    van_cpu_set_aspace(u.g.c, s2.as);
+    van_cpu_set_aspace(u.g.c, u.g.as);
+    CHECK(u.g.c->a.rr_top == &u.g.c->a.rr[0]);
+    bool empty = true;
+    for (const auto& e : u.g.c->a.rr) empty = empty && e.pc == VAN_RGN_NO_PC;
+    CHECK(empty);
+    van_aspace_destroy(s2.as);
+}
+
+// A link whose target page is not mapped raises the gadget path's
+// instruction abort there and stays unresolved: once the page is mapped the
+// link goes native.
+TEST(rgn_link_unmapped) {
+    World r(false), u(true);
+    testenv::Guest::Page b[2];
+    b[0] = r.g.pages.at(kB);
+    b[1] = u.g.pages.at(kB);
+    r.g.pages.erase(kB);
+    u.g.pages.erase(kB);
+    run_both(r, u, kA + 64, [](van_cpu_state&) {}, "unmapped target");
+    CHECK_EQ(u.g.ex.kind, VAN_EXIT_PAGE_FAULT);
+    CHECK_EQ(u.g.ex.pc, kB);
+    CHECK_EQ(u.g.ex.access, VAN_ACCESS_EXEC);
+    const uint64_t* slot = reinterpret_cast<const uint64_t*>(u.g.as->bindings.at(kA)) + VAN_RGN_BND_SLOTS / 8;
+    CHECK_EQ(slot[0], reinterpret_cast<uint64_t>(&van::van_rgn_link_resolve));
+    r.g.pages[kB] = b[0];
+    u.g.pages[kB] = b[1];
+    const uint64_t enters = stats(u).rgn_enters;
+    run_both(r, u, kA + 64, [](van_cpu_state& s) { s.x[1] = 1; }, "mapped target");
+    CHECK_EQ(u.g.ex.pc, kB + 16);
+    CHECK_EQ(stats(u).rgn_enters, enters + 1);  // the link went native
+    CHECK(slot[1] == reinterpret_cast<uint64_t>(u.g.as->bindings.at(kB)));
+}
+
+// Killing a binding resets what leads into it: another binding's link slot
+// and IC slot, and its native-table entries; the next transitions resolve
+// again.
+TEST(rgn_kill_resets_incoming) {
+    World r(false), u(true);
+    run_both(r, u, kB + 60, [](van_cpu_state& s) { s.x[1] = 1; }, "link to C");
+    run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC; }, "IC to C");
+    const uint64_t* bb = reinterpret_cast<const uint64_t*>(u.g.as->bindings.at(kB));
+    const uint64_t* link0 = bb + VAN_RGN_BND_SLOTS / 8;
+    const uint64_t* ic0 = link0 + 2;
+    Binding* c0 = u.g.as->bindings.at(kC);
+    CHECK_EQ(link0[1], reinterpret_cast<uint64_t>(c0));
+    CHECK_EQ(ic0[0], kC);
+    const NtEntry* t = u.g.as->ntab;
+    const uint32_t i = uint32_t((kC ^ (kC >> VAN_RGN_NT_SHIFT)) >> 2) & (VAN_RGN_NT_ENTRIES - 1);
+    CHECK(t && t[i].pc == kC);
+    van_engine_invalidate_code(u.g.e, u.g.host(kC), 4096);
+    CHECK_EQ(link0[0], reinterpret_cast<uint64_t>(&van::van_rgn_link_resolve));
+    CHECK_EQ(link0[1], reinterpret_cast<uint64_t>(bb));
+    CHECK_EQ(ic0[0], VAN_RGN_NO_PC);
+    CHECK_EQ(ic0[1], 0ull);
+    CHECK(t && t[i].pc == VAN_RGN_NO_PC);
+    run_both(r, u, kB + 60, [](van_cpu_state& s) { s.x[1] = 2; }, "link again");
+    run_both(r, u, kB + 72, [](van_cpu_state& s) { s.x[11] = kC; }, "IC again");
+    CHECK_EQ(ic0[0], kC);
+    CHECK(u.g.as->bindings.at(kC) != nullptr);
 }
