@@ -617,7 +617,7 @@ void NativeCode::examine(size_t max)
     for (uint64_t frame : profile_.unexamined(max)) {
         FrameStat* f = profile_.find(frame);
         if (!f) continue;
-        if (written(frame)) {
+        if (written(frame) || f->writable) {
             f->state = FrameState::Written;
             continue;
         }
@@ -736,7 +736,7 @@ void NativeCode::generate()
         }
         FrameStat* f = profile_.find(frame);
         if (!f) continue;
-        if (written(frame)) {
+        if (written(frame) || f->writable) {
             f->state = FrameState::Written;
             continue;
         }

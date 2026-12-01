@@ -176,8 +176,10 @@ TEST(profile_counts_hints_and_changes)
     CHECK(fa->hinted(7) && fa->hinted(9) && !fa->hinted(8));
     CHECK((fa->hint_words() == std::vector<uint16_t>{7, 9}));
     CHECK(p.find(reinterpret_cast<uint64_t>(b))->writable);
+    // a page the guest may write is never examined nor generated
+    CHECK(p.find(reinterpret_cast<uint64_t>(b))->state == FrameState::Written);
     // the hottest first; only New frames are examined, only candidates generated
-    CHECK((p.unexamined(10) == std::vector<uint64_t>{reinterpret_cast<uint64_t>(a), reinterpret_cast<uint64_t>(b)}));
+    CHECK((p.unexamined(10) == std::vector<uint64_t>{reinterpret_cast<uint64_t>(a)}));
     CHECK(p.candidates(1, 10).empty());
     fa->state = FrameState::Candidate;
     CHECK((p.candidates(2, 10) == std::vector<uint64_t>{reinterpret_cast<uint64_t>(a)}));
@@ -206,6 +208,14 @@ TEST(profile_counts_hints_and_changes)
     fb->state = FrameState::Covered;
     p.reexamine();
     CHECK(fb->state == FrameState::New);
+    // a candidate sampled later through a writable mapping: never generated
+    const void* c = frames + 2 * 4096;
+    p.add(make_event(c, EventKind::Sample, 1));
+    p.add(make_event(c, EventKind::Sample, 1));
+    p.find(reinterpret_cast<uint64_t>(c))->state = FrameState::Candidate;
+    p.add(make_event(c, EventKind::SampleWritable, 1));
+    CHECK(p.find(reinterpret_cast<uint64_t>(c))->state == FrameState::Written);
+    for (uint64_t f : p.candidates(1, 10)) CHECK(f != reinterpret_cast<uint64_t>(c));
     // the limit: the coldest go
     alignas(4096) static uint8_t many[20 * 4096];
     for (int f = 0; f < 20; f++)
@@ -762,6 +772,27 @@ TEST(code_the_guest_writes_is_not_generated)
     CHECK_EQ(nc.status().packs, 0u);
     CHECK_EQ(nc.status().hot_pages, 0u);
     // the kernel freed the frame: it may be generated again
+    nc.frames_changed(0, g_code, 4096);
+    r.samples();
+    CHECK(r.generate());
+    CHECK_EQ(nc.status().packs, 1u);
+}
+
+TEST(a_writable_and_executable_page_is_not_generated)
+{
+    make_program();
+    Instance in;
+    NativeCode nc(in.dir, in.root, collect());
+    nc.configure(test_config());
+    Run r(nc);
+    // samples of the frame through a mapping the guest may write (a JIT's
+    // RWX region): never generated, whatever its other samples
+    for (uint32_t w : {0u, 2u, 8u}) nc.sample(0, g_code, w, VAN_PROT_READ | VAN_PROT_WRITE | VAN_PROT_EXEC);
+    r.samples();
+    CHECK(r.generate());
+    CHECK_EQ(nc.status().packs, 0u);
+    CHECK_EQ(nc.status().hot_pages, 0u);
+    // the kernel freed or wrote the frame: it starts again from nothing
     nc.frames_changed(0, g_code, 4096);
     r.samples();
     CHECK(r.generate());

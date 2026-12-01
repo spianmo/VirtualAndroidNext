@@ -3148,7 +3148,9 @@ tells it (`van_kernel_host_options.native`).
   its frame with the kernel's page walk, still in the run's state, and
   puts the frame, the word and whether the page is writable into the
   vCPU's ring (8192 events, no lock, no allocation; a full ring drops
-  them, counted). The pipeline's thread (`van-native`, utility QoS, every
+  them, counted); it stays on while native code is, as it costs a page walk
+  at exits the run has anyway (optimization history: about 0.1 % of the
+  process's CPU on the vCPUs' threads). The pipeline's thread (`van-native`, utility QoS, every
   250 ms, waiting while the guest is paused) counts each frame's samples
   (halved every 5 minutes; at most 32768 frames, the coldest dropped) and
   the words sampled, which are block starts, the generator's entry hints.
@@ -3161,7 +3163,12 @@ tells it (`van_kernel_host_options.native`).
 - What is never generated: code the guest writes. A frame on which the
   guest ran `IC IVAU` (the engine's `code_invalidated`: ART's JIT cache,
   other JITs, self-modifying code) is left out until the kernel frees or
-  writes it; so is a page writable and executable at once. File-backed
+  writes it; so is a frame sampled through a mapping writable and
+  executable at once (an RWX JIT region), however it is mapped elsewhere
+  (a unit made from another frame with the same bytes still matches it, as
+  units match bytes and the engine invalidates them like translations).
+  Anonymous executable memory that is neither (a JIT's read-only execute
+  view) is covered only until its first `IC IVAU`. File-backed
   code is generated wherever it comes from: the image's partitions and
   APEX payloads, and the third-party apps' native libraries and their
   `odex`/`oat` code under `/data` (their pages are page-cache frames like
@@ -3265,7 +3272,8 @@ tells it (`van_kernel_host_options.native`).
   `native-status`, `native-generate` and `native-forget` commands): off by
   default, on during the run, a pack generated from the run's profile,
   loaded and registered while the guest runs, its units entered with the
-  guest healthy, the next start loading it from disk, off and forget.
+  guest healthy, the next start of the process registering it again, the
+  next launch (a new process) loading it from disk, off and forget.
 
 ## The freestanding kernel (`van-kernel`)
 

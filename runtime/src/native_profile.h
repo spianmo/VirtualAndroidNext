@@ -74,7 +74,7 @@ enum class FrameState : uint8_t {
     Candidate,   // examined: no loaded unit has its bytes
     Covered,     // a loaded unit has its bytes (entries)
     Skipped,     // examined: the generator made nothing of it, or it is not readable
-    Written,     // the guest writes code there (JIT): never generated
+    Written,     // the guest writes code there (JIT), or may (writable): never generated
 };
 
 struct FrameStat {

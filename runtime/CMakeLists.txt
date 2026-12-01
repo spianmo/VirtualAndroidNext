@@ -1166,8 +1166,8 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         RESOURCE_LOCK van-mac-gpu)
     # native code (README.md, Native code): the running guest profiled, a
     # pack of its hot pages generated, signed ad hoc, loaded and its units
-    # entered with the guest healthy; the next start loads it from disk;
-    # off and forget
+    # entered with the guest healthy; the next start registers it again,
+    # the next launch (a new process) loads it from disk; off and forget
     van_add_python_test(NAME runtime-vm-darwin-native SUITE integration TIMEOUT 3600
         SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"

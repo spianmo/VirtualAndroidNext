@@ -3029,8 +3029,9 @@ def native_workload(probe: Probe, guest: Guest, seconds: float) -> None:
 def native_check(args, data: str) -> int:
     """runtime-vm-darwin-native: the guest profiled, a pack generated from its
     hot pages, signed ad hoc, written, loaded and registered while it runs;
-    its units entered with the guest healthy; the next start loads it from
-    disk; off and forget"""
+    its units entered with the guest healthy; the next start registers it
+    again; the next launch (a new process) loads it from disk; off and
+    forget"""
     vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
     prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
                            "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
@@ -3039,9 +3040,12 @@ def native_check(args, data: str) -> int:
     if prep.returncode:
         print(prep.stdout, file=sys.stderr)
         return 1
-    probe = Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
-                   "--vcpus", str(args.vcpus)],
-                  os.path.join(args.scratch, "probe.err"))
+    def new_probe(name: str) -> Probe:
+        return Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                      "--vcpus", str(args.vcpus)],
+                     os.path.join(args.scratch, name))
+
+    probe = new_probe("probe.err")
     guest = Guest(probe)
     native_dir = os.path.join(vm, "native")
 
@@ -3116,7 +3120,7 @@ def native_check(args, data: str) -> int:
         if crashes() != crashes0:
             raise Failure(f"{crashes() - crashes0} crashes in logcat with native code")
 
-        # the next start: the pack from disk, loaded and registered at once
+        # the next start of this process: the pack it loaded registered again
         probe.call("stop 60000", timeout=90)
         if probe.info()["state"] != "0":
             raise Failure("not stopped")
@@ -3127,21 +3131,43 @@ def native_check(args, data: str) -> int:
         probe.call("start")
         probe.wait_state(3, args.timeout, t2)
         guest.boot(600)
+        if not re.search(r"van-native: registered \d+ units of 1 packs", kernel_log_text(logs)):
+            raise Failure("the next start: no 'registered' line")
+        st = native_status(probe)
+        if st["loaded"] != 1 or st["units"] <= 0:
+            raise Failure(f"the next start: {st}")
+        log(f"the next start: {st['units']} pages native")
+        # (each start's logs are new: crashes counted from its boot)
+
+        # the next launch (a new process): the pack from disk, checked,
+        # loaded and registered before the boot
+        probe.call("stop 60000", timeout=90)
+        probe.close()
+        probe = new_probe("probe2.err")
+        guest = Guest(probe)
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the second probe did not start")
+        probe.call("native on 256")
+        t3 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout, t3)
+        guest.boot(600)
         text = kernel_log_text(logs)
         loaded = re.search(r"van-native: loaded (pack-\d+\.dylib): \d+ units.*", text)
-        if not loaded or "van-native: registered" not in text:
-            raise Failure("the next start: no 'loaded' and 'registered' lines")
-        log(f"the next start: {loaded.group(0).strip()}")
+        if not loaded or not re.search(r"van-native: registered \d+ units of 1 packs", text):
+            raise Failure("the next launch: no 'loaded' and 'registered' lines")
+        log(f"the next launch: {loaded.group(0).strip()}")
+        crashes0 = crashes()
         st = native_status(probe)
         if st["loaded"] < 1 or st["units"] <= 0:
-            raise Failure(f"the next start: {st}")
+            raise Failure(f"the next launch: {st}")
         native_workload(probe, guest, NATIVE_WINDOW_S / 2)
-        st = guest.wait("entries after the next start", lambda: (s := native_status(probe))["entries"] > 0 and s,
+        st = guest.wait("entries after the next launch", lambda: (s := native_status(probe))["entries"] > 0 and s,
                         60, 2)
-        healthy("after the next start")
+        healthy("after the next launch")
         if crashes() != crashes0:
-            raise Failure(f"{crashes() - crashes0} crashes in logcat after the next start")
-        log(f"the next start: {st['entries']} entries, {st['units']} pages native")
+            raise Failure(f"{crashes() - crashes0} crashes in logcat after the next launch")
+        log(f"the next launch: {st['entries']} entries, {st['units']} pages native")
 
         # off: profiling stops, the units stay for the run; forget: the packs go
         probe.call("native off")

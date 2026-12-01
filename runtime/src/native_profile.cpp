@@ -33,6 +33,9 @@ void Profile::add(uint64_t e)
     if (kind == EventKind::SampleWritable) {
         f.writable = true;
         totals_.writable++;
+        // a page the guest may write is never generated (a unit that
+        // covers its bytes from elsewhere still matches it)
+        if (f.state != FrameState::Covered) f.state = FrameState::Written;
     }
     if (f.state == FrameState::Covered && f.entries && f.entries[word]) totals_.covered++;
     if (f.state == FrameState::Written) totals_.written++;
