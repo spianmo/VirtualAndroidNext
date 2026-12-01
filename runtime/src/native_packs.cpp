@@ -282,6 +282,20 @@ void free_units(std::vector<Generated>& units)
     units.clear();
 }
 
+uint64_t pack_unit_bytes(const Generated& g)
+{
+    van_unit d;
+    van_codegen_describe(g.unit, van_codegen_code(g.unit), &d);
+    // pack/README.md, Native-code packs: code 16-byte aligned; 1024 entries
+    // of 2 bytes, the links and exits (8 bytes each), 8-byte aligned; a
+    // 64-byte record
+    const uint64_t code = (uint64_t(d.code_size) + 15) & ~uint64_t(15);
+    const uint64_t tables = (2048 + 8 * uint64_t(d.nlinks) + 8 * uint64_t(d.nexits) + 7) & ~uint64_t(7);
+    const uint64_t bytes = code + tables + 64;
+    // a SHA-256 hash of every 4 KiB page of the signed file
+    return bytes + (bytes + 4095) / 4096 * 32;
+}
+
 bool make_pack(const std::vector<Generated>& units, van_pack_native_info info, const std::string& key,
                Identity* identity, int64_t now, std::vector<uint8_t>* out, uint64_t* header_offset,
                std::string* error)

@@ -189,6 +189,7 @@ private:
     bool reexamine_ = false;
     bool paused_ = false;
     uint64_t run_start_ms_ = 0, last_attempt_ms_ = 0, backlog_since_ms_ = 0, disk_retry_ms_ = 0;
+    uint64_t compact_retry_ms_ = 0;   // a merge that failed waits until then
 
     // the run: the engine (registrations), the frames (reads)
     std::mutex engine_mu_;

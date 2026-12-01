@@ -1041,4 +1041,228 @@ TEST(a_new_identity_signs_the_packs_again)
     g_lines = nullptr;
 }
 
+namespace {
+
+// More guest pages (pipeline tests only: the guest runs page A): page A's
+// bytes with another loop count, so their units' digests differ
+uint8_t* other_page(int k)
+{
+    uint8_t* p = g_ram + 4096 * k;
+    std::memcpy(p, g_code, 4096);
+    reinterpret_cast<uint32_t*>(p)[1] = movz(1, 5000 - 1000 * uint32_t(k));
+    return p;
+}
+uint8_t* page_b() { return other_page(1); }
+uint8_t* page_c() { return other_page(2); }
+
+void sample_page(NativeCode& nc, const uint8_t* page)
+{
+    for (uint32_t w : {0u, 2u, 8u}) nc.sample(0, page, w, VAN_PROT_READ | VAN_PROT_EXEC);
+    nc.run_round();
+}
+void sample_b(NativeCode& nc) { sample_page(nc, page_b()); }
+
+size_t count(const std::vector<std::string>& lines, const std::string& part)
+{
+    size_t n = 0;
+    for (const std::string& l : lines)
+        if (l.find(part) != std::string::npos) n++;
+    return n;
+}
+
+// What a pack of page's unit adds to its file, as the pipeline estimates it
+uint64_t unit_bytes(const uint8_t* page)
+{
+    int err = 0;
+    Generated g = generate_unit(page, {0, 2, 8}, VAN_UNIT_MAP_PINNED, &err);
+    REQUIRE(g.unit != nullptr);
+    const uint64_t n = pack_unit_bytes(g);
+    std::vector<Generated> one{g};
+    free_units(one);
+    return n;
+}
+
+}  // namespace
+
+// A merge of more than max_packs packs that cannot be written (low disk)
+// waits: the disk checked before the merged pack is built and signed, one
+// failure, then nothing until the deadline; a merge that can be written
+// leaves one pack, which the next run loads
+TEST(a_merge_waits_after_a_failure_and_the_next_run_loads_it)
+{
+    make_program();
+    const uint64_t want = gadgets_result();
+    Instance in;
+    std::vector<std::string> lines;
+    g_lines = &lines;
+    {
+        NativeCode nc(in.dir, in.root, collect());
+        Config c = test_config();
+        c.max_packs = 1;
+        nc.configure(c);
+        Run r(nc);
+        r.samples();
+        REQUIRE(r.generate());
+        sample_b(nc);
+        REQUIRE(r.generate());
+        REQUIRE(nc.status().packs_loaded == 2u);
+        c.reserve = uint64_t(1) << 62;   // the disk is low from here on
+        nc.configure(c);
+        for (int k = 0; k < 6; k++) nc.run_round();
+        CHECK_EQ(count(lines, "the packs could not be merged: low disk"), size_t(1));
+        CHECK_EQ(count(lines, "merged pack could not be written"), size_t(0));
+        CHECK(nc.status().problem == Problem::Disk);
+        CHECK_EQ(nc.status().packs, 2u);
+        CHECK_EQ(run(r.e).value, want);
+    }
+    {
+        // the next run with room: merged into one pack of both units
+        NativeCode nc(in.dir, in.root, collect());
+        Config c = test_config();
+        c.max_packs = 1;
+        nc.configure(c);
+        Run r(nc);
+        REQUIRE(nc.status().packs_loaded == 2u);
+        nc.run_round();
+        CHECK_EQ(count(lines, "merged 2 packs into one of 2 units"), size_t(1));
+        CHECK_EQ(nc.status().packs, 1u);
+        // this run keeps the old packs' units registered
+        CHECK_EQ(nc.status().packs_loaded, 2u);
+        CHECK(run(r.e).entries > 0);
+        nc.run_round();
+        CHECK_EQ(count(lines, "merged 2 packs"), size_t(1));
+    }
+    {
+        NativeCode nc(in.dir, in.root, collect());
+        nc.configure(test_config());
+        Run r(nc);
+        const Status s = nc.status();
+        CHECK_EQ(s.packs, 1u);
+        CHECK_EQ(s.packs_loaded, 1u);
+        CHECK_EQ(s.units, 2u);
+        const RunResult units = run(r.e);
+        CHECK_EQ(units.value, want);
+        CHECK(units.entries > 0);
+    }
+    g_lines = nullptr;
+}
+
+// The budget holds every pack made: a batch stops before its pack would
+// outgrow it (that pack was deleted as it was written, and made again at
+// every interval); a budget that holds no pack says so and makes nothing
+TEST(a_pack_is_never_larger_than_the_budget)
+{
+    make_program();
+    const uint64_t want = gadgets_result();
+    const uint64_t ua = unit_bytes(g_code), ub = unit_bytes(page_b());
+    Instance in;
+    std::vector<std::string> lines;
+    g_lines = &lines;
+    {
+        NativeCode nc(in.dir, in.root, collect());
+        Config c = test_config();
+        c.budget = 1024;
+        nc.configure(c);
+        Run r(nc);
+        r.samples();
+        REQUIRE(r.generate());
+        Status s = nc.status();
+        CHECK(s.problem == Problem::Disk);
+        CHECK(s.error.find("holds no pack") != std::string::npos);
+        CHECK_EQ(s.packs, 0u);
+        CHECK_EQ(count(lines, "made pack-"), size_t(0));
+        // room for the fixed part but not the hottest page's unit
+        c.budget = kPackFixedBytes + ua / 2;
+        nc.configure(c);
+        REQUIRE(r.generate());
+        s = nc.status();
+        CHECK(s.problem == Problem::Disk);
+        CHECK(s.error.find("holds no pack of the hottest page") != std::string::npos);
+        CHECK_EQ(count(lines, "made pack-"), size_t(0));
+        CHECK_EQ(count(lines, "deleted pack-"), size_t(0));
+        CHECK_EQ(run(r.e).value, want);
+    }
+    {
+        // room for one of the two hot pages: the hotter one, loaded; the other waits
+        NativeCode nc(in.dir, in.root, collect());
+        Config c = test_config();
+        c.budget = kPackFixedBytes + std::max(ua, ub) + std::min(ua, ub) / 2;
+        nc.configure(c);
+        Run r(nc);
+        r.samples();
+        r.samples();
+        sample_b(nc);
+        REQUIRE(r.generate());
+        nc.run_round();
+        const Status s = nc.status();
+        CHECK(s.problem == Problem::None);
+        CHECK_EQ(s.packs, 1u);
+        CHECK_EQ(s.packs_loaded, 1u);
+        CHECK_EQ(s.units, 1u);
+        CHECK_EQ(s.hot_pages, 1u);
+        CHECK(s.bytes <= kPackFixedBytes + ua);   // the estimate bounds the file
+        CHECK_EQ(count(lines, "deleted pack-"), size_t(0));
+        const RunResult units = run(r.e);
+        CHECK_EQ(units.value, want);
+        CHECK(units.entries > 0);
+        std::fprintf(stderr, "  one unit's pack: %llu bytes, estimated at most %llu\n",
+                     static_cast<unsigned long long>(s.bytes), static_cast<unsigned long long>(kPackFixedBytes + ua));
+    }
+    g_lines = nullptr;
+}
+
+// A pack deleted for the budget during a run: its units unregistered and
+// its frames candidates again (their samples no longer counted as covered),
+// made again by the next generation
+TEST(a_pack_deleted_for_the_budget_leaves_its_frames_candidates)
+{
+    make_program();
+    const uint64_t want = gadgets_result();
+    Instance in;
+    std::vector<std::string> lines;
+    g_lines = &lines;
+    NativeCode nc(in.dir, in.root, collect());
+    Config c = test_config();
+    nc.configure(c);
+    Run r(nc);
+    r.samples();
+    REQUIRE(r.generate());
+    REQUIRE(nc.status().packs_loaded == 1u);
+    const uint64_t one = nc.status().bytes;
+    CHECK(run(r.e).entries > 0);
+    r.samples();
+    CHECK(nc.status().samples_covered > 0);
+    sample_b(nc);
+    REQUIRE(r.generate());
+    REQUIRE(nc.status().packs_loaded == 2u);
+    // a budget a pack of page C fits, which three packs pass: C's deletes
+    // the least recently used, page A's
+    c.budget = std::max(kPackFixedBytes + unit_bytes(page_c()), 2 * one + one / 2);
+    REQUIRE(c.budget < 3 * one);
+    nc.configure(c);
+    sample_page(nc, page_c());
+    REQUIRE(r.generate());
+    CHECK_EQ(count(lines, "deleted pack-000001.dylib: the image's packs passed the budget"), size_t(1));
+    CHECK_EQ(nc.status().packs, 2u);
+    CHECK_EQ(nc.status().packs_loaded, 2u);
+    const RunResult a = run(r.e);
+    CHECK_EQ(a.value, want);
+    CHECK_EQ(a.entries, uint64_t(0));
+    const uint64_t covered = nc.status().samples_covered;
+    r.samples();
+    Status s = nc.status();
+    CHECK_EQ(s.samples_covered, covered);
+    CHECK_EQ(s.hot_pages, 1u);
+    // page A made again (its pack deletes B's now)
+    REQUIRE(r.generate());
+    CHECK_EQ(count(lines, "made pack-"), size_t(4));
+    CHECK_EQ(count(lines, "deleted pack-000002.dylib: the image's packs passed the budget"), size_t(1));
+    s = nc.status();
+    CHECK_EQ(s.packs_loaded, 2u);
+    const RunResult again = run(r.e);
+    CHECK_EQ(again.value, want);
+    CHECK(again.entries > 0);
+    g_lines = nullptr;
+}
+
 #endif

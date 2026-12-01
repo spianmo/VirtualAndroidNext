@@ -207,6 +207,7 @@ void NativeCode::set_identity(std::shared_ptr<Identity> identity)
 {
     std::lock_guard lock(mu_);
     identity_ = std::move(identity);
+    compact_retry_ms_ = 0;
     std::string why;
     Problem p = Problem::None;
     if (identity_usable_locked(&why, &p) &&
@@ -291,6 +292,9 @@ void NativeCode::enforce_budget_locked()
                     p->registration = 0;
                 }
                 uncover_locked(*p);
+                // its frames are candidates again (not covered: their
+                // samples no longer count as covered)
+                reexamine_ = true;
             }
         store_.remove(name);
         say("deleted " + name + ": the image's packs passed the budget of " + mib(config_.budget) +
@@ -691,16 +695,18 @@ void NativeCode::round_work()
         std::lock_guard e(engine_mu_);
         if (!engine_) return;
     }
-    drain();
-    if (++rounds_ % kDecayRounds == 0) profile_.decay();
-    profile_.trim();
     {
+        // before the drain: samples of frames whose units went count as
+        // covered no more
         std::lock_guard lock(mu_);
         if (reexamine_) {
             profile_.reexamine();
             reexamine_ = false;
         }
     }
+    drain();
+    if (++rounds_ % kDecayRounds == 0) profile_.decay();
+    profile_.trim();
     examine(kExaminePerRound);
     {
         std::lock_guard lock(mu_);
@@ -714,11 +720,13 @@ void NativeCode::round_work()
             alive = engine_ != nullptr;
         }
         if (!alive) return;
-        due = generate_requested_ || auto_due(now_ms());
+        const uint64_t now = now_ms();
+        due = generate_requested_ || auto_due(now);
         uint32_t on_disk = 0;
         for (auto& p : loaded_)
             if (p->handle && store_.find(p->name)) on_disk++;
-        compact_due = !due && on_disk > config_.max_packs;
+        // a merge that failed waits (low disk, no identity, an error)
+        compact_due = !due && on_disk > config_.max_packs && now >= compact_retry_ms_ && now >= disk_retry_ms_;
     }
     if (due) generate();
     else if (compact_due) compact();
@@ -741,6 +749,10 @@ void NativeCode::generate()
             return;
         }
         if (!store_ok_) return;
+        if (config_.budget <= kPackFixedBytes) {
+            fail(Problem::Disk, "the storage limit of " + mib(config_.budget) + " holds no pack: raise it");
+            return;
+        }
         identity = identity_;
         c = config_;
         info = expect_;
@@ -752,6 +764,10 @@ void NativeCode::generate()
     std::vector<Generated> units;
     std::unordered_set<uint64_t> frames_done;
     uint64_t code = 0, covered = 0, lint = 0, refused = 0;
+    // the pack's file at most: the batch stops before it would outgrow the
+    // budget (the budget would delete it as it is written)
+    uint64_t estimate = kPackFixedBytes;
+    bool full = false;
     for (uint64_t frame : profile_.candidates(c.min_samples, c.batch_units)) {
         {
             std::lock_guard lock(mu_);
@@ -790,6 +806,14 @@ void NativeCode::generate()
             f->state = FrameState::New;
             continue;
         }
+        const uint64_t bytes = pack_unit_bytes(g);
+        if (estimate + bytes > c.budget) {
+            std::vector<Generated> one{g};
+            free_units(one);   // still a candidate, for a later pack
+            full = true;
+            break;
+        }
+        estimate += bytes;
         code += van_codegen_code_size(g.unit);
         covered += g.covered;
         units.push_back(g);
@@ -803,6 +827,8 @@ void NativeCode::generate()
             say("the generator's lint refused " + std::to_string(lint) +
                 " pages (a generator bug; they stay on gadgets)");
         if (refused) say("the generator refused " + std::to_string(refused) + " pages (a limit; they stay on gadgets)");
+        if (units.empty() && full && !stop_)
+            fail(Problem::Disk, "the storage limit of " + mib(c.budget) + " holds no pack of the hottest page: raise it");
         if (units.empty() || stop_) {
             free_units(units);
             status_.activity = Activity::Profiling;
@@ -823,6 +849,14 @@ void NativeCode::generate()
     if (!made) {
         free_units(units);
         fail(Problem::Generator, "the pack could not be made: " + why);
+        status_.activity = Activity::Profiling;
+        return;
+    }
+    if (bytes.size() > c.budget) {
+        // the estimate's bound failed: a pack the budget would delete at once is not written
+        free_units(units);
+        fail(Problem::Disk, "the pack of " + mib(bytes.size()) + " is larger than the storage limit of " +
+                                mib(c.budget) + ": not written");
         status_.activity = Activity::Profiling;
         return;
     }
@@ -877,8 +911,13 @@ void NativeCode::compact()
     std::vector<std::string> old;
     van_pack_native_info info;
     std::string key;
+    uint64_t estimate = kPackFixedBytes;
     {
         std::lock_guard lock(mu_);
+        // a failure waits as long as low disk does (the set_identity() of
+        // a usable identity ends the wait); a merge that is done leaves no
+        // more to merge
+        compact_retry_ms_ = now_ms() + kDiskRetryMs;
         std::string why;
         Problem p = Problem::None;
         if (!identity_usable_locked(&why, &p)) return;
@@ -895,11 +934,20 @@ void NativeCode::compact()
         std::unordered_set<Key, KeyHash> seen;
         for (Loaded* l : order) {
             old.push_back(l->name);
+            estimate += store_.find(l->name)->bytes;
             for (const van_pack_unit& v : l->views) {
                 Key k{v.index, {}};
                 std::memcpy(k.digest.data(), v.digest, 16);
                 if (seen.insert(k).second) views.push_back(v);
             }
+        }
+        // the disk first: no build nor signature of a pack that cannot be written
+        const uint64_t avail = free_bytes(store_.dir());
+        if (avail < estimate + config_.reserve) {
+            fail(Problem::Disk, "the packs could not be merged: low disk: " + std::to_string(avail >> 20) +
+                                    " MiB free, the merged pack needs " +
+                                    std::to_string((estimate + config_.reserve) >> 20) + " MiB with the reserve");
+            return;
         }
         info.sequence = store_.next_sequence(max_sequence_);
         status_.activity = Activity::Generating;
@@ -928,6 +976,7 @@ void NativeCode::compact()
     // the next run loads the merged pack
     for (const std::string& n : old) store_.remove(n);
     store_.save(&why);
+    compact_retry_ms_ = 0;
     say("merged " + std::to_string(old.size()) + " packs into one of " + std::to_string(views.size()) + " units (" +
         mib(bytes.size()) + ") in " + std::to_string(now_ms() - t0) + " ms; the next run loads it");
 }

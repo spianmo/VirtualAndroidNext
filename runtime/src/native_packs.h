@@ -62,6 +62,16 @@ struct Generated {
 Generated generate_unit(const uint8_t page[4096], const std::vector<uint16_t>& hints, uint32_t map, int* err);
 void free_units(std::vector<Generated>& units);
 
+// What a unit adds to its pack's file at most (its code, its entry table,
+// record, links and exits, and the code signature's hashes of them), and a
+// pack's fixed part at most (the Mach-O header and load commands, under
+// 16 KiB of padding of __TEXT, the 512-byte header, __LINKEDIT's tables and
+// the signature's other blobs with a CMS of the leaf and Apple's chain:
+// about 24 KiB): a batch is held to the budget with them, so a pack never
+// outgrows it
+uint64_t pack_unit_bytes(const Generated& g);
+constexpr uint64_t kPackFixedBytes = uint64_t(32) << 10;
+
 // The signed pack of the units: info's header (its certificate set from the
 // identity's), signed with identity (nullptr: ad hoc)
 bool make_pack(const std::vector<Generated>& units, van_pack_native_info info, const std::string& key,

@@ -3175,8 +3175,11 @@ tells it (`van_kernel_host_options.native`).
   `odex`/`oat` code under `/data` (their pages are page-cache frames like
   the system's), since a unit matches a page by its bytes.
 - Generation (`van_vm_native_generate()`, or automatically): the hottest
-  candidates with at least 2 samples, up to 2048 units or 64 MiB of code
-  per pack, each from a fresh copy of its frame (a torn copy is bytes no
+  candidates with at least 2 samples, up to 2048 units, 64 MiB of code
+  or the budget per pack (each unit's share of the file and a pack's fixed
+  part bounded beforehand, so no pack outgrows the budget; one that holds
+  no pack of the hottest page makes none, `VAN_VM_NATIVE_DISK`), each from
+  a fresh copy of its frame (a torn copy is bytes no
   page has, which matches nothing; one whose bytes changed since its
   examination waits for the next) with its sampled words as hints and the
   pinned map, every emitted word checked (`VAN_CODEGEN_F_LINT`). The
@@ -3219,15 +3222,20 @@ tells it (`van_kernel_host_options.native`).
 - Budget: the image's packs take at most `van_vm_native_config.budget`
   bytes (default 256 MiB); past it the least recently used packs (a
   pack is used when one of its units covers a frame the profile finds)
-  are deleted and their units unregistered. More than 8 loaded packs are
-  merged into one (their units copied, signed again; the next run loads
-  it).
+  are deleted and their units unregistered (their frames candidates again,
+  their samples no longer covered). More than 8 loaded packs are merged
+  into one (their units copied, signed again; the next run loads it); the
+  free disk is checked before the merged pack is built and signed, and a
+  merge that failed waits 10 minutes (a new identity ends the wait).
 - Fallback: no identity, an identity that cannot be read or has expired,
   a pack the system refuses (deleted), a load that ended the process
-  (deleted), low disk (retried after 10 minutes), a generator or build
-  error, an unreadable image: each is the status's `problem` and `error`
-  and a log line; the guest runs on (on gadgets where no unit matches);
-  none ends the run.
+  (deleted), low disk (retried after 10 minutes), a budget that holds no
+  pack, a generator or build error, an unreadable image: each is the
+  status's `problem` and `error` and a log line; the guest runs on (on
+  gadgets where no unit matches); none ends the run.
+- Threads: the pipeline's thread is started and joined under one mutex of
+  its own, so `van_vm_native_configure()` from the application's thread,
+  the boot thread's run start and the host's run end may meet.
 - The API (`van/vm.h`): `van_vm_native_configure()` (on or off, the
   budget; on during a run checks, loads and registers the packs and starts
   the profile at once, with the checks of a run's start: a load marker, the
@@ -3267,7 +3275,11 @@ tells it (`van_kernel_host_options.native`).
   generated until its frame changes; low disk, an unreadable or expired
   identity, an unsigned pack (refused and deleted), a load marker, another
   image, each leaving the gadgets' result; a throwaway identity made at
-  test time signing an ad hoc pack again.
+  test time signing an ad hoc pack again; a merge on low disk failing once
+  and waiting, then merged and loaded by the next run; no pack larger than
+  the budget; a pack deleted for the budget leaving its frames candidates
+  that are made again; and on every host the worker started and stopped
+  from three threads at once.
 - `runtime-vm-darwin-native` (integration, macOS, `vm-test.py --native`):
   the same path in the booted guest of `van-vm-probe` (its `native`,
   `native-status`, `native-generate` and `native-forget` commands): off by
