@@ -182,11 +182,17 @@ void NativeCode::configure(const Config& config)
                 key_ = image_key(fingerprint_);
                 store_ok_ = store_.open(root_, expect_, now_s(), [this](const std::string& l) { say(l); }, &why);
                 if (!store_ok_) fail(Problem::Io, why);
+                if (store_ok_ && store_.killed())
+                    fail(Problem::Killed, "loading a pack ended the process before: it was deleted and is made again");
                 if (store_ok_ && identity_usable_locked(&why, &p)) resign_locked();
+                else if (store_ok_ && p != Problem::None) fail(p, why);
                 if (store_ok_) {
                     enforce_budget_locked();
                     for (const PackFile& f : std::vector<PackFile>(store_.packs())) load_locked(f.name, true);
+                    status_.last_generation = store_.last_generation();
                 }
+                // as before_run(): the run is profiled from here on
+                status_.activity = Activity::Profiling;
                 run_start_ms_ = now_ms();
                 sampling_.store(true, std::memory_order_relaxed);
                 start_worker_locked();

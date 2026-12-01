@@ -731,9 +731,12 @@ TEST(whole_path_units_run_with_the_gadgets_result)
         CHECK_EQ(g.value, want);
         CHECK_EQ(g.entries, uint64_t(0));
         CHECK(nc.status().activity == Activity::Off);
-        // on during the run: the pack registered at once
+        // on during the run: the pack registered at once, the profile collected
         nc.configure(test_config());
         CHECK_EQ(nc.status().packs_loaded, 1u);
+        CHECK(nc.status().activity == Activity::Profiling);
+        CHECK(nc.status().last_generation > 0);
+        CHECK(nc.sampling());
         CHECK(run(r.e).entries > 0);
         // forget: unregistered and deleted, the gadgets' result again
         std::string why;
@@ -799,6 +802,23 @@ TEST(fallbacks_leave_the_gadgets_result)
         CHECK_EQ(nc.status().packs, 0u);
         CHECK_EQ(run(r.e).value, want);
     }
+    // an expired identity given before native code is turned on during a
+    // run: its problem in the status at once, nothing made
+    {
+        NativeCode nc(in.dir, in.root, collect());
+        Config off = test_config();
+        off.enabled = false;
+        nc.configure(off);
+        nc.set_identity(std::make_shared<TestIdentity>(std::time(nullptr) - 3600));
+        Run r(nc);
+        nc.configure(test_config());
+        CHECK(nc.status().problem == Problem::IdentityExpired);
+        CHECK(nc.status().activity == Activity::Profiling);
+        r.samples();
+        REQUIRE(r.generate());
+        CHECK_EQ(nc.status().packs, 0u);
+        CHECK_EQ(run(r.e).value, want);
+    }
     // an expired identity: nothing made, its end in the status
     {
         NativeCode nc(in.dir, in.root, collect());
@@ -849,6 +869,28 @@ TEST(fallbacks_leave_the_gadgets_result)
         std::string pack;
         for (const std::string& n : names(dir))
             if (n.rfind("pack-", 0) == 0) pack = n;
+        write_text(dir + "/" + pack + ".attempt", "");
+        {
+            // found when native code is turned on during a run as well
+            NativeCode later(in.dir, in.root, collect());
+            Config off = test_config();
+            off.enabled = false;
+            later.configure(off);
+            Run r(later);
+            later.configure(test_config());
+            CHECK(later.status().problem == Problem::Killed);
+            CHECK_EQ(later.status().packs, 0u);
+            CHECK_EQ(run(r.e).value, want);
+        }
+        {
+            Run r(nc);
+            r.samples();
+            REQUIRE(r.generate());
+            REQUIRE(nc.status().packs == 1u);
+        }
+        pack.clear();
+        for (const std::string& n : names(dir))
+            if (n.rfind("pack-", 0) == 0 && n.find(".attempt") == std::string::npos) pack = n;
         write_text(dir + "/" + pack + ".attempt", "");
         NativeCode next(in.dir, in.root, collect());
         next.configure(test_config());

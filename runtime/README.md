@@ -3221,7 +3221,9 @@ tells it (`van_kernel_host_options.native`).
   and a log line; the guest runs on (on gadgets where no unit matches);
   none ends the run.
 - The API (`van/vm.h`): `van_vm_native_configure()` (on or off, the
-  budget; on during a run loads the packs and starts the profile at once,
+  budget; on during a run checks, loads and registers the packs and starts
+  the profile at once, with the checks of a run's start: a load marker, the
+  identity's problem, the activity profiling,
   off stops profiling and generation, units registered stay until the
   run ends), `van_vm_native_get_status()` (activity, problem and error,
   packs on disk and loaded, units, bytes, budget, the last generation,
