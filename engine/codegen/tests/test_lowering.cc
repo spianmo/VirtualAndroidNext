@@ -118,6 +118,50 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- the memo slot from where the base points (plan_memo) and runs across data processing ----
+    {
+        Page p;
+        p.w[0] = 0x91004268u;  // add x8, x19, #16: x8 keeps x19's slot
+        p.w[1] = 0xF9400109u;  // ldr x9, [x8]
+        p.w[2] = 0xF9400401u;  // 1: ldr x1, [x0, #8]
+        p.w[3] = 0x8B010042u;  //    add x2, x2, x1 (between members of one run)
+        p.w[4] = 0xF9400000u;  //    ldr x0, [x0]   (the run's last member writes the base)
+        p.w[5] = 0xB5FFFFA0u;  //    cbnz x0, 1b
+        p.w[6] = 0xD65F03C0u;  // ret
+        const uint16_t hints[] = {0, 2};
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, hints, 2, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            CHECK(van_codegen_unit_stats(u)->merged_accesses == 1);
+            // x19's slot (-320 from the read TLB: imm7 -40)
+            CHECK(expect_list(c, n, 1, {"ADD_imm rd=8 rn=19 imm12=16", "AND_imm rd=16 rn=8 N=1 imms=55",
+                                        "LDP_x_off rt=30 rt2=17 rn=23 imm7=88"}));
+            // the loop's base was loaded on the back edge: the TLB, one probe of the window [x0, +16) for both
+            size_t at = van_codegen_entry(u, 2);
+            while (at < n && c[at] != 0x9240DC10u) ++at;  // the run's probe: and x16, x0, #untag
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=0 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24",
+                                         "ADD_reg rd=17 rn=23 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17",
+                                         "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=15",
+                                         "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30",
+                                         "ADD_reg rd=16 rn=16 rm=17", "LDUR_x rt=1 rn=16 imm9=8",
+                                         "ADD_reg rd=2 rn=2 rm=1", "LDUR_x rt=0 rn=16 imm9=0"}));
+            van_codegen_free(u);
+        }
+        // VAN_CODEGEN_F_NARROW_MERGE: the add ends the run; VAN_CODEGEN_F_NO_PROV: x8 uses its own slot
+        u = van_codegen_generate(p.w, hints, 2, VAN_UNIT_MAP_PINNED,
+                                 VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_NARROW_MERGE | VAN_CODEGEN_F_NO_PROV, &err);
+        CHECK(u);
+        if (u) {
+            CHECK(van_codegen_unit_stats(u)->merged_accesses == 0);
+            CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 1,
+                              {"ADD_imm rd=8 rn=19 imm12=16", "AND_imm rd=16 rn=8 N=1 imms=55",
+                               "LDP_x_off rt=30 rt2=17 rn=23 imm7=110"}));
+            van_codegen_free(u);
+        }
+    }
     // ---- the hot sequences of abi.md §19 with the pinned map (v1 probes: no memo) ----
     {
         Page p;

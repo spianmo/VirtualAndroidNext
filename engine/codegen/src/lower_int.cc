@@ -100,6 +100,32 @@ bool uses_of(const Insn& i, Use* u, int* n) {
 
 }  // namespace
 
+bool dp_regs(const Gen& g, const Insn& i, DpRegs* out) {
+    Use u[4];
+    int n = 0;
+    *out = DpRegs{};
+    if (i.cls != Cls::kDp || !uses_of(i, u, &n)) return false;
+    const uint32_t w = i.w;
+    for (int k = 0; k < n; ++k) {
+        const uint32_t r = (w >> u[k].lsb) & 31;
+        if (r == 31 && !u[k].sp) continue;  // the zero register
+        if (u[k].read) out->read |= 1u << r;
+        if (u[k].write) out->write |= 1u << r;
+        if (g.pinned() && g.hreg(r) == kNoReg) out->scratch = true;
+    }
+    // a pointer kept through: ADD/SUB (immediate, shifted and extended
+    // register) and logical immediates from Rn, MOV (ORR Xd, XZR, Xm) from Rm
+    const FormDesc* f = i.f;
+    if (emitter_is(f, emit_addsub_imm) || emitter_is(f, emit_addsub_ext) || emitter_is(f, emit_addsub_reg) ||
+        emitter_is(f, emit_logic_imm))
+        out->from = bits(w, 9, 5);
+    else if (emitter_is(f, emit_logic_reg) && bits(w, 30, 29) == 1 && !bits(w, 21, 21) && bits(w, 9, 5) == 31 &&
+             bits(w, 15, 10) == 0)
+        out->from = bits(w, 20, 16);
+    if (out->from == 31 && !(emitter_is(f, emit_addsub_imm) || emitter_is(f, emit_addsub_ext))) out->from = -1;
+    return true;
+}
+
 bool classify_int(Insn& i) {
     if (emitter_is(i.f, emit_adr)) {
         i.cls = Cls::kAdr;

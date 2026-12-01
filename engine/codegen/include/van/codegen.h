@@ -37,6 +37,9 @@ int van_codegen_host_reg(uint32_t map, uint32_t guest);
 #define VAN_CODEGEN_F_NO_MERGE 2u  /* no same-base merging of memory accesses */
 #define VAN_CODEGEN_F_NO_FP 4u  /* FP/SIMD instructions stay on gadgets */
 #define VAN_CODEGEN_F_NO_MEMO 8u  /* no page memo: every access probes the TLB (SP: the SP window) */
+/* for measurements and tests: */
+#define VAN_CODEGEN_F_NARROW_MERGE 16u  /* merged runs hold only consecutive accesses */
+#define VAN_CODEGEN_F_NO_PROV 32u  /* every base uses its own memo slot, loaded pointers too */
 
 /* van_codegen_generate() errors (*err) */
 #define VAN_CODEGEN_E_EMPTY (-1)  /* no hint reaches a coverable instruction */

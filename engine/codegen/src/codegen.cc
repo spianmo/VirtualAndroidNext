@@ -371,7 +371,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     int dummy;
     if (!err) err = &dummy;
     *err = 0;
-    if (map > VAN_UNIT_MAP_STATE || (flags & ~15u)) {
+    if (map > VAN_UNIT_MAP_STATE || (flags & ~63u)) {
         *err = VAN_CODEGEN_E_ARG;
         return nullptr;
     }
@@ -390,6 +390,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
         g.poll_stub.assign(kWords + 1, Label{});
         descend(g, hints, nhints);
         plan_merges(g);
+        plan_memo(g);
         if (!g.st.covered) {
             *err = VAN_CODEGEN_E_EMPTY;
             return nullptr;

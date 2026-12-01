@@ -259,8 +259,11 @@ void gen_edgerun(Gen& g, int n) {
             } else {
                 g.put(store ? stur(3, t, rn, off) : ldur(3, t, rn, off));
             }
+            // data processing between members: a run holds it when it uses
+            // no scratch and leaves the base alone
+            if (g.r.chance(25) && k + 1 < nk) g.put(addr(t2, t2, t));
         }
-        g.put(addr(t, t, t2));  // ends the run
+        g.put(addr(t, t, t2));
     }
 }
 

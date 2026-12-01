@@ -5,6 +5,7 @@
 // Everything here follows the region ABI (abi.md; van_unit_abi.h).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <utility>
@@ -108,8 +109,16 @@ struct Gen {
     };
     std::vector<MergeRun> runs;
     std::vector<int32_t> run_of = std::vector<int32_t>(kWords, -1);
-    // per run: its member-by-member path (a label at each member), made once
+    // per run: its member-by-member path (a label at each word), made once
     std::vector<std::vector<Label>> split;
+
+    // the page memo (lower_mem.cc plan_memo): per word, before it, where each
+    // guest register's value (x0-x30, SP) points: a memo slot (0-31: the page
+    // that register's value reached, kept through ADD/SUB/MOV), kProvLoad (a
+    // pointer loaded from memory: no memo, the TLB) or kProvAdr (a PC-relative
+    // address: the TLB)
+    static constexpr uint8_t kProvLoad = 0x40, kProvAdr = 0x41, kProvTop = 0xff;
+    std::vector<std::array<uint8_t, 32>> prov;
 
     // per-instruction state while lowering
     uint32_t cur = 0;           // word being lowered
@@ -185,6 +194,17 @@ bool classify_sys(Insn& i);
 bool classify_fp(Insn& i);
 
 void lower_dp(Gen& g, const Insn& i);
+// The guest registers a data-processing instruction reads and writes (bit r:
+// xr, bit 31: SP), whether its lowering uses the scratch registers (a
+// register in the state, pinned map; the state map's scratch is x0-x11), and
+// the register whose pointer the result keeps (from: ADD/SUB and logical
+// immediates from Rn, MOV from Rm; -1 none).
+struct DpRegs {
+    uint32_t read = 0, write = 0;
+    bool scratch = false;
+    int32_t from = -1;
+};
+bool dp_regs(const Gen& g, const Insn& i, DpRegs* out);
 void lower_adr(Gen& g, const Insn& i);
 void lower_branch(Gen& g, const Insn& i);
 void lower_ind(Gen& g, const Insn& i);
@@ -228,6 +248,8 @@ bool may_misalign_sp(const Insn& i);
 // Same-base merging (lower_mem.cc): plans the runs before lowering;
 // mid_entry() re-establishes a run's probe at an entry inside it.
 void plan_merges(Gen& g);
+// Where each base register points (Gen::prov), from the unit's control flow.
+void plan_memo(Gen& g);
 void mid_entry(Gen& g, uint32_t word);
 
 inline uint32_t bits(uint32_t v, unsigned hi, unsigned lo) { return (v >> lo) & ((1u << (hi - lo + 1)) - 1); }

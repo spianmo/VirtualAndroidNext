@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Integer loads and stores (abi.md §14, §19.1-§19.2). The address goes to x16
-// and is untagged (TBI); an inline probe of the read or write TLB accepts it
-// when the entry at the first byte's page is tagged with the last byte's
-// page (one compare, no flags; a page-crossing access never hits); the
-// access is the host instruction of the same kind at [x16, x17] (x17 the
-// addend). SP-based accesses check the SP window first and SP's alignment
-// once per path. A miss calls RH_FILL and retries, or leaves through X2 at
+// Integer loads and stores (abi.md §14, §19.1-§19.2, §20 v2). The address
+// goes to x16 and is untagged (TBI); the page memo slot of where the base
+// points (plan_memo) accepts it when the access lies in the slot's page,
+// else (and for bases without a slot) a probe of the read or write TLB
+// accepts it when the entry at the first byte's page is tagged with the last
+// byte's page (one compare, no flags; a page-crossing access never hits) and
+// refills the slot; the access is the host instruction of the same kind at
+// [x16, x17] (x17 the addend). SP-based accesses use SP's slot (the SP window
+// without the memo) and check SP's alignment once per path. A TLB miss
+// calls RH_FILL and retries, or leaves through X2 at
 // the instruction with nothing done: probes precede every effect, including
 // base writeback, so the gadget path's fault is precise. Encodings the
 // architecture leaves UNPREDICTABLE (writeback into the transfer register,
@@ -173,7 +176,11 @@ void addr_imm(Gen& g, uint32_t base, int64_t off) {
 
 uint32_t memo_slot(const Gen& g, uint32_t r) {
     if (g.flags & VAN_CODEGEN_F_NO_MEMO) return kNoMemo;
-    return r == 31 ? uint32_t(VAN_RGN_TLB_MEMO_SP) : r;
+    if (r == 31) return VAN_RGN_TLB_MEMO_SP;
+    if (g.prov.empty()) return r;
+    const uint8_t p = g.prov[g.cur][r];
+    if (p == Gen::kProvLoad || p == Gen::kProvAdr) return kNoMemo;
+    return p < 32 ? p : r;
 }
 
 namespace {
@@ -340,6 +347,189 @@ bool may_misalign_sp(const Insn& i) {
 
 namespace {
 
+using Prov = std::array<uint8_t, 32>;
+
+// The guest registers an instruction writes and what each then points to.
+void transfer_prov(const Gen& g, const Insn& i, Prov& p) {
+    const uint32_t w = i.w;
+    auto own = [&](uint32_t r) {
+        if (r < 31) p[r] = uint8_t(r);
+    };
+    auto loaded = [&](uint32_t r) {
+        if (r < 31) p[r] = Gen::kProvLoad;
+    };
+    switch (i.cls) {
+    case Cls::kDp: {
+        DpRegs d;
+        if (!dp_regs(g, i, &d)) break;
+        const uint8_t from = d.from >= 0 ? p[uint32_t(d.from)] : Gen::kProvTop;
+        for (uint32_t r = 0; r < 32; ++r)
+            if (d.write & (1u << r)) {
+                if (r == 31) continue;  // SP keeps its slot
+                p[r] = d.from >= 0 ? from : uint8_t(r);
+            }
+        break;
+    }
+    case Cls::kAdr:
+        if (bits(w, 4, 0) != 31) p[bits(w, 4, 0)] = Gen::kProvAdr;
+        break;
+    case Cls::kMem: {
+        Acc a;
+        if (!decode_acc(i, &a) || a.prefetch || a.store) break;
+        loaded(a.rt);
+        if (a.pair) loaded(a.rt2);
+        break;
+    }
+    case Cls::kExcl:
+        if (emitter_is(i.f, emit_ldxr)) loaded(bits(w, 4, 0));
+        else own(bits(w, 20, 16));
+        break;
+    case Cls::kLse:
+        loaded(bits(w, 4, 0));
+        if (emitter_is(i.f, emit_cas)) loaded(bits(w, 20, 16));
+        break;
+    case Cls::kSys:
+        if ((w >> 20) == 0xD53) own(bits(w, 4, 0));  // MRS
+        break;
+    case Cls::kFp:
+    case Cls::kFpMem:
+        if (const int fi = kFpInfoOf(form_id(i.f)); fi >= 0)
+            for (const FpRole& r : kFpInfo[fi].roles)
+                if (r.width && r.kind == 3) own((w >> r.lsb) & 31);
+        break;
+    case Cls::kBranch:
+        if (i.flow == Flow::kCall) own(30);
+        break;
+    case Cls::kInd:
+        if (i.flow == Flow::kCallInd) own(30);
+        break;
+    case Cls::kNone: break;
+    }
+}
+
+uint8_t join_prov(uint8_t a, uint8_t b, uint32_t r) {
+    if (a == Gen::kProvTop) return b;
+    if (b == Gen::kProvTop || a == b) return a;
+    if (a == Gen::kProvLoad || b == Gen::kProvLoad) return Gen::kProvLoad;
+    return uint8_t(r);
+}
+
+}  // namespace
+
+// Forward over the unit's basic blocks: a block entered only from outside
+// the unit starts with every register pointing where its own slot does; a
+// call's return point keeps the callee-saved registers and SP (x0-x18 and x30
+// their own slots), an SVC's x0. A join of different origins takes the
+// register's own slot, unless one is a loaded pointer: such bases (a list
+// walk) probe the TLB, since their memo would miss whenever the pointer moves
+// to another page. Only speed depends on it: every slot is checked.
+void plan_memo(Gen& g) {
+    if (g.flags & (VAN_CODEGEN_F_NO_MEMO | VAN_CODEGEN_F_NO_PROV)) return;
+    Prov top;
+    top.fill(Gen::kProvTop);
+    std::vector<Prov> in(kWords, top);
+    std::vector<uint8_t> preds(kWords, 0);
+    struct Edge {
+        uint32_t to;
+        uint8_t kind;  // 0 plain, 1 after a call, 2 after an SVC
+    };
+    auto succ = [&](uint32_t last, std::vector<Edge>& out) {
+        out.clear();
+        const Insn& i = g.in[last];
+        const bool next = last + 1 < kWords && g.in[last + 1].covered;
+        const int32_t t = i.target;
+        const bool tgt = t >= 0 && t < 4096 && !(t & 3) && g.in[t / 4].covered;
+        switch (i.flow) {
+        case Flow::kNext:
+        case Flow::kIsb:
+            if (next) out.push_back({last + 1, 0});
+            break;
+        case Flow::kCond:
+            if (next) out.push_back({last + 1, 0});
+            if (tgt) out.push_back({uint32_t(t / 4), 0});
+            break;
+        case Flow::kJump:
+            if (tgt) out.push_back({uint32_t(t / 4), 0});
+            break;
+        case Flow::kCall:
+            if (tgt) out.push_back({uint32_t(t / 4), 0});
+            if (next) out.push_back({last + 1, 1});
+            break;
+        case Flow::kCallInd:
+            if (next) out.push_back({last + 1, 1});
+            break;
+        case Flow::kSvc:
+            if (next) out.push_back({last + 1, 2});
+            break;
+        case Flow::kInd: break;
+        }
+    };
+    auto block_last = [&](uint32_t s) {
+        uint32_t l = s;
+        while (g.in[l].flow == Flow::kNext && l + 1 < kWords && g.in[l + 1].covered && !g.in[l + 1].start) ++l;
+        return l;
+    };
+    std::vector<Edge> es;
+    for (uint32_t s = 0; s < kWords; ++s) {
+        if (!g.in[s].covered || !g.in[s].start) continue;
+        succ(block_last(s), es);
+        for (const Edge& e : es) preds[e.to] = 1;
+    }
+    std::vector<uint32_t> work;
+    for (uint32_t s = 0; s < kWords; ++s) {
+        if (!g.in[s].covered || !g.in[s].start) continue;
+        if (!preds[s])
+            for (uint32_t r = 0; r < 32; ++r) in[s][r] = uint8_t(r);
+        work.push_back(s);
+    }
+    std::vector<uint8_t> queued(kWords, 0);
+    for (uint32_t s : work) queued[s] = 1;
+    while (!work.empty()) {
+        const uint32_t s = work.back();
+        work.pop_back();
+        queued[s] = 0;
+        Prov p = in[s];
+        const uint32_t l = block_last(s);
+        for (uint32_t w = s; w <= l; ++w) transfer_prov(g, g.in[w], p);
+        succ(l, es);
+        for (const Edge& e : es) {
+            Prov q = p;
+            if (e.kind == 1) {
+                for (uint32_t r = 0; r <= 18; ++r) q[r] = uint8_t(r);
+                q[30] = 30;
+            } else if (e.kind == 2) {
+                q[0] = 0;
+            }
+            bool changed = false;
+            for (uint32_t r = 0; r < 32; ++r) {
+                const uint8_t j = join_prov(in[e.to][r], q[r], r);
+                if (j != in[e.to][r]) {
+                    in[e.to][r] = j;
+                    changed = true;
+                }
+            }
+            if (changed && !queued[e.to]) {
+                queued[e.to] = 1;
+                work.push_back(e.to);
+            }
+        }
+    }
+    g.prov.assign(kWords, top);
+    for (uint32_t s = 0; s < kWords; ++s) {
+        if (!g.in[s].covered || !g.in[s].start) continue;
+        Prov p = in[s];
+        for (uint32_t r = 0; r < 32; ++r)
+            if (p[r] == Gen::kProvTop) p[r] = uint8_t(r);
+        const uint32_t l = block_last(s);
+        for (uint32_t w = s; w <= l; ++w) {
+            g.prov[w] = p;
+            transfer_prov(g, g.in[w], p);
+        }
+    }
+}
+
+namespace {
+
 constexpr uint32_t kMergeWindow = 256;  // the fill descriptor's size field
 
 // An access a merged run may hold: offset addressing, no writeback, not
@@ -402,6 +592,16 @@ void transfer(Gen& g, const Acc& acc, bool merged, int64_t d) {
     if (!acc.store && h == kNoReg) a.str_u(3, kS30, kState, state_off(acc.rt));
 }
 
+// A data-processing instruction a run may hold between its members: it
+// neither writes the base nor uses the scratch registers that hold the
+// window's host address.
+bool passes(const Gen& g, uint32_t w, uint32_t base) {
+    const Insn& i = g.in[w];
+    DpRegs d;
+    if (!i.covered || i.cls != Cls::kDp || !dp_regs(g, i, &d)) return false;
+    return !d.scratch && !(d.write & (1u << base));
+}
+
 }  // namespace
 
 void plan_merges(Gen& g) {
@@ -415,10 +615,17 @@ void plan_merges(Gen& g) {
         std::vector<Acc> m{first};
         const uint32_t bytes0 = (first.pair ? 2u : 1u) << first.size;
         int64_t lo = first.off, hi = first.off + bytes0;
-        uint32_t e = w;
-        while (e + 1 < kWords && !writes_base(m.back())) {
+        uint32_t e = w;  // the last member
+        uint32_t members = 1;
+        for (uint32_t k = w + 1; k < kWords && !writes_base(m.back()); ++k) {
+            if (g.in[k].start) break;
             Acc n;
-            if (g.in[e + 1].start || !mergeable(g, e + 1, &n) || n.rn != first.rn || n.store != first.store) break;
+            if (!mergeable(g, k, &n)) {
+                if (g.flags & VAN_CODEGEN_F_NARROW_MERGE) break;
+                if (passes(g, k, first.rn)) continue;
+                break;
+            }
+            if (n.rn != first.rn || n.store != first.store) break;
             const uint32_t nb = (n.pair ? 2u : 1u) << n.size;
             const int64_t nlo = std::min(lo, n.off), nhi = std::max(hi, n.off + int64_t(nb));
             m.push_back(n);
@@ -428,13 +635,14 @@ void plan_merges(Gen& g) {
             }
             lo = nlo;
             hi = nhi;
-            ++e;
+            e = k;
+            ++members;
         }
         if (e > w) {
             const int32_t r = int32_t(g.runs.size());
             g.runs.push_back({w, e, first.rn, lo, uint32_t(hi - lo), first.store});
             for (uint32_t k = w; k <= e; ++k) g.run_of[k] = r;
-            g.st.merged_accesses += e - w;
+            g.st.merged_accesses += members - 1;
         }
         w = e + 1;
     }
@@ -453,11 +661,12 @@ void split_run(Gen& g, const Gen::MergeRun& r, const std::vector<Label>& labels)
     while (block_start > 0 && !g.in[block_start].start) --block_start;
     const uint32_t charge = g.in[block_start].charge;
     for (uint32_t w = r.first; w <= r.last; ++w) {
-        Acc acc;
-        if (!decode_acc(g.in[w], &acc)) std::abort();
         g.cur = w;
         a.bind(labels[w - r.first]);
-        single(g, acc);
+        Acc acc;
+        if (g.in[w].cls == Cls::kDp) lower_dp(g, g.in[w]);  // between members
+        else if (decode_acc(g.in[w], &acc)) single(g, acc);
+        else std::abort();
         // the block's charge after its last instruction (lower_all's rule for one that falls through)
         if (w == block_start + charge - 1) a.sub_imm(true, kBudget, kBudget, charge);
     }

@@ -18,7 +18,7 @@ x27) at run time. It never names x18.
 | `src/descent.cc` | recursive descent over the page from the hints with the engine's decoder; basic blocks and their charges |
 | `src/lower_int.cc` | integer data processing (the host instruction renamed), ADR/ADRP |
 | `src/lower_branch.cc` | direct branches, links, BL/BLR/RET with the region ring, BR/BLR through the inline cache and the native target table |
-| `src/lower_mem.cc` | integer loads and stores: page memo and probe, SP check, same-base merging |
+| `src/lower_mem.cc` | integer loads and stores: page memo slots by where a base points, probe, SP check, same-base merging |
 | `src/lower_atomic.cc` | LDXR/STXR with the engine's monitor, LSE atomics and CAS |
 | `src/lower_sys.cc` | system registers, barriers, hints, DC, ISB, SVC |
 | `src/lower_fp.cc` | FP/SIMD data processing and loads/stores through the register file (phase 1) |
@@ -54,25 +54,33 @@ x27) at run time. It never names x18.
   gadgets through an exit): LDXP/STXP, CASP, MRS of CTR, DCZID and the ID
   space, IC IVAU, BRK, HLT, UDF, unallocated and out-of-profile encodings,
   and the architecture's UNPREDICTABLE writeback and pair forms.
-- Memory: every access untags its address and checks the page memo slot of
-  its base register (x0-x30; SP's slot 31) in the read or write memo: one
-  `ldp` from x23 or x24 that does not depend on the address, then the access
-  hits when its first and last byte lie in the slot's page (`((va ^ page) +
-  size - 1) >> 12 == 0`). A miss probes the read or write TLB out of line
-  (index by the first byte's page, accept when the entry's tag is the last
-  byte's page) and on a hit writes the entry's translation to the slot; a TLB
-  miss calls the fill helper and retries, or leaves through X2 at the
-  instruction with nothing done. Literal loads probe the TLB without a slot.
-  `VAN_CODEGEN_F_NO_MEMO` makes the v1 code: the TLB probe inline and the SP
-  window for SP. SP-based accesses check SP's alignment once per basic block
+- Memory: every access untags its address and checks a page memo slot in
+  the read or write memo: one `ldp` from x23 or x24 that does not depend on
+  the address, then the access hits when its first and last byte lie in the
+  slot's page (`((va ^ page) + size - 1) >> 12 == 0`). A miss probes the
+  read or write TLB out of line (index by the first byte's page, accept when
+  the entry's tag is the last byte's page) and on a hit writes the entry's
+  translation to the slot; a TLB miss calls the fill helper and retries, or
+  leaves through X2 at the instruction with nothing done. The slot is chosen
+  by where the base points, from the unit's control flow (`plan_memo`): the
+  slot of the register its value came from through ADD/SUB, logical
+  immediates and MOV (SP's slot 31 for SP and frame pointers made from it),
+  its own slot where origins meet, none (the TLB probe inline) for a pointer
+  loaded from memory on some path to it (a list walk would miss its slot at
+  every page change) and for PC-relative addresses; literal loads probe the
+  TLB. Only speed depends on the choice: every slot is checked.
+  `VAN_CODEGEN_F_NO_MEMO` makes the v1 code (the TLB probe inline, the SP
+  window for SP), `VAN_CODEGEN_F_NO_PROV` gives every base its own slot. SP-based accesses check SP's alignment once per basic block
   and after anything that may misalign SP. Ordered, exclusive and atomic
-  accesses check their alignment first. A run of consecutive loads or stores
-  with one unchanged base in one basic block whose window fits 256 bytes is
-  probed once (`VAN_CODEGEN_F_NO_MERGE` turns it off); an entry inside the
-  run probes the window again. A window the fill helper refuses (it crosses a
-  page) runs the members from that word on one by one, each with its own
-  probe, out of line, so only a member whose own access is refused leaves
-  through X2.
+  accesses check their alignment first. A run of loads or stores with one
+  unchanged base in one basic block whose window fits 256 bytes is probed
+  once (`VAN_CODEGEN_F_NO_MERGE` turns it off); data-processing instructions
+  between its members belong to it when they neither write the base nor use
+  the scratch registers (`VAN_CODEGEN_F_NARROW_MERGE`: consecutive accesses
+  only). An entry inside the run probes the window again. A window the fill
+  helper refuses (it crosses a page) runs the run's words from that one on
+  one by one, each access with its own probe, out of line, so only a member
+  whose own access is refused leaves through X2.
 - Control: a poll (`ldr w16, [x25, #VC_PENDING]; orr x16, x16, x26, lsr
   #63; cbnz x16, X3`) before every backward branch, call, return, indirect
   branch, link to another page and after ISB; it exits at the transfer
@@ -128,10 +136,10 @@ the freestanding kernel's host does it with `engine_units = <file>`
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
+| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps and without the memo, the memo's hit and miss paths for loads, stores and SP, the slot of a derived base, a loaded base on the TLB, a run across data processing, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
 | `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
 | `codegen-tier` | unit | the units tier from a page-set file (both maps): a page's unit registered and entered with the gadgets' result, a page whose words differ from its recorded index counted and skipped, a file cut short, another magic and a missing file refused |
-| `engine-unit-diff` | unit | the page memo across address spaces (two spaces mapping one VA to other memory, switched between runs), a remap with `van_aspace_flush_tlb()`, with the deferred flush and the vCPU's range flush, and flushes of other pages and of the vCPU, both maps; units registered with the engine against an engine without units over engine-native-diff's classes and four of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `edgerun`: merged runs whose window holds a page edge, every page mapped, which must leave through no X2 before the case's end; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words with the case's budget and an unlimited one (a `BUDGET` exit then fails), in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
+| `engine-unit-diff` | unit | the page memo across address spaces (two spaces mapping one VA to other memory, switched between runs), a remap with `van_aspace_flush_tlb()`, with the deferred flush and the vCPU's range flush, and flushes of other pages and of the vCPU, both maps; units registered with the engine against an engine without units over engine-native-diff's classes and four of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `edgerun`: merged runs whose window holds a page edge, with data processing between members, every page mapped, which must leave through no X2 before the case's end; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words with the case's budget and an unlimited one (a `BUDGET` exit then fails), in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
 | `codegen-unit-pages` | tooling | `van_unit_pages` on a synthetic guest root: the hot pages with their block starts as hints, a block whose words differ counted and left out, `--copies` adding the same page of every other copy after the set's own (none twice), bad `--copies` values refused |
 | `codegen-llvm` | tooling | the code of units of random pages (both maps, with and without merging) through llvm-objdump: every word decodes with the profile's features, none names x18, every non-PC-relative instruction assembles back to its word or, for a renamed guest encoding, an equivalent one |
 | `codegen-hotset-diff` | integration | with `VAN_CODEGEN_HOTSET` and `VAN_CODEGEN_ROOT` (a hot set and the guest root its words match): every page of the set's hottest 99.9 %, generated with both maps from its block starts and registered with an engine of its own, against the gadgets from random states (warm and cold TLBs; registers and memory mostly pointers into the data windows; the pages its pc-relative forms name mapped as data, and a page a gadget run faults on mapped and the run made again: data, or code from the page's file at the same distance); every run from a covered word must enter the unit; weighted coverage, code size, host instructions per guest instruction, and the compared runs' lengths (charged instructions) and ends |
