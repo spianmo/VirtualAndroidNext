@@ -3226,7 +3226,8 @@ tells it (`van_kernel_host_options.native`).
   run ends), `van_vm_native_get_status()` (activity, problem and error,
   packs on disk and loaded, units, bytes, budget, the last generation,
   the identity's end, samples and covered samples of the run, hot pages
-  not covered, region entries), `van_vm_native_generate()` (now, from the
+  not covered, region entries, the vCPUs' time taking samples and the
+  pipeline thread's CPU time in the run), `van_vm_native_generate()` (now, from the
   run's profile) and `van_vm_native_forget()` (every pack of the instance
   deleted, the run's units unregistered). The identity is
   `van_vm_host.native_certificate` and `native_sign` (version 9), taken
@@ -3238,7 +3239,9 @@ tells it (`van_kernel_host_options.native`).
   ms, loaded and registered in T ms`, `signed <pack> again for the
   current identity`, `deleted <pack>: <reason>`, `merged N packs ...`,
   `the run ended: N samples (C at covered words, W in code the guest
-  writes, X in writable pages), F frames profiled`.
+  writes, X in writable pages), F frames profiled; the vCPUs took S
+  samples in T ms (P ns each), the pipeline's thread ran T ms` (the cost
+  of profiling on the guest's threads and of the pipeline).
 - Platforms: macOS and iOS on arm64 make and load packs; Linux and the
   iOS Simulator report `VAN_VM_NATIVE_UNSUPPORTED` (Linux's tests make
   packs and keep the directory, but load none).
@@ -3255,6 +3258,12 @@ tells it (`van_kernel_host_options.native`).
   identity, an unsigned pack (refused and deleted), a load marker, another
   image, each leaving the gadgets' result; a throwaway identity made at
   test time signing an ad hoc pack again.
+- `runtime-vm-darwin-native` (integration, macOS, `vm-test.py --native`):
+  the same path in the booted guest of `van-vm-probe` (its `native`,
+  `native-status`, `native-generate` and `native-forget` commands): off by
+  default, on during the run, a pack generated from the run's profile,
+  loaded and registered while the guest runs, its units entered with the
+  guest healthy, the next start loading it from disk, off and forget.
 
 ## The freestanding kernel (`van-kernel`)
 

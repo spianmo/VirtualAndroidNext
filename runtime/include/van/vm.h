@@ -1028,6 +1028,8 @@ typedef struct van_vm_native_status {
 	uint32_t hot_pages;		/* hot pages not covered yet */
 	uint32_t reserved;
 	uint64_t region_entries;	/* entries into native code of the run in progress */
+	uint64_t sampling_ns;		/* the vCPUs' time taking profile samples in the run in progress */
+	uint64_t pipeline_ns;		/* CPU time of the runtime's native-code thread in the run in progress */
 	char error[256];		/* the last failure's reason (UTF-8; no name, no Team ID) */
 } van_vm_native_status;
 

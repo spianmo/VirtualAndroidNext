@@ -698,8 +698,15 @@ TEST(whole_path_units_run_with_the_gadgets_result)
             r.samples();
             CHECK(nc.status().samples_covered > 0);
             CHECK_EQ(nc.status().hot_pages, 0u);
+            // the vCPUs' counters as the host reports them, the pipeline's time
+            nc.vcpu_counters(0, 7, 512, 300000);
+            s = nc.status();
+            CHECK_EQ(s.region_entries, uint64_t(7));
+            CHECK_EQ(s.sampling_ns, uint64_t(300000));
+            CHECK(s.pipeline_ns > 0);
         }
         CHECK(nc.status().activity == Activity::Idle);
+        CHECK(logged(lines, "the vCPUs took 512 samples in 0.3 ms (586 ns each)"));
     }
     // the next launch: the pack from disk, checked and registered at the engine's creation
     {

@@ -713,6 +713,7 @@ int main(int argc, char** argv)
                     " last=" + std::to_string(st.last_generation) + " expiry=" + std::to_string(st.identity_expiry) +
                     " samples=" + std::to_string(st.samples) + " covered=" + std::to_string(st.samples_covered) +
                     " hot=" + std::to_string(st.hot_pages) + " entries=" + std::to_string(st.region_entries) +
+                    " sampling_ns=" + std::to_string(st.sampling_ns) + " pipeline_ns=" + std::to_string(st.pipeline_ns) +
                     " error=" + hex(st.error, std::strlen(st.error)));
             }
         } else if (cmd == "native-generate" || cmd == "native-forget") {

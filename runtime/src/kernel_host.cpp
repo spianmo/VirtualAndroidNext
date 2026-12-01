@@ -195,6 +195,7 @@ struct alignas(128) Vcpu {
     std::atomic<uint64_t> tlb_catchups{0};  // logged ranges it dropped before a run (owner writes)
     std::atomic<uint64_t> runs{0};          // engine runs of guest code (owner writes)
     uint64_t native_samples = 0;            // native-code samples it took (its own thread)
+    uint64_t native_sample_ns = 0;          // ... and the time it spent taking them
 
     // the device models' stack (only this vCPU's thread uses it)
     char* device_stack = nullptr;
@@ -942,6 +943,7 @@ int64_t engine_init(van_bridge_translate_fn translate)
         if (!v.engine_stack) v.engine_stack = plat::make_stack(kEngineStack);
         if (!v.cpu || !v.engine_stack) return -plat::kENOMEM;
         v.native_samples = 0;
+        v.native_sample_ns = 0;
     }
     if (g_host.native) {
         van::runtime::native::Frames frames;
@@ -1185,6 +1187,7 @@ struct RunArgs {
 void native_sample(RunArgs* a)
 {
     Vcpu& v = g_host.vcpus[a->vcpu];
+    const uint64_t t0 = plat::monotonic_ns();
     const uint64_t pc = a->st->pc;
     void* host = nullptr;
     uint64_t prot = 0;
@@ -1194,8 +1197,9 @@ void native_sample(RunArgs* a)
     if ((++v.native_samples & 255) == 0) {
         van_stats s{};
         van_cpu_get_stats(a->cpu, &s);
-        g_host.native->region_entries(a->vcpu, s.rgn_enters);
+        g_host.native->vcpu_counters(a->vcpu, s.rgn_enters, v.native_samples, v.native_sample_ns);
     }
+    v.native_sample_ns += plat::monotonic_ns() - t0;
 }
 
 void run_on_engine_stack(void* p)

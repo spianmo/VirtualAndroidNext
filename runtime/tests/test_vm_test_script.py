@@ -37,6 +37,8 @@ on a stand-in probe and guest with a simulated clock:
     check_lanes() runs a push beside listings): a later command's reply
     that comes first is its own, the earlier one's is there once it came
     and not before;
+  - native_status(): runtime-vm-darwin-native's reading of the probe's
+    native-status reply (numbers, the error hex-decoded);
   - lanes_verdict(): listings beside a push pass with a few slow ones of a
     loaded host (2 of 62 at 1.6 s), fail behind the push (none ended
     before it), with more than one in ten over a second, or with one of
@@ -798,6 +800,32 @@ def webview_pages() -> None:
     check(vt.page_verdict([ABORT_MESSAGE], True) == "aborting", "the abort, the process there: aborting")
 
 
+class NativeProbe:
+    """A probe whose native-status reply is given"""
+
+    def __init__(self, reply: str):
+        self.reply = reply
+
+    def call(self, line: str, timeout: float = 60) -> str:
+        assert line == "native-status", line
+        return self.reply
+
+
+def native_statuses() -> None:
+    """native_status(): the probe's key=value fields as numbers, the error
+    decoded from hex"""
+    error = "deleted pack-000002.dylib: the system refused it"
+    got = vt.native_status(NativeProbe(
+        "ok enabled=1 activity=2 problem=5 packs=1 loaded=1 units=1234 bytes=5000 budget=268435456 last=1780000000 "
+        "expiry=0 samples=900 covered=600 hot=17 entries=123456 sampling_ns=1500000 pipeline_ns=42000000 error="
+        + error.encode().hex()))
+    check(got["enabled"] == 1 and got["activity"] == 2 and got["units"] == 1234 and got["entries"] == 123456
+          and got["sampling_ns"] == 1500000 and got["budget"] == 256 << 20, f"native status fields ({got!r})")
+    check(got["error"] == error, f"native status error decoded ({got['error']!r})")
+    got = vt.native_status(NativeProbe("ok enabled=0 activity=0 problem=0 error="))
+    check(got["error"] == "" and got["enabled"] == 0, f"native status without an error ({got!r})")
+
+
 def main() -> int:
     older_levels()
     webview_pages()
@@ -854,6 +882,7 @@ def main() -> int:
     host_offs()
     keyboards()
     ring_verdicts()
+    native_statuses()
     if failures:
         print(f"{failures} failed", file=sys.stderr)
         return 1

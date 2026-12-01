@@ -120,7 +120,13 @@ bool image_fingerprint(const std::string& instance, std::string* fingerprint, st
 NativeCode::NativeCode(std::string instance, std::string root, Log log)
     : instance_(std::move(instance)), root_(std::move(root)), log_(std::move(log))
 {
-    for (auto& e : entries_) e.store(0, std::memory_order_relaxed);
+    clear_counters();
+}
+
+void NativeCode::clear_counters()
+{
+    for (auto* a : {&entries_, &taken_, &sampling_ns_})
+        for (auto& e : *a) e.store(0, std::memory_order_relaxed);
 }
 
 NativeCode::~NativeCode() { stop_worker(); }
@@ -359,7 +365,8 @@ void NativeCode::before_run()
     status_.samples = status_.samples_covered = 0;
     status_.hot_pages = 0;
     status_.region_entries = 0;
-    for (auto& e : entries_) e.store(0, std::memory_order_relaxed);
+    clear_counters();
+    pipeline_ns_ = 0;
     generate_requested_ = false;
     last_attempt_ms_ = backlog_since_ms_ = 0;
     run_start_ms_ = now_ms();
@@ -451,10 +458,25 @@ void NativeCode::sample(unsigned cpu, const void* frame, uint32_t word, uint32_t
     rings_[cpu]->push(make_event(frame, (prot & VAN_PROT_WRITE) ? EventKind::SampleWritable : EventKind::Sample, word));
 }
 
-void NativeCode::region_entries(unsigned cpu, uint64_t entries)
+void NativeCode::vcpu_counters(unsigned cpu, uint64_t entries, uint64_t samples, uint64_t sampling_ns)
 {
-    if (cpu < entries_.size()) entries_[cpu].store(entries, std::memory_order_relaxed);
+    if (cpu >= entries_.size()) return;
+    entries_[cpu].store(entries, std::memory_order_relaxed);
+    taken_[cpu].store(samples, std::memory_order_relaxed);
+    sampling_ns_[cpu].store(sampling_ns, std::memory_order_relaxed);
 }
+
+namespace {
+
+// The calling thread's CPU time (ns)
+uint64_t thread_cpu_ns()
+{
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+}
+
+}  // namespace
 
 void NativeCode::code_written(const void* frame)
 {
@@ -502,11 +524,17 @@ void NativeCode::run_ending()
     if (store_ok_) store_.save(&why);
     if (config_.enabled) {
         const ProfileTotals& t = profile_.totals();
-        char b[256];
+        uint64_t taken = 0, ns = 0;
+        for (auto& e : taken_) taken += e.load(std::memory_order_relaxed);
+        for (auto& e : sampling_ns_) ns += e.load(std::memory_order_relaxed);
+        char b[512];
         std::snprintf(b, sizeof(b),
                       "the run ended: %" PRIu64 " samples (%" PRIu64 " at covered words, %" PRIu64
-                      " in code the guest writes, %" PRIu64 " in writable pages), %zu frames profiled",
-                      t.samples, t.covered, t.written, t.writable, profile_.size());
+                      " in code the guest writes, %" PRIu64 " in writable pages), %zu frames profiled; "
+                      "the vCPUs took %" PRIu64 " samples in %.1f ms (%.0f ns each), the pipeline's thread "
+                      "ran %.1f ms",
+                      t.samples, t.covered, t.written, t.writable, profile_.size(), taken, double(ns) / 1e6,
+                      taken ? double(ns) / double(taken) : 0.0, double(pipeline_ns_) / 1e6);
         say(b);
     }
     profile_.clear();
@@ -547,6 +575,15 @@ void NativeCode::worker()
 }
 
 void NativeCode::run_round() { round(); }
+
+void NativeCode::round()
+{
+    const uint64_t t0 = thread_cpu_ns();
+    round_work();
+    const uint64_t t1 = thread_cpu_ns();
+    std::lock_guard lock(mu_);
+    pipeline_ns_ += t1 - t0;
+}
 
 void NativeCode::drain()
 {
@@ -615,7 +652,7 @@ bool NativeCode::auto_due(uint64_t now)
     return idle || now - backlog_since_ms_ >= uint64_t(config_.busy_wait_s) * 1000;
 }
 
-void NativeCode::round()
+void NativeCode::round_work()
 {
     bool due = false, compact_due = false;
     {
@@ -883,6 +920,9 @@ Status NativeCode::status()
         }
     s.region_entries = 0;
     for (auto& e : entries_) s.region_entries += e.load(std::memory_order_relaxed);
+    s.sampling_ns = 0;
+    for (auto& e : sampling_ns_) s.sampling_ns += e.load(std::memory_order_relaxed);
+    s.pipeline_ns = pipeline_ns_;
     if (!config_.enabled) s.activity = Activity::Off;
     return s;
 }

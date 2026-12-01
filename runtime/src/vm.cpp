@@ -1315,6 +1315,8 @@ VAN_VM_EXPORT int van_vm_native_get_status(van_vm* vm, van_vm_native_status* sta
     status->samples_covered = s.samples_covered;
     status->hot_pages = s.hot_pages;
     status->region_entries = s.region_entries;
+    status->sampling_ns = s.sampling_ns;
+    status->pipeline_ns = s.pipeline_ns;
     std::snprintf(status->error, sizeof(status->error), "%s", s.error.c_str());
     return 0;
 }

@@ -81,6 +81,8 @@ struct Status {
     uint64_t samples_covered = 0; // ... at a word a registered unit covers
     uint32_t hot_pages = 0;       // candidates not yet generated
     uint64_t region_entries = 0;  // unit entries of the run in progress (van_stats.rgn_enters)
+    uint64_t sampling_ns = 0;     // the vCPUs' time taking samples in the run in progress
+    uint64_t pipeline_ns = 0;     // the pipeline thread's CPU time in the run in progress
 };
 
 // The image's build fingerprint from an instance's boot.json and its image's
@@ -119,7 +121,7 @@ public:
     // Hooks
     void engine_created(van_engine* e, unsigned vcpus, const Frames& frames) override;
     void sample(unsigned cpu, const void* frame, uint32_t word, uint32_t prot) override;
-    void region_entries(unsigned cpu, uint64_t entries) override;
+    void vcpu_counters(unsigned cpu, uint64_t entries, uint64_t samples, uint64_t sampling_ns) override;
     void code_written(const void* frame) override;
     void frames_changed(unsigned cpu, const void* host, uint64_t len) override;
     void run_ending() override;
@@ -144,6 +146,8 @@ private:
     void stop_worker();
     void worker();
     void round();
+    void round_work();
+    void clear_counters();
     void drain();
     void examine(size_t max);
     bool snapshot(uint64_t frame, uint8_t out[4096]);
@@ -193,7 +197,8 @@ private:
     std::vector<std::unique_ptr<EventRing>> rings_;
     std::unique_ptr<std::atomic<uint64_t>[]> written_;
     uint64_t written_frames_ = 0;
-    std::array<std::atomic<uint64_t>, 64> entries_{};
+    std::array<std::atomic<uint64_t>, 64> entries_{}, taken_{}, sampling_ns_{};
+    uint64_t pipeline_ns_ = 0;   // the pipeline thread's CPU time this run (under mu_)
 
     // the pipeline's thread and its profile (the thread's own)
     std::thread thread_;

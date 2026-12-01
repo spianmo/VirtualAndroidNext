@@ -39,9 +39,11 @@ public:
     // and the page's VAN_PROT_* (on vCPU cpu's thread between its runs)
     virtual void sample(unsigned cpu, const void* frame, uint32_t word, uint32_t prot) = 0;
 
-    // The region counter of vCPU cpu's runs so far (van_stats.rgn_enters),
-    // from its own thread every few hundred samples
-    virtual void region_entries(unsigned cpu, uint64_t entries) = 0;
+    // vCPU cpu's counters of its runs so far, from its own thread every few
+    // hundred samples: the region's entries (van_stats.rgn_enters), the
+    // samples it took and the time it spent taking them (ns; the cost of
+    // profiling on the guest's threads)
+    virtual void vcpu_counters(unsigned cpu, uint64_t entries, uint64_t samples, uint64_t sampling_ns) = 0;
 
     // The guest wrote code (IC IVAU) in the frame (the engine's
     // code_invalidated hook: a vCPU's thread inside its run)
