@@ -612,7 +612,9 @@ screen imports one.
   file whose key is RSA is kept in the app's keychain (label
   `VirtualAndroidNext native code`,
   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`: never in a backup or
-  on another device), replacing an earlier one. Errors in the user's
+  on another device), replacing an earlier one (the same certificate or
+  key kept under another label, the native-code probe's, is found by its
+  public key's hash and replaced). Errors in the user's
   words: a wrong password, a file that is no `.p12`, a file without the
   private key, an unreadable certificate, a key that is not RSA, the
   keychain's status. "Remove the certificate" deletes its certificate and

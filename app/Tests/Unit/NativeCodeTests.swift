@@ -459,6 +459,12 @@ final class NativeCodeTests: XCTestCase {
         XCTAssertEqual(store.nativeCertificate(), u.der)
         XCTAssertTrue(try verifies(XCTUnwrap(store.nativeSign(message)), message, certificate: u.der))
 
+        // the public key hash iOS keeps with the key and the certificate
+        // (the duplicate import's lookup): SHA-1 of the PKCS#1 public key
+        let ref = try XCTUnwrap(store.current?.identity)
+        let pub = try XCTUnwrap(SecKeyCopyExternalRepresentation(SecKeyCopyPublicKey(u.key)!, nil) as Data?)
+        XCTAssertEqual(SystemNativeKeychain.publicKeyHash(ref), Data(Insecure.SHA1.hash(data: pub)))
+
         // removed
         XCTAssertTrue(store.remove())
         XCTAssertNil(store.current)

@@ -7,6 +7,7 @@
 // another device); the runtime's signer (GuestNativeSigner: the
 // certificate and SecKeyCreateSignature's RSASSA-PKCS1-v1_5 SHA-256). The
 // password is never stored; nothing of the identity goes to a log.
+import CryptoKit
 import Foundation
 import Security
 
@@ -44,9 +45,11 @@ final class SystemNativeKeychain: NativeKeychain, @unchecked Sendable {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         var status = SecItemAdd(add as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            // the same certificate kept under another label (the probe's):
-            // its items go, then this one is added
+            // the same certificate or key kept under another label (the
+            // native-code probe's): found by the public key's hash, which
+            // iOS stores with both, deleted, then this one added
             Self.deleteItems(of: identity, base: base)
+            Self.deleteByPublicKeyHash(of: identity, base: base)
             status = SecItemAdd(add as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw NativeIdentityError.keychain(status) }
@@ -74,6 +77,30 @@ final class SystemNativeKeychain: NativeKeychain, @unchecked Sendable {
             SecItemDelete(q as CFDictionary)
         }
         return load() == nil
+    }
+
+    /// SHA-1 of the certificate's public key (its PKCS#1 form): what iOS
+    /// stores as an RSA key's kSecAttrApplicationLabel and a certificate's
+    /// kSecAttrPublicKeyHash
+    static func publicKeyHash(_ identity: SecIdentity) -> Data? {
+        var cert: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert,
+              let pub = SecCertificateCopyKey(cert),
+              let der = SecKeyCopyExternalRepresentation(pub, nil) as Data? else { return nil }
+        return Data(Insecure.SHA1.hash(data: der))
+    }
+
+    /// The keychain's certificate and key of an identity's public key
+    private static func deleteByPublicKeyHash(of identity: SecIdentity, base: [String: Any]) {
+        guard let hash = publicKeyHash(identity) else { return }
+        var cert = base
+        cert[kSecClass as String] = kSecClassCertificate
+        cert[kSecAttrPublicKeyHash as String] = hash
+        SecItemDelete(cert as CFDictionary)
+        var key = base
+        key[kSecClass as String] = kSecClassKey
+        key[kSecAttrApplicationLabel as String] = hash
+        SecItemDelete(key as CFDictionary)
     }
 
     /// An identity's certificate and private key, by reference
