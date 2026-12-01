@@ -9,7 +9,10 @@ holds those two pages with their block starts as hints; with --copies the
 same pages of the other two copies are added after them with the same hints
 (and a copy the set holds already is not added twice); a block whose words
 differ from the file's is counted and gives no hint; a bad --copies value is
-refused.
+refused. A second file holds a page with pc-relative forms, the same code at
+another offset (found by its words and added with the page's hints), the same
+bytes at a third (not added: same content) and other code at a fourth;
+--no-auto-copies adds no copy.
 """
 from __future__ import annotations
 
@@ -146,6 +149,50 @@ def main() -> int:
         for bad in ("libx.so:1000:1:2000", "libx.so:1001:3:2000", "libx.so:1000:3:10", ":1000:3:2000", "libx.so"):
             r = run(["--copies", bad], os.path.join(tmp, "bad.pages"))
             check(r.returncode == 2, f"--copies {bad} refused (status {r.returncode})")
+
+        # copies found by their words: libn.so's page at 0x1000 calls a function at 0 (BL) and
+        # loads a literal outside it; 0x3000 holds the same code (other pc-relative immediates),
+        # 0x6000 the same bytes (shares the unit by content: not added), 0x5000 other code
+        def code_page(at: int, k: int) -> list[int]:
+            out = []
+            for i in range(1024):
+                pc = at + 4 * i
+                if i == 1023:
+                    out.append(0xD65F03C0)
+                elif i % 8 == 7:
+                    out.append(0x94000000 | (((0 - pc) // 4) & 0x3FFFFFF))  # bl 0
+                elif i % 8 == 6:
+                    out.append(0x58000000 | ((((0x7000 - pc) // 4) & 0x7FFFF) << 5) | 1)  # ldr x1, 0x7000
+                else:
+                    out.append(0xD2800000 | (((i + k) & 0xFFFF) << 5) | (i % 6))
+            return out
+
+        pages_n = {0x1000: code_page(0x1000, 0), 0x3000: code_page(0x3000, 0), 0x5000: code_page(0x5000, 1)}
+        pages_n[0x6000] = list(pages_n[0x1000])
+        nwords = [0] * (8 * 1024)
+        for at, ws in pages_n.items():
+            nwords[at // 4:at // 4 + 1024] = ws
+        open(os.path.join(root, "lib", "libn.so"), "wb").write(struct.pack(f"<{len(nwords)}I", *nwords))
+        hs2 = os.path.join(tmp, "n.hotset")
+        with open(hs2, "w") as f:
+            f.write("van-hotset 1\nruns 1\nfile 000000000000000b /lib/libn.so\n")
+            w = nwords[(0x1000 + 0x40) // 4:(0x1000 + 0x40) // 4 + 6]
+            f.write(f"block 100 {code_hash(w):016x} 000000000000000b {0x1040:x} @6\n")
+        auto = os.path.join(tmp, "auto.pages")
+
+        def run2(extra: list[str]) -> subprocess.CompletedProcess:
+            return subprocess.run([a.tool, "--hotset", hs2, "--root", root, "--out", auto, "--share", "1"] + extra,
+                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+        r = run2([])
+        check(r.returncode == 0, f"auto run: {r.stderr}")
+        check("1 of them copies, 1 found by their words" in r.stdout, f"one copy found: {r.stdout}")
+        s = read_set(auto)
+        check([x[0] for x in s] == [code_hash(pages_n[0x1000]), code_hash(pages_n[0x3000])],
+              "auto: the set's page, then its copy at 0x3000")
+        check(len(s) == 2 and s[1][1] == [16], f"auto: the copy's hints {[x[1] for x in s]}")
+        r = run2(["--no-auto-copies"])
+        check(r.returncode == 0 and len(read_set(auto)) == 1, "--no-auto-copies: the set's page only")
     print("codegen-unit-pages:", "ok" if not failures else f"{failures} failures")
     return 1 if failures else 0
 

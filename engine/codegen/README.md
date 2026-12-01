@@ -133,18 +133,26 @@ own files).
 
 ```sh
 van_unit_pages --hotset <hot set> --root <guest root> --out <file> [--share 0.999] \
-    [--copies <name>:<first>:<n>:<stride>]...
+    [--copies <name>:<first>:<n>:<stride>]... [--no-auto-copies]
 ```
 
 writes the pages that hold the hot set's hottest `share` of executed words
-(entries x words) with their block starts. `--copies` names code a file holds
-in `n` copies `stride` bytes apart from `first` (hex, page multiples), of
-which a run uses one: a page of the set inside them brings the same page of
-every other copy with its hints, after the set's own pages. ART's libart has
-four copies of nterp's handlers and a boot uses one of them, so a profile
-sees only that one (for API 37.0's libart: `libart.so:718000:4:5000`, from
-the symbols `artNterpAsmInstructionStart` and `nterp1_op_nop`..`nterp3_op_nop`
-of its MiniDebugInfo). `van_codegen_tier_load(engine,
+(entries x words) with their block starts. A file may hold code in several
+copies of which a run uses one, so a profile sees only that one: every page
+of a file of the set whose words equal a set page's with the immediates of
+pc-relative forms cleared (B, BL, B.cond, CBZ/CBNZ, TBZ/TBNZ, ADR/ADRP,
+literal loads; not a page that is mostly one repeated word) and whose bytes
+differ is added with that page's hints, after the set's own pages (pages of
+equal bytes share a unit by content already; `--no-auto-copies` turns the
+rule off). `--copies` names copies the rule does not find (a copy's pages
+that border other code): code a file holds in `n` copies `stride` bytes
+apart from `first` (hex, page multiples); a page of the set inside them
+brings the same page of every other copy with its hints. ART's libart has
+four copies of nterp's handlers and a boot uses one of them (for API 37.0's
+libart `libart.so:718000:4:5000`, from the symbols
+`artNterpAsmInstructionStart` and `nterp1_op_nop`..`nterp3_op_nop` of its
+MiniDebugInfo); the rule finds 12 of the 15 pages that names for the UI
+training set, and 9 other pages. `van_codegen_tier_load(engine,
 file, map, ...)` generates and registers their units (Mac and Linux only);
 the freestanding kernel's host does it with `engine_units = <file>`
 (`runtime/README.md`).
@@ -157,7 +165,7 @@ the freestanding kernel's host does it with `engine_units = <file>`
 | `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
 | `codegen-tier` | unit | the units tier from a page-set file (both maps): a page's unit registered and entered with the gadgets' result, a page whose words differ from its recorded index counted and skipped, a file cut short, another magic and a missing file refused |
 | `engine-unit-diff` | unit | the page memo across address spaces (two spaces mapping one VA to other memory, switched between runs), a remap with `van_aspace_flush_tlb()`, with the deferred flush and the vCPU's range flush, and flushes of other pages and of the vCPU, both maps; units registered with the engine against an engine without units over engine-native-diff's classes and four of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `edgerun`: merged runs whose window holds a page edge, with data processing between members, every page mapped, which must leave through no X2 before the case's end; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words with the case's budget and an unlimited one (a `BUDGET` exit then fails), in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
-| `codegen-unit-pages` | tooling | `van_unit_pages` on a synthetic guest root: the hot pages with their block starts as hints, a block whose words differ counted and left out, `--copies` adding the same page of every other copy after the set's own (none twice), bad `--copies` values refused |
+| `codegen-unit-pages` | tooling | `van_unit_pages` on a synthetic guest root: the hot pages with their block starts as hints, a block whose words differ counted and left out, `--copies` adding the same page of every other copy after the set's own (none twice), bad `--copies` values refused, a copy found by its words (pc-relative immediates cleared) added with the page's hints and one of equal bytes not, `--no-auto-copies` |
 | `codegen-llvm` | tooling | the code of units of random pages (both maps, with and without merging) through llvm-objdump: every word decodes with the profile's features, none names x18, every non-PC-relative instruction assembles back to its word or, for a renamed guest encoding, an equivalent one |
 | `codegen-hotset-diff` | integration | with `VAN_CODEGEN_HOTSET` and `VAN_CODEGEN_ROOT` (a hot set and the guest root its words match): every page of the set's hottest 99.9 %, generated with both maps from its block starts and registered with an engine of its own, against the gadgets from random states (warm and cold TLBs; registers and memory mostly pointers into the data windows; the pages its pc-relative forms name mapped as data, and a page a gadget run faults on mapped and the run made again: data, or code from the page's file at the same distance); every run from a covered word must enter the unit; weighted coverage, code size, host instructions per guest instruction, and the compared runs' lengths (charged instructions) and ends |
 
