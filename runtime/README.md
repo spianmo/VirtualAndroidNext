@@ -3271,10 +3271,11 @@ tells it (`van_kernel_host_options.native`).
   the whole path on an engine of its own: a guest page's samples, a pack
   made, signed ad hoc, written, loaded and registered, the guest's code
   then run in units with the gadgets' result, the next launch loading it
-  from disk, on and off during a run, forget; code the guest writes not
-  generated until its frame changes; low disk, an unreadable or expired
-  identity, an unsigned pack (refused and deleted), a load marker, another
-  image, each leaving the gadgets' result; a throwaway identity made at
+  from disk, on and off during a run, forget; a loaded pack's header of
+  another image or certificate refused after `dlopen`; code the guest
+  writes not generated until its frame changes; low disk, an unreadable or
+  expired identity, one whose key is not RSA, an unsigned pack (refused and
+  deleted), a load marker, another image, each leaving the gadgets' result; a throwaway identity made at
   test time signing an ad hoc pack again; a merge on low disk failing once
   and waiting, then merged and loaded by the next run; no pack larger than
   the budget; a pack deleted for the budget leaving its frames candidates

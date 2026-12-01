@@ -641,7 +641,9 @@ std::string utc(int64_t t)
 
 class TestIdentity final : public Identity {
 public:
-    explicit TestIdentity(int64_t not_after)
+    // ec: the certificate names an EC P-256 public key (a valid
+    // certificate whose key is not RSA; its signatures stay RSA)
+    explicit TestIdentity(int64_t not_after, bool ec = false)
     {
         const void* keys[] = {kSecAttrKeyType, kSecAttrKeySizeInBits};
         int bits = 2048;
@@ -664,7 +666,15 @@ public:
                                                            tlv(0x05, {})}));
         std::vector<uint8_t> bits_body = {0};
         bits_body.insert(bits_body.end(), rsapub.begin(), rsapub.end());
-        const std::vector<uint8_t> spki = tlv(0x30, cat({rsa_alg, tlv(0x03, bits_body)}));
+        std::vector<uint8_t> spki = tlv(0x30, cat({rsa_alg, tlv(0x03, bits_body)}));
+        if (ec) {
+            // id-ecPublicKey, prime256v1; an uncompressed point
+            const std::vector<uint8_t> ec_alg = tlv(0x30, cat({tlv(0x06, {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01}),
+                                                               tlv(0x06, {0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07})}));
+            std::vector<uint8_t> point = {0, 0x04};
+            point.resize(2 + 64, 0x11);
+            spki = tlv(0x30, cat({ec_alg, tlv(0x03, point)}));
+        }
         const std::vector<uint8_t> cn = tlv(0x31, tlv(0x30, cat({tlv(0x06, {0x55, 0x04, 0x03}),
                                                                   tlv(0x0c, bytes("Throwaway native-code test"))})));
         const std::vector<uint8_t> subject = tlv(0x30, cn);
@@ -762,6 +772,32 @@ TEST(whole_path_units_run_with_the_gadgets_result)
         }
         CHECK(nc.status().activity == Activity::Idle);
         CHECK(logged(lines, "the vCPUs took 512 samples in 0.3 ms (586 ns each)"));
+    }
+    // the header of the loaded image compared again (its file may have
+    // changed since its header was read alone): another image's, generator's
+    // or certificate's is refused after dlopen, without a refusal of the system
+    {
+        std::string fp, why;
+        REQUIRE(image_fingerprint(in.dir, &fp, &why));
+        const std::string path = in.root + "/" + image_key(fp) + "/pack-000001.dylib";
+        van_pack_native_info expect = expected_info(VAN_UNIT_MAP_PINNED, fp);
+        Loaded same;
+        bool refused = true;
+        REQUIRE(load_pack(path, expect, &same, &refused, &why));
+        CHECK(!refused);
+        CHECK_EQ(same.units.size(), size_t(1));
+        close_pack(&same);
+        van_pack_native_info other = expect;
+        std::snprintf(other.fingerprint, sizeof(other.fingerprint), "Other/image");
+        Loaded l;
+        CHECK(!load_pack(path, other, &l, &refused, &why));
+        CHECK(!refused);
+        CHECK(why.find("its header names another image") != std::string::npos);
+        CHECK(l.handle == nullptr);
+        other = expect;
+        other.certificate_sha256[0] ^= 1;
+        CHECK(!load_pack(path, other, &l, &refused, &why));
+        CHECK(why.find("its header names another signing certificate") != std::string::npos);
     }
     // the next launch: the pack from disk, checked and registered at the engine's creation
     {
@@ -876,6 +912,26 @@ TEST(fallbacks_leave_the_gadgets_result)
         REQUIRE(r.generate());
         CHECK(nc.status().problem == Problem::IdentityInvalid);
         CHECK_EQ(nc.status().packs, 0u);
+        CHECK_EQ(run(r.e).value, want);
+    }
+    // an identity whose certificate is valid but whose key is not RSA (an
+    // embedder without the application's profile check): nothing made
+    {
+        auto ec = std::make_shared<TestIdentity>(std::time(nullptr) + 7 * 86400, true);
+        const CertificateFacts f = certificate_facts(ec->certificate_);
+        REQUIRE(f.valid);
+        CHECK_EQ(f.rsa_bits, 0u);
+        NativeCode nc(in.dir, in.root, collect());
+        nc.configure(test_config());
+        nc.set_identity(ec);
+        Run r(nc);
+        CHECK(nc.status().problem == Problem::IdentityInvalid);
+        r.samples();
+        REQUIRE(r.generate());
+        CHECK(nc.status().problem == Problem::IdentityInvalid);
+        CHECK(nc.status().error.find("not RSA") != std::string::npos);
+        CHECK_EQ(nc.status().packs, 0u);
+        CHECK_EQ(ec->signs, 0);
         CHECK_EQ(run(r.e).value, want);
     }
     // an expired identity given before native code is turned on during a
