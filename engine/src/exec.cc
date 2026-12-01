@@ -109,8 +109,34 @@ inline void tlb_set(TlbEntry* t, uint64_t tag, uint64_t addend) {
     __asm__ volatile("stp %1, %2, [%0]" ::"r"(t), "r"(tag), "r"(addend) : "memory");
 }
 
+// The region ABI's page memo (VAN_RGN_TLB_MEMO_SLOTS entries) lies just
+// below each TLB array: unit code caches the translations of the pages its
+// base registers reach there, so it holds only what the TLB of the bank held
+// and goes with every flush of the bank.
+constexpr uint32_t kMemoSlots = VAN_RGN_TLB_MEMO_SLOTS;
+
+TlbEntry* tlb_alloc() {
+    auto* p = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * (kMemoSlots + VAN_TLB_ENTRIES)));
+    return p ? p + kMemoSlots : nullptr;
+}
+
+void tlb_free(TlbEntry* t) {
+    if (t) std::free(t - kMemoSlots);
+}
+
+void memo_drop(TlbEntry* t) {
+    for (uint32_t k = 1; k <= kMemoSlots; ++k) tlb_set(t - k, kInvalidTag, 0);
+}
+
+// The memo slots of pages first..last (page VAs).
+void memo_drop_range(TlbEntry* t, uint64_t first, uint64_t last) {
+    for (uint32_t k = 1; k <= kMemoSlots; ++k)
+        if (t[-int64_t(k)].tag >= first && t[-int64_t(k)].tag <= last) tlb_set(t - k, kInvalidTag, 0);
+}
+
 void tlb_init(TlbEntry* t) {
     for (uint32_t i = 0; i < VAN_TLB_ENTRIES; ++i) tlb_set(&t[i], kInvalidTag, 0);
+    memo_drop(t);
 }
 
 // The blocks of a host page (van_engine::frames) and of a guest page
@@ -382,6 +408,8 @@ void bank_flush(van_cpu* c, van_cpu::TlbBank& b) {
             tlb_set(&b.r[i], kInvalidTag, 0);
             tlb_set(&b.w[i], kInvalidTag, 0);
         }
+        memo_drop(b.r);
+        memo_drop(b.w);
     }
     rgn_spw_drop(&c->a);
     b.log.clear();
@@ -399,6 +427,8 @@ void bank_flush_range(van_cpu* c, van_cpu::TlbBank& b, uint64_t va, uint64_t len
             bank_flush(c, b);
             return;
         }
+        memo_drop_range(b.r, first, last);
+        memo_drop_range(b.w, first, last);
         // a large range: the entries filled in it, by the log
         for (uint32_t i : b.log) {
             if (b.r[i].tag >= first && b.r[i].tag <= last) tlb_set(&b.r[i], kInvalidTag, 0);
@@ -406,6 +436,8 @@ void bank_flush_range(van_cpu* c, van_cpu::TlbBank& b, uint64_t va, uint64_t len
         }
         return;
     }
+    memo_drop_range(b.r, first, last);
+    memo_drop_range(b.w, first, last);
     for (uint64_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
         const uint32_t i = uint32_t(p >> VAN_GUEST_PAGE_SHIFT) & (VAN_TLB_ENTRIES - 1);
         if (b.r[i].tag == p) tlb_set(&b.r[i], kInvalidTag, 0);
@@ -1263,8 +1295,8 @@ van_cpu* van_cpu_create(van_engine* e) {
     c->e = e;
     bool ok = true;
     for (van_cpu::TlbBank& b : c->banks) {
-        b.r = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
-        b.w = static_cast<TlbEntry*>(std::aligned_alloc(64, sizeof(TlbEntry) * VAN_TLB_ENTRIES));
+        b.r = tlb_alloc();
+        b.w = tlb_alloc();
         ok = ok && b.r && b.w;
     }
     c->bank = &c->banks[0];
@@ -1272,8 +1304,8 @@ van_cpu* van_cpu_create(van_engine* e) {
     c->a.wtlb = c->bank->w;
     if (!ok) {
         for (van_cpu::TlbBank& b : c->banks) {
-            std::free(b.r);
-            std::free(b.w);
+            tlb_free(b.r);
+            tlb_free(b.w);
         }
         delete c;
         return nullptr;
@@ -1312,8 +1344,8 @@ void van_cpu_destroy(van_cpu* c) {
         free_dead(e);
     }
     for (van_cpu::TlbBank& b : c->banks) {
-        std::free(b.r);
-        std::free(b.w);
+        tlb_free(b.r);
+        tlb_free(b.w);
     }
     delete c;
 }

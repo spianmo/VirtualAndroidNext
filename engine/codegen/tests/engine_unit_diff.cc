@@ -13,7 +13,12 @@
 // another, other sizes and addresses, plain accesses between) and spedge
 // (SP and another base at a page edge, merged runs across it), pageend
 // (instructions that are not idempotent falling through a page end of the
-// code). Runs per case:
+// code), vcall (unit_classes.h: V registers across guest calls), and the page
+// memo of each bank (memo_banks: address spaces that map one VA to other
+// memory, more spaces than banks, remaps, flushes of every kind, stores to a
+// read-only page through warm slots). The provider clobbers the host V
+// registers a callee may (vclobber.h), so unit code must load its held V
+// registers again after every helper call. Runs per case:
 //   - from the sequence start and from covered words inside it (every covered
 //     word of a short sequence, a sample of a long one), TLBs warm, with the
 //     case's budget and with an unlimited one (budget 0: a BUDGET exit is a
@@ -22,7 +27,9 @@
 //     unit code is left at its polls, entered again at the next word and
 //     misses the TLB at its accesses;
 //   - with each data page the run used made unreadable in turn (faults at
-//     the accesses to it, in unit code where it covers them).
+//     the accesses to it, in unit code where it covers them);
+//   - with each data page the run wrote made read-only in turn (permission
+//     faults at the stores to it, after loads from it).
 // A run that hits the instruction budget on the gadgets is not compared.
 //
 //   engine_unit_diff [--cases N] [--seed S] [--class NAME] [--map pinned|state|both] [--verbose]
@@ -34,7 +41,9 @@
 #include <memory>
 #include <set>
 
+#include "unit_classes.h"
 #include "van/codegen.h"
+#include "vclobber.h"
 
 namespace {
 
@@ -43,14 +52,21 @@ constexpr uint64_t kUnlimited = UINT64_MAX;  // "slice": one run with budget 0
 constexpr uint64_t kSlicedMaxInsns = 200000;  // sliced runs only for cases this short
 
 // The provider of the units engine and the reference: native_diff's, with an
-// optional data page refused, and a log of the data pages translated.
-uint64_t g_deny = 0;
+// optional data page refused or read-only, a log of the data pages translated
+// and of those written, and the host V registers clobbered as a callee may
+// (vclobber.h).
+uint64_t g_deny = 0, g_ro = 0;
 std::set<uint64_t>* g_pages = nullptr;
+std::set<uint64_t>* g_wpages = nullptr;
 int provider2(void* ctx, uint64_t va, uint32_t access, van_page* out) {
+    van_test::clobber_host_v();
     if (g_deny && va == g_deny) return -1;
     const uint64_t win = reinterpret_cast<uint64_t>(g_win);
     if (g_pages && va >= win && va < win + kWin) g_pages->insert(va);
-    return provider(ctx, va, access, out);
+    if (g_wpages && (access & VAN_ACCESS_WRITE) && va >= win && va < win + kWin) g_wpages->insert(va);
+    const int rc = provider(ctx, va, access, out);
+    if (rc == 0 && g_ro && va == g_ro) out->prot &= ~uint32_t(VAN_PROT_WRITE);
+    return rc;
 }
 
 struct Eng {
@@ -258,8 +274,11 @@ void gen_edgerun(Gen& g, int n) {
             } else {
                 g.put(store ? stur(3, t, rn, off) : ldur(3, t, rn, off));
             }
+            // data processing between members: a run holds it when it uses
+            // no scratch and leaves the base alone
+            if (g.r.chance(25) && k + 1 < nk) g.put(addr(t2, t2, t));
         }
-        g.put(addr(t, t, t2));  // ends the run
+        g.put(addr(t, t, t2));
     }
 }
 
@@ -374,6 +393,275 @@ bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& 
     return true;
 }
 
+// ---- the page memo across address spaces, remaps and flushes ----
+//
+// The memo below each TLB array belongs to its bank (one per address space a
+// vCPU keeps), so it holds only what that bank's TLB held: two spaces mapping
+// one VA to different memory, the space switched between runs, a page remapped
+// with van_aspace_flush_tlb() and with the deferred flush and the vCPU's range
+// flush, and a kept bank flushed while another space is selected; more spaces
+// than the vCPU has banks (a bank evicted and reused); a flush of 64 pages or
+// more (by the bank's log) and the same after the log overflowed (the whole
+// bank); van_aspace_invalidate() while another space is selected and
+// van_aspace_invalidate_all() while the space is deselected (the stale bank,
+// dropped at its next selection) or another is selected. Every run must read
+// and write the memory the selected space maps now (base register and SP).
+// Then read-only pages: a store through a slot that is warm for writes, after
+// a load put the read-only page in the read memo of the same slot, must raise
+// a permission fault and leave the page alone (SP's slot and a base's).
+struct MemoSpace {
+    std::map<uint64_t, uint8_t*> pages;  // page VA -> host
+    std::set<uint64_t> ro;               // pages mapped read-only
+    uint64_t wide_lo = 0, wide_hi = 0;   // [lo, hi): every page maps to wide_page
+    uint8_t* wide_page = nullptr;
+};
+int memo_provider(void* ctx, uint64_t va, uint32_t access, van_page* out) {
+    van_test::clobber_host_v();
+    auto* m = static_cast<MemoSpace*>(ctx);
+    const uint64_t page = va & ~0xfffull;
+    (void)access;
+    if (page >= m->wide_lo && page < m->wide_hi) {
+        out->host = m->wide_page;
+        out->prot = VAN_PROT_READ | VAN_PROT_WRITE;
+        return 0;
+    }
+    auto it = m->pages.find(page);
+    if (it == m->pages.end()) return -1;
+    out->host = it->second;
+    out->prot = m->ro.count(page) ? VAN_PROT_READ | VAN_PROT_EXEC : VAN_PROT_READ | VAN_PROT_WRITE | VAN_PROT_EXEC;
+    return 0;
+}
+
+int memo_banks(uint32_t map) {
+    constexpr uint64_t kCode = 0x40000000, kLoop = 0x40001000, kData = 0x50000000, kWide = 0x60000000;
+    constexpr uint64_t kRo = 0x70000000;  // kRo writable, kRo + 0x1000 read-only
+    constexpr uint32_t kWideFills = 2100;  // more than the bank's fill log holds (2048)
+    constexpr int kSpaces = 6;             // more than a vCPU's TLB banks (4)
+    alignas(4096) static uint32_t code[1024];
+    alignas(4096) static uint32_t loop[1024];
+    alignas(4096) static uint8_t data[16][4096];
+    alignas(4096) static uint8_t ro[2][4096];
+    alignas(4096) static uint8_t wide[4096];
+    for (uint32_t& w : code) w = 0xD4200000u;  // BRK #0
+    for (uint32_t& w : loop) w = 0xD4200000u;
+    // word 0: ldr x0, [x1]; ldr x2, [x1, #8]; str x3, [x1, #16]; ldr x4, [sp]; str x5, [sp, #8];
+    //         add x1, x1, #0; ldr x6, [x1, #24]; brk #0
+    const uint32_t seq[] = {0xF9400020u, 0xF9400422u, 0xF9000823u, 0xF94003E4u, 0xF90007E5u,
+                            0x91000021u, 0xF9400C26u, 0xD4200000u};
+    std::memcpy(code, seq, sizeof seq);
+    // word 64: ldr x4, [sp]; str x5, [sp, #8]; brk #0 (SP's slot, always warm)
+    const uint32_t ro_sp[] = {0xF94003E4u, 0xF90007E5u, 0xD4200000u};
+    std::memcpy(code + 64, ro_sp, sizeof ro_sp);
+    // word 128: str x3, [x1, #16]; add x1, x1, #2048 (twice: the next page, x1's slot);
+    //           ldr x0, [x1]; ldr x2, [x1, #8]; str x6, [x1, #16]; brk #0
+    const uint32_t ro_base[] = {0xF9000823u, 0x91200021u, 0x91200021u, 0xF9400020u, 0xF9400422u,
+                                0xF9000826u, 0xD4200000u};
+    std::memcpy(code + 128, ro_base, sizeof ro_base);
+    // on gadgets (no unit): ldr x9, [x10]; add x10, x10, #1, lsl #12; subs x11, x11, #1; b.ne -3; brk #0
+    const uint32_t wide_loop[] = {0xF9400149u, 0x9140054Au, 0xF100056Bu, 0x54FFFFA1u, 0xD4200000u};
+    std::memcpy(loop, wide_loop, sizeof wide_loop);
+    van_engine* e = van_engine_create(nullptr);
+    static const van_mmu_ops ops{&memo_provider};
+    MemoSpace sa, sb, sr, sn[kSpaces];
+    sa.pages[kCode] = sb.pages[kCode] = sr.pages[kCode] = reinterpret_cast<uint8_t*>(code);
+    sa.pages[kLoop] = reinterpret_cast<uint8_t*>(loop);
+    sa.pages[kData] = data[0];
+    sb.pages[kData] = data[1];
+    sa.wide_lo = kWide;
+    sa.wide_hi = kWide + 4096ull * kWideFills;
+    sa.wide_page = wide;
+    sr.pages[kRo] = ro[0];
+    sr.pages[kRo + 0x1000] = ro[1];
+    sr.ro.insert(kRo + 0x1000);
+    van_aspace* as = van_aspace_create(e, &ops, &sa);
+    van_aspace* bs = van_aspace_create(e, &ops, &sb);
+    van_aspace* rs = van_aspace_create(e, &ops, &sr);
+    van_aspace* ns[kSpaces];
+    for (int i = 0; i < kSpaces; ++i) {
+        sn[i].pages[kCode] = reinterpret_cast<uint8_t*>(code);
+        sn[i].pages[kData] = data[4 + i];
+        ns[i] = van_aspace_create(e, &ops, &sn[i]);
+    }
+    van_cpu* cpu = van_cpu_create(e);
+    van_jit_arena* arena = van_jit_arena_create(1 << 20);
+    int err = 0;
+    const uint16_t hints[] = {0, 64, 128};
+    van_codegen_unit* u = van_codegen_generate(code, hints, 3, map, VAN_CODEGEN_F_LINT, &err);
+    int bad = 0, runs = 0;
+    if (!u || !arena) {
+        std::fprintf(stderr, "memo: generation failed (%d)\n", err);
+        return 1;
+    }
+    void* at = van_jit_arena_place(arena, van_codegen_code(u), van_codegen_code_size(u));
+    van_unit d;
+    van_codegen_describe(u, at, &d);
+    uint64_t handle = 0;
+    if (!at || van_jit_arena_seal(arena) != 0 || van_engine_register_units(e, &d, 1, &handle) != 0) {
+        std::fprintf(stderr, "memo: registration failed\n");
+        return 1;
+    }
+    van_stats st0{};
+    van_cpu_get_stats(cpu, &st0);
+    auto stats = [&] {
+        van_stats s{};
+        van_cpu_get_stats(cpu, &s);
+        return s;
+    };
+    auto fail = [&](const char* what) {
+        ++bad;
+        std::fprintf(stderr, "MISMATCH [memo] map %u %s\n", map, what);
+    };
+    auto fill = [&](uint8_t* page, int k) {
+        for (int i = 0; i < 4096; i += 8) {
+            const uint64_t v = 0x1000000000000000ull * uint64_t(k + 1) + uint64_t(i);
+            std::memcpy(page + i, &v, 8);
+        }
+    };
+    auto check = [&](van_aspace* s, int k, const char* what) {
+        van_cpu_set_aspace(cpu, s);
+        fill(data[k], k);
+        van_cpu_state st;
+        van_cpu_state_init(&st);
+        st.pc = kCode;
+        st.x[1] = kData + 0x100;
+        st.x[3] = 0x3333000000000000ull + uint64_t(k);
+        st.x[5] = 0x5555000000000000ull + uint64_t(k);
+        st.sp = kData + 0x800;
+        van_exit ex{};
+        const uint32_t kind = van_run(cpu, &st, 0, &ex);
+        ++runs;
+        auto at8 = [&](uint32_t off) {
+            uint64_t v;
+            std::memcpy(&v, data[k] + off, 8);
+            return v;
+        };
+        const bool ok = kind == VAN_EXIT_BREAKPOINT && st.x[0] == at8(0x100) && st.x[2] == at8(0x108) &&
+                        at8(0x110) == st.x[3] && st.x[4] == at8(0x800) && at8(0x808) == st.x[5] &&
+                        st.x[6] == at8(0x118);
+        if (!ok) {
+            ++bad;
+            std::fprintf(stderr, "MISMATCH [memo] map %u %s: exit %u x0 %016" PRIx64 " want %016" PRIx64 " x4 %016" PRIx64
+                         " want %016" PRIx64 "\n", map, what, kind, st.x[0], at8(0x100), st.x[4], at8(0x800));
+        }
+    };
+    // whether slot 31 (SP's) of the selected bank's read memo holds page
+    auto sp_slot_holds = [&](uint64_t page) { return cpu->bank->r[-int64_t(VAN_RGN_TLB_MEMO_SP) - 1].tag == page; };
+    for (int round = 0; round < 3; ++round) {
+        check(as, 0, "space A");
+        check(bs, 1, "space B (same VA, other memory)");
+    }
+    // a remap of A's page while B is selected (A's bank kept), then in A
+    sa.pages[kData] = data[2];
+    van_aspace_flush_tlb(as, kData, 4096);
+    check(as, 2, "space A after its page was remapped (flush)");
+    check(bs, 1, "space B after A's flush");
+    // the deferred flush and the vCPU's own range flush
+    van_cpu_set_aspace(cpu, bs);
+    sa.pages[kData] = data[3];
+    van_aspace_flush_tlb_deferred(as, kData, 4096);
+    van_cpu_flush_tlb_range(cpu, as, kData, 4096);
+    check(as, 3, "space A after a deferred flush and the vCPU's range flush");
+    // a flush of another page leaves the memo of this one (kept, and still right)
+    van_aspace_flush_tlb(as, kData + 0x10000, 4096);
+    if (!sp_slot_holds(kData)) fail("a flush of another page dropped SP's slot");
+    check(as, 3, "space A after a flush of another page");
+    van_cpu_flush_tlb(cpu);
+    check(bs, 1, "space B after the vCPU's full flush");
+    // more spaces than banks: each selection after the first round takes the
+    // least recently used bank (emptied) from another space
+    const uint64_t misses0 = stats().tlb_bank_misses;
+    for (int round = 0; round < 2; ++round)
+        for (int i = 0; i < kSpaces; ++i) check(ns[i], 4 + i, "a space of more than the banks (a reused bank)");
+    check(as, 3, "space A after its bank was reused");
+    check(bs, 1, "space B after its bank was reused");
+    if (stats().tlb_bank_misses - misses0 < uint64_t(2 * kSpaces)) fail("the spaces did not evict banks");
+    // a flush of 128 pages around a remapped page, by the bank's log
+    check(as, 3, "space A before a large flush");
+    const uint64_t flushes0 = stats().tlb_flushes;
+    sa.pages[kData] = data[10];
+    van_aspace_flush_tlb(as, kData - 0x20000, 0x80000);
+    check(as, 10, "space A after a 128-page flush of its remapped page");
+    if (stats().tlb_flushes != flushes0) fail("the 128-page flush emptied the whole bank");
+    // the same after the bank's log overflowed: the whole bank
+    van_cpu_set_aspace(cpu, as);
+    {
+        van_cpu_state st;
+        van_cpu_state_init(&st);
+        st.pc = kLoop;
+        st.x[10] = kWide;
+        st.x[11] = kWideFills;
+        van_exit ex{};
+        if (van_run(cpu, &st, 0, &ex) != VAN_EXIT_BREAKPOINT || st.x[11] != 0) fail("the loop over the wide range");
+    }
+    sa.pages[kData] = data[11];
+    van_aspace_flush_tlb(as, kData - 0x20000, 0x80000);
+    if (stats().tlb_flushes != flushes0 + 1) fail("the bank's log did not overflow");
+    check(as, 11, "space A after a 128-page flush of a bank whose log overflowed");
+    // van_aspace_invalidate() of the page while another space is selected
+    check(bs, 1, "space B before A's invalidation");
+    sa.pages[kData] = data[12];
+    van_aspace_invalidate(as, kData, 4096);
+    check(as, 12, "space A after an invalidation of its remapped page");
+    // van_aspace_invalidate_all() while the space's bank is the vCPU's but no space is selected
+    van_cpu_set_aspace(cpu, nullptr);
+    sa.pages[kData] = data[13];
+    van_aspace_invalidate_all(as);
+    check(as, 13, "space A after invalidate_all while deselected (a stale bank)");
+    // and while another space is selected
+    check(bs, 1, "space B before A's invalidate_all");
+    sa.pages[kData] = data[14];
+    van_aspace_invalidate_all(as);
+    check(as, 14, "space A after invalidate_all while B was selected");
+    // read-only pages through warm slots
+    auto check_ro = [&](uint64_t pc, uint64_t x1, uint64_t sp, uint64_t fault_pc, const char* what) {
+        van_cpu_set_aspace(cpu, rs);
+        fill(ro[0], 14);
+        fill(ro[1], 15);
+        uint8_t before[2][4096];
+        std::memcpy(before, ro, sizeof before);
+        van_cpu_state st;
+        van_cpu_state_init(&st);
+        st.pc = pc;
+        st.x[1] = x1;
+        st.x[3] = 0x3333;
+        st.x[5] = 0x5555;
+        st.x[6] = 0x6666;
+        st.sp = sp;
+        const uint64_t enters = stats().rgn_enters;
+        van_exit ex{};
+        const uint32_t kind = van_run(cpu, &st, 0, &ex);
+        ++runs;
+        uint8_t want[2][4096];
+        std::memcpy(want, before, sizeof want);
+        if (pc == kCode + 4 * 128) std::memcpy(want[0] + 0x110, &st.x[3], 8);  // the first store, writable
+        const bool ok = kind == VAN_EXIT_PAGE_FAULT && ex.pc == fault_pc && ex.fault == VAN_FAULT_PERMISSION &&
+                        (ex.access & VAN_ACCESS_WRITE) && !std::memcmp(ro, want, sizeof want) &&
+                        stats().rgn_enters > enters;
+        if (!ok) {
+            ++bad;
+            std::fprintf(stderr, "MISMATCH [memo] map %u %s: exit %u at %" PRIx64 " (want %u at %" PRIx64 ") fault %u, %s\n",
+                         map, what, kind, ex.pc, unsigned(VAN_EXIT_PAGE_FAULT), fault_pc, ex.fault,
+                         std::memcmp(ro, want, sizeof want) ? "the read-only page was written" : "memory right");
+        }
+    };
+    for (int round = 0; round < 2; ++round) {
+        check_ro(kCode + 4 * 64, 0, kRo + 0x1800, kCode + 4 * 64 + 4, "a store through SP's slot to a read-only page");
+        check_ro(kCode + 4 * 128, kRo + 0x100, kRo + 0x800, kCode + 4 * 128 + 20,
+                 "a store through a base's warm slot to a read-only page");
+    }
+    van_stats st1 = stats();
+    if (st1.rgn_enters == st0.rgn_enters) {
+        ++bad;
+        std::fprintf(stderr, "memo: unit code never entered\n");
+    }
+    std::printf("memo         map %u runs %d enters %" PRIu64 " fills %" PRIu64 " mismatches %d\n", map, runs,
+                st1.rgn_enters - st0.rgn_enters, st1.rgn_fills - st0.rgn_fills, bad);
+    van_engine_destroy(e);
+    van_codegen_free(u);
+    van_jit_arena_destroy(arena);
+    return bad;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -435,6 +723,7 @@ int main(int argc, char** argv) {
         {"spedge", [](Gen& g) { gen_spedge(g, int(g.r.range(1, 24))); }},
         {"edgerun", [](Gen& g) { gen_edgerun(g, int(g.r.range(1, 8))); }},
         {"pageend", [](Gen& g) { gen_pageend(g, int(g.r.range(2, 16))); }},
+        {"vcall", [](Gen& g) { gen_vcall(g, int(g.r.range(1, 12))); }},
     };
     std::vector<uint32_t> map_list;
     if (!std::strcmp(maps, "pinned") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_PINNED);
@@ -443,6 +732,12 @@ int main(int argc, char** argv) {
     Eng ref;  // the gadgets
     int failed = 0;
     uint64_t all_mismatch = 0;
+    if (!only || !std::strcmp(only, "memo"))
+        for (uint32_t map : map_list) {
+            const int m = memo_banks(map);
+            all_mismatch += uint64_t(m);
+            if (m) failed = 1;
+        }
     for (const Cls& k : classes) {
         if (only && std::strcmp(only, k.name) != 0) continue;
         if (!host_linux && !std::strcmp(k.name, "svc")) continue;
@@ -503,8 +798,9 @@ int main(int argc, char** argv) {
                     s0.pc = starts[si];
                     van_stats before{};
                     van_cpu_get_stats(ref.cpu, &before);
-                    std::set<uint64_t> pages;
+                    std::set<uint64_t> pages, wpages;
                     g_pages = si == 0 ? &pages : nullptr;
+                    g_wpages = si == 0 ? &wpages : nullptr;
                     Outcome a;
                     if (sigsetjmp(g_jb_engine, 1) == 0) {
                         g_in_engine = 1;
@@ -515,33 +811,40 @@ int main(int argc, char** argv) {
                         return 1;
                     }
                     g_pages = nullptr;
+                    g_wpages = nullptr;
                     van_stats after{};
                     van_cpu_get_stats(ref.cpu, &after);
                     if (!a.finished) {
                         ++t.skipped;
                         continue;
                     }
-                    // the runs of this start: warm; sliced (short cases); each data page refused
+                    // the runs of this start: warm; sliced (short cases); each data page refused;
+                    // each page written read-only (stores fault with a permission fault)
                     struct Var {
-                        uint64_t slice, deny;
+                        uint64_t slice, deny, ro;
                     };
-                    std::vector<Var> vars{{0, 0}, {kUnlimited, 0}};
+                    std::vector<Var> vars{{0, 0, 0}, {kUnlimited, 0, 0}};
                     if ((si == 0 || si == 1) && after.insns_entered - before.insns_entered < kSlicedMaxInsns)
-                        vars.push_back({1 + pick.below(16), 0});
+                        vars.push_back({1 + pick.below(16), 0, 0});
                     if (si == 0) {
                         int n = 0;
                         for (uint64_t p : pages)
-                            if (n++ < 3) vars.push_back({0, p});
+                            if (n++ < 3) vars.push_back({0, p, 0});
+                        n = 0;
+                        for (uint64_t p : wpages)
+                            if (n++ < 2) vars.push_back({0, 0, p});
                     }
                     for (const Var& v : vars) {
                         Outcome want = a;
-                        if (v.deny) {
+                        if (v.deny || v.ro) {
                             g_deny = v.deny;
+                            g_ro = v.ro;
                             want = run(ref, s0, mem0, 0);
-                            g_deny = 0;
+                            g_deny = g_ro = 0;
                             if (!want.finished) continue;
                         }
                         g_deny = v.deny;
+                        g_ro = v.ro;
                         Outcome b;
                         van_stats ub{}, ua{};
                         van_cpu_get_stats(u.cpu, &ub);
@@ -550,15 +853,16 @@ int main(int argc, char** argv) {
                             b = run(u, s0, mem0, v.slice);
                             g_in_engine = 0;
                         } else {
-                            g_deny = 0;
+                            g_deny = g_ro = 0;
                             std::fprintf(stderr, "UNIT SIGNAL %d [%s] case %" PRIu64 " map %u start +0x%" PRIx64
-                                         " slice %" PRIu64 " deny %" PRIx64 " at host pc %" PRIx64 " (seed %" PRIu64 ")\n",
+                                         " slice %" PRIu64 " deny %" PRIx64 " ro %" PRIx64 " at host pc %" PRIx64
+                                         " (seed %" PRIu64 ")\n",
                                          int(g_engine_sig), k.name, c + 1, map, starts[si] - seq_pc, v.slice, v.deny,
-                                         uint64_t(g_engine_sig_pc), seed);
+                                         v.ro, uint64_t(g_engine_sig_pc), seed);
                             dump(g.c, end);
                             return 1;
                         }
-                        g_deny = 0;
+                        g_deny = g_ro = 0;
                         van_cpu_get_stats(u.cpu, &ua);
                         van_stats d{};
                         d.rgn_enters = ua.rgn_enters - ub.rgn_enters;
@@ -573,7 +877,7 @@ int main(int argc, char** argv) {
                         t.add(d);
                         ++t.runs;
                         // the case's end is one step (its last word is not covered)
-                        if (!std::strcmp(k.name, "edgerun") && !v.deny && d.rgn_steps > 1) {
+                        if (!std::strcmp(k.name, "edgerun") && !v.deny && !v.ro && d.rgn_steps > 1) {
                             ++t.mismatches;
                             std::fprintf(stderr, "STEP [edgerun] case %" PRIu64 " map %u start +0x%" PRIx64
                                          " slice %" PRIu64 ": %" PRIu64 " steps with every page mapped\n", c + 1, map,
@@ -584,8 +888,9 @@ int main(int argc, char** argv) {
                             ++t.mismatches;
                             if (t.mismatches <= 5 || verbose) {
                                 std::fprintf(stderr, "MISMATCH [%s] case %" PRIu64 " map %u start +0x%" PRIx64
-                                             " slice %" PRIu64 " deny %" PRIx64 " (seed %" PRIu64 "): %s\n", k.name, c + 1,
-                                             map, starts[si] - seq_pc, v.slice, v.deny, seed, why.c_str());
+                                             " slice %" PRIu64 " deny %" PRIx64 " ro %" PRIx64 " (seed %" PRIu64 "): %s\n",
+                                             k.name, c + 1, map, starts[si] - seq_pc, v.slice, v.deny, v.ro, seed,
+                                             why.c_str());
                                 std::fprintf(stderr, "  sp %" PRIx64 " window %p\n", s0.sp, static_cast<void*>(g_win));
                                 dump(g.c, end);
                             }

@@ -51,7 +51,7 @@ public:
     // Runs unit code from pc with st (budget in guest instructions) until a
     // tail; st holds the guest state afterwards (NZCV in pstate, FPSR).
     Result run(van_cpu_state* st, uint64_t pc, int64_t* budget);
-    // Drops every TLB entry and the SP window (as a flush does).
+    // Drops every TLB entry, the page memo and the SP window (as a flush does).
     void flush_tlb();
     // Sets the pending word polls read.
     void set_pending(uint32_t v);

@@ -306,6 +306,7 @@ bool lower_all(Gen& g) {
             block_start = w;
             g.a.bind(g.entry[w]);
             g.sp_ok = false;
+            g.vmask = 0;
             g.a.bind(g.body[w]);
         } else {
             g.a.bind(g.body[w]);
@@ -324,6 +325,7 @@ bool lower_all(Gen& g) {
             g.a.mov(kBudget, kS16);
             g.a.bind(kept);
             if (g.sp_ok) sp_test(g);
+            v_reload(g);
             mid_entry(g, w);
             g.a.b(g.body[w]);
         }
@@ -360,6 +362,8 @@ extern "C" {
 
 uint32_t van_codegen_abi_version(void) { return VAN_UNIT_ABI_VERSION; }
 
+uint32_t van_codegen_version(void) { return VAN_CODEGEN_VERSION; }
+
 int van_codegen_host_reg(uint32_t map, uint32_t guest) {
     if (map != VAN_UNIT_MAP_PINNED || guest > 31) return -1;
     const uint8_t h = kPinnedMap[guest];
@@ -371,7 +375,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     int dummy;
     if (!err) err = &dummy;
     *err = 0;
-    if (map > VAN_UNIT_MAP_STATE || (flags & ~7u)) {
+    if (map > VAN_UNIT_MAP_STATE || (flags & ~511u)) {
         *err = VAN_CODEGEN_E_ARG;
         return nullptr;
     }
@@ -384,12 +388,13 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
         Gen& g = *gp;
         g.words = words;
         g.map = map;
-        g.flags = flags | (attempt ? 0x100u : 0);  // 0x100: long TBZ/TBNZ
+        g.flags = flags | (attempt ? Gen::kLongTb : 0);
         for (uint32_t r = 0; r < 32; ++r) g.host[r] = map == VAN_UNIT_MAP_PINNED ? kPinnedMap[r] : uint8_t(kNoReg);
         g.step_stub.assign(kWords + 1, Label{});
         g.poll_stub.assign(kWords + 1, Label{});
         descend(g, hints, nhints);
         plan_merges(g);
+        plan_memo(g);
         if (!g.st.covered) {
             *err = VAN_CODEGEN_E_EMPTY;
             return nullptr;

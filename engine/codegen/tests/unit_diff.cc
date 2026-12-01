@@ -13,7 +13,10 @@
 // block) and re-enters unit code at the next covered PC, as the engine's exit
 // blocks do. Variants per case: warm TLBs, every entry with empty TLBs (every
 // access misses), a pending bit and a negative budget at the first poll, and
-// an entry at a random covered word of the sequence (entry stubs).
+// an entry at a random covered word of the sequence (entry stubs). Besides
+// engine-native-diff's classes, vcall (unit_classes.h: V registers across
+// guest calls). The stand-in's helpers clobber the host V registers a callee
+// may (vclobber.h).
 //
 //   unit_diff [--cases N] [--seed S] [--class NAME] [--map pinned|state|both] [--verbose]
 #define main native_diff_main
@@ -23,6 +26,7 @@
 #include <memory>
 
 #include "standin.h"
+#include "unit_classes.h"
 #include "van/codegen.h"
 
 namespace {
@@ -271,6 +275,7 @@ int main(int argc, char** argv) {
         {"excl", [](Gen& g) { gen_excl(g, int(g.r.range(1, 12)), false); }},
         {"svc", [](Gen& g) { gen_svc(g, int(g.r.range(1, 16))); }},
         {"pairs", [](Gen& g) { gen_pairs(g, int(g.r.range(1, 12))); }},
+        {"vcall", [](Gen& g) { gen_vcall(g, int(g.r.range(1, 12))); }},
     };
     std::vector<uint32_t> map_list;
     if (!std::strcmp(maps, "pinned") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_PINNED);

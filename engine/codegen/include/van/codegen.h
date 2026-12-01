@@ -27,6 +27,14 @@ extern "C" {
 /* The VAN_UNIT_ABI_VERSION the generator emits units for. */
 uint32_t van_codegen_abi_version(void);
 
+/* The generator's version: raised whenever the code it emits for the same
+   page, hints, map and flags changes (a pack records it and is made again
+   when it differs). 1: phase 2 (page memo with warm slots, V registers held
+   in a block, landing-pad entries); 2: an immediate shifted by 12 leaves the
+   base's page memo slot. */
+#define VAN_CODEGEN_VERSION 2u
+uint32_t van_codegen_version(void);
+
 /* Host register that holds guest register guest (0-30 for x0-x30, 31 for SP)
    in region code with map (VAN_UNIT_MAP_*); -1 when it lives in
    van_cpu_state or the map or register is unknown. */
@@ -36,6 +44,13 @@ int van_codegen_host_reg(uint32_t map, uint32_t guest);
 #define VAN_CODEGEN_F_LINT 1u   /* check every emitted word: it decodes, and names no x18 */
 #define VAN_CODEGEN_F_NO_MERGE 2u  /* no same-base merging of memory accesses */
 #define VAN_CODEGEN_F_NO_FP 4u  /* FP/SIMD instructions stay on gadgets */
+#define VAN_CODEGEN_F_NO_MEMO 8u  /* no page memo: every access probes the TLB (SP: the SP window) */
+/* for measurements and tests: */
+#define VAN_CODEGEN_F_NARROW_MERGE 16u  /* merged runs hold only consecutive accesses */
+#define VAN_CODEGEN_F_NO_PROV 32u  /* every base uses its own memo slot, loaded pointers too */
+#define VAN_CODEGEN_F_NO_VCACHE 64u  /* every FP/SIMD instruction loads its V registers from the state */
+#define VAN_CODEGEN_F_MEMO_ALL 128u  /* every access with a slot checks it first, written by this run or not */
+#define VAN_CODEGEN_F_NO_PADS 256u  /* no entries at the page's landing pads (BTI, PACIxSP) beyond the hints */
 
 /* van_codegen_generate() errors (*err) */
 #define VAN_CODEGEN_E_EMPTY (-1)  /* no hint reaches a coverable instruction */

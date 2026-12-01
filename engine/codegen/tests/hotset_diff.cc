@@ -41,6 +41,7 @@
 #include "internal.h"
 #include "van/codegen.h"
 #include "van/engine.h"
+#include "vclobber.h"
 
 namespace {
 
@@ -101,7 +102,9 @@ bool g_extra_code[kExtraMax];  // a code page of the hot page's file (else data)
 bool g_extra_wr[kExtraMax];
 size_t g_nextra = 0;
 
+// It clobbers the host V registers as any callee may (vclobber.h).
 int provider(void*, uint64_t va, uint32_t access, van_page* out) {
+    van_test::clobber_host_v();
     if (va == kCodeVa) {
         out->host = g_code;
         out->prot = VAN_PROT_READ | VAN_PROT_EXEC;

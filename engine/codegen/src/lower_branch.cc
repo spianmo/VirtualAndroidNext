@@ -16,7 +16,7 @@ namespace {
 constexpr uint32_t rh(uint32_t k) { return VAN_RGN_VC_RH + 8 * k; }
 
 Reg guest_x30(const Gen& g) { return g.pinned() ? R(g.hreg(30)) : kS30; }
-bool long_tb(const Gen& g) { return g.flags & 0x100u; }
+bool long_tb(const Gen& g) { return g.flags & Gen::kLongTb; }
 
 // Target label for a branch at the current word to t: an intra-unit entry,
 // or a cold stub that leaves (a link with its poll, or an exit).
@@ -154,7 +154,7 @@ void lower_branch(Gen& g, const Insn& i) {
             a.ldp(true, kS16, kBinding, kS17, 0);
             a.blr(kS16);
         }
-        a.bind(ret);
+        a.bind(ret);  // the next word starts a block: its V registers are loaded from the state on demand
         return;
     }
     if (i.flow == Flow::kJump) {  // B, B.al, B.nv
@@ -240,7 +240,7 @@ void lower_ind(Gen& g, const Insn& i) {
     a.bind(site);
     if (call) {
         a.blr(kS16);
-        a.bind(ret);
+        a.bind(ret);  // the next word starts a block (see above)
     } else {
         a.br(kS16);
     }

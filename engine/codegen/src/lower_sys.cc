@@ -86,7 +86,7 @@ void lower_sys(Gen& g, const Insn& i) {
         a.bind(start);
         const Reg v = rd_src(g, rt, false, s);
         a.and_imm(true, kS16, v, 0x00ffffffffffffc0ull);
-        probe(g, start, 64, true);
+        probe(g, start, 64, true, 0, nullptr, rt == 31 ? kNoMemo : memo_slot(g, rt));
         a.add_reg(true, kS16, kS16, kS17);
         for (int32_t o = 0; o < 64; o += 16) a.stp(true, kZR, kZR, kS16, o);
         return;
@@ -96,7 +96,7 @@ void lower_sys(Gen& g, const Insn& i) {
         a.bind(start);
         const Reg v = rd_src(g, rt, false, s);
         a.and_imm(true, kS16, v, 0x00ffffffffffffffull);
-        probe(g, start, 1, false);
+        probe(g, start, 1, false, 0, nullptr, rt == 31 ? kNoMemo : memo_slot(g, rt));
         return;
     }
     case kMrsTpidr:

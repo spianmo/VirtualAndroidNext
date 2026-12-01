@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// FP and Advanced SIMD, phase 1 (abi.md §15): the guest V registers stay in
-// van_cpu_state. An instruction loads the V registers it names into host
-// v0-v7 (one host register per distinct guest register, lists kept
-// consecutive), runs as the host instruction with its fields renamed
-// (general registers as for integer code), and stores its destination back
-// whole (a scalar or 64-bit write zeroes the rest of the host register, so
-// the stored 128 bits are exact). Results, NZCV, FPSR's cumulative flags and
+// FP and Advanced SIMD (abi.md §15): the guest V registers live in
+// van_cpu_state; inside a basic block host vN holds guest vN once loaded
+// (Gen::vmask), and every write goes to the state at once (write-through),
+// so exits need nothing and a helper call or an entry in the middle of the
+// block only loads the block's registers again (v_reload). An instruction
+// loads the V registers it names that the block does not hold yet, runs as
+// the host instruction with its general-register fields renamed (as for
+// integer code) and its V fields unchanged, and stores its destination whole
+// (a scalar or 64-bit write zeroes the rest of the host register, so the
+// stored 128 bits are exact). Results, NZCV, FPSR's cumulative flags and
 // FPCR's modes are the host's under the guest's FPCR (installed for the
 // run). Only encodings the engine's emitters accept are lowered.
 //
@@ -73,65 +76,73 @@ FpKind kind_of(const Insn& i) {
     return FpKind::kNone;
 }
 
-// Guest V register -> host V register for one instruction.
-struct VMap {
-    uint32_t guest[8];
-    uint32_t n = 0;
-    uint32_t host_of(uint32_t g) {
-        for (uint32_t k = 0; k < n; ++k)
-            if (guest[k] == g) return k;
-        guest[n] = g;
-        return n++;
-    }
-    void load(Gen& g) const {
-        for (uint32_t k = 0; k < n; ++k) g.a.ldr_q(VReg{k}, kState, kV + 16 * guest[k]);
-    }
-    void store(Gen& g, uint32_t host) const { g.a.str_q(VReg{host}, kState, kV + 16 * guest[host]); }
-};
+// vN is held from here: the least recently used one goes when too many are
+// (it stays in its host register for the instruction being lowered).
+void v_hold(Gen& g, uint32_t n) {
+    g.vage[n] = ++g.vclock;
+    g.vmask |= 1u << n;
+    if (uint32_t(__builtin_popcount(g.vmask)) <= Gen::kVHeld) return;
+    uint32_t old = n;
+    for (uint32_t k = 0; k < 32; ++k)
+        if ((g.vmask & (1u << k)) && g.vage[k] < g.vage[old]) old = k;
+    g.vmask &= ~(1u << old);
+}
+
+// Guest vN in host vN: loaded unless the block holds it.
+void v_use(Gen& g, uint32_t n) {
+    n &= 31;
+    if (!(g.vmask & (1u << n))) g.a.ldr_q(VReg{n}, kState, kV + 16 * n);
+    v_hold(g, n);
+}
+
+// After the host wrote vN: through to the state.
+void v_def(Gen& g, uint32_t n) {
+    n &= 31;
+    g.a.str_q(VReg{n}, kState, kV + 16 * n);
+    v_hold(g, n);
+}
+
+// The end of an instruction: without the cache nothing is kept.
+void v_done(Gen& g) {
+    if (g.flags & VAN_CODEGEN_F_NO_VCACHE) g.vmask = 0;
+}
 
 void lower_dp_fp(Gen& g, const Insn& i) {
     const uint32_t w = i.w;
     const FormDesc* f = i.f;
     const FpInfo* fi = info_of(f);
-    VMap vm;
     Scratch s = scratch_for(g, false);
     uint32_t insn = w;
     auto setf = [&](uint32_t lsb, uint32_t width, uint32_t v) {
         const uint32_t m = ((1u << width) - 1) << lsb;
         insn = (insn & ~m) | ((v << lsb) & m);
     };
-    int vd = -1;  // host V register of the destination
+    int vd = -1;  // the V destination
     Dst gd;       // general destination
     bool gd_used = false;
     const FormId id = form_id(f);
     if (id == F_TBL || id == F_TBX) {
-        // the table list first (consecutive host registers), then the index and Vd
+        // the table list (consecutive, modulo 32), the index and Vd (TBX keeps lanes of it)
         const uint32_t len = bits(w, 14, 13) + 1, rn = bits(w, 9, 5);
-        for (uint32_t k = 0; k < len; ++k) vm.host_of((rn + k) & 31);
-        const uint32_t hi = vm.host_of(bits(w, 20, 16));
-        const uint32_t hd = vm.host_of(bits(w, 4, 0));
-        setf(5, 5, 0);
-        setf(16, 5, hi);
-        setf(0, 5, hd);
-        vd = int(hd);
+        for (uint32_t k = 0; k < len; ++k) v_use(g, rn + k);
+        v_use(g, bits(w, 20, 16));
+        v_use(g, bits(w, 4, 0));
+        vd = int(bits(w, 4, 0));
     } else if (emitter_is(f, emit_fccmp)) {
-        setf(5, 5, vm.host_of(bits(w, 9, 5)));
-        setf(16, 5, vm.host_of(bits(w, 20, 16)));
+        v_use(g, bits(w, 9, 5));
+        v_use(g, bits(w, 20, 16));
     } else if (emitter_is(f, emit_fmov_imm) || emitter_is(f, emit_fp_modimm)) {
-        const uint32_t h = vm.host_of(bits(w, 4, 0));
-        setf(0, 5, h);
-        vd = int(h);
+        v_use(g, bits(w, 4, 0));  // ORR/BIC (vector, immediate) keep the other bits
+        vd = int(bits(w, 4, 0));
     } else {
         if (!fi) std::abort();
-        // V roles in byte order (destination first), then general roles
         for (const FpRole& r : fi->roles) {
             if (!r.width || r.kind != 1) continue;
-            const uint32_t h = vm.host_of((w >> r.lsb) & ((1u << r.width) - 1));
-            setf(r.lsb, r.width, h);
-            if (r.byte == 0) vd = int(h);
+            const uint32_t v = (w >> r.lsb) & ((1u << r.width) - 1);
+            v_use(g, v);
+            if (r.byte == 0) vd = int(v);
         }
     }
-    vm.load(g);
     // general registers
     if (fi && id != F_TBL && id != F_TBX && !emitter_is(f, emit_fccmp) && !emitter_is(f, emit_fmov_imm) &&
         !emitter_is(f, emit_fp_modimm)) {
@@ -149,8 +160,9 @@ void lower_dp_fp(Gen& g, const Insn& i) {
         }
     }
     g.a.renamed(insn, {});
-    if (vd >= 0) vm.store(g, uint32_t(vd));
+    if (vd >= 0) v_def(g, uint32_t(vd));
     if (gd_used) commit(g, gd);
+    v_done(g);
 }
 
 // ---- loads and stores ----
@@ -260,15 +272,15 @@ void writeback(Gen& g, uint32_t rn, int64_t off, uint32_t rm) {
     if (hb == kNoReg) g.a.str_u(3, kS16, kState, state_off(rn));
 }
 
+// slot: the page-memo slot of the base register (kNoMemo for literals).
 template <typename Addr>
-void probe_access(Gen& g, uint32_t rn, bool sp, uint32_t bytes, bool store, Addr addr) {
+void probe_access(Gen& g, uint32_t slot, bool sp, uint32_t bytes, bool store, Addr addr) {
     Asm& a = g.a;
     if (sp) sp_check(g);
     const Label start = a.label();
     a.bind(start);
     addr();
-    probe(g, start, bytes, store, 0);
-    (void)rn;
+    probe(g, start, bytes, store, 0, nullptr, slot);
 }
 
 void lower_vldst(Gen& g, const Insn& i) {
@@ -276,24 +288,34 @@ void lower_vldst(Gen& g, const Insn& i) {
     const VAcc acc = decode_vacc(i);
     const uint32_t bytes = (acc.pair ? 2u : 1u) << acc.lg;
     const bool sp = acc.mode != Mode::kLit && acc.rn == 31;
-    probe_access(g, acc.rn, sp, bytes, acc.store, [&] { emit_vaddress(g, acc); });
-    if (acc.pair) {
+    probe_access(g, acc.mode == Mode::kLit ? kNoMemo : memo_slot(g, fp_slot_reg(i)), sp, bytes, acc.store,
+                 [&] { emit_vaddress(g, acc); });
+    if (acc.pair && !acc.store && acc.rt == acc.rt2) {
+        // a pair load into one register (constrained unpredictable on the
+        // host): through v0 and v1, the second value stored last
+        a.add_reg(true, kS16, kS16, kS17);
+        a.renamed_v(acc.host, {{5, kS16}}, {{0, 0}, {10, 1}});
+        a.str_q(VReg{0}, kState, kV + 16 * acc.rt);
+        a.str_q(VReg{1}, kState, kV + 16 * acc.rt2);
+        g.vmask &= ~(3u | (1u << acc.rt));
+    } else if (acc.pair) {
         a.add_reg(true, kS16, kS16, kS17);
         if (acc.store) {
-            a.ldr_q(VReg{0}, kState, kV + 16 * acc.rt);
-            a.ldr_q(VReg{1}, kState, kV + 16 * acc.rt2);
+            v_use(g, acc.rt);
+            v_use(g, acc.rt2);
         }
-        a.renamed_v(acc.host, {{5, kS16}}, {{0, 0}, {10, 1}});
+        a.renamed_v(acc.host, {{5, kS16}}, {{0, acc.rt}, {10, acc.rt2}});
         if (!acc.store) {
-            a.str_q(VReg{0}, kState, kV + 16 * acc.rt);
-            a.str_q(VReg{1}, kState, kV + 16 * acc.rt2);
+            v_def(g, acc.rt);
+            v_def(g, acc.rt2);
         }
     } else {
-        if (acc.store) a.ldr_q(VReg{0}, kState, kV + 16 * acc.rt);
-        a.renamed_v(acc.host, {{5, kS16}, {16, kS17}}, {{0, 0}});
-        if (!acc.store) a.str_q(VReg{0}, kState, kV + 16 * acc.rt);
+        if (acc.store) v_use(g, acc.rt);
+        a.renamed_v(acc.host, {{5, kS16}, {16, kS17}}, {{0, acc.rt}});
+        if (!acc.store) v_def(g, acc.rt);
     }
     if ((acc.mode == Mode::kPre || acc.mode == Mode::kPost) && acc.off) writeback(g, acc.rn, acc.off, kNoReg);
+    v_done(g);
 }
 
 void lower_vstruct(Gen& g, const Insn& i) {
@@ -314,15 +336,16 @@ void lower_vstruct(Gen& g, const Insn& i) {
     }
     const uint32_t rt = bits(w, 4, 0), rn = bits(w, 9, 5), rm = bits(w, 20, 16);
     const bool post = bits(w, 23, 23);
-    probe_access(g, rn, rn == 31, bytes, !l, [&] { addr_imm(g, rn, 0); });
+    probe_access(g, memo_slot(g, rn), rn == 31, bytes, !l, [&] { addr_imm(g, rn, 0); });
     a.add_reg(true, kS16, kS16, kS17);
-    for (uint32_t r = 0; r < k; ++r) a.ldr_q(VReg{r}, kState, kV + 16 * ((rt + r) & 31));
-    uint32_t host = w & ~(1u << 23) & ~(31u << 16);  // the form without post-index
-    a.renamed_v(host, {{5, kS16}}, {{0, 0}});
+    // the list (consecutive modulo 32) as itself; single-lane loads keep the other lanes
+    for (uint32_t r = 0; r < k; ++r) v_use(g, rt + r);
+    const uint32_t host = w & ~(1u << 23) & ~(31u << 16);  // the form without post-index
+    a.renamed_v(host, {{5, kS16}}, {});
     if (l)
-        for (uint32_t r = 0; r < k; ++r) a.str_q(VReg{r}, kState, kV + 16 * ((rt + r) & 31));
+        for (uint32_t r = 0; r < k; ++r) v_def(g, rt + r);
     if (post) writeback(g, rn, int64_t(bytes), rm == 31 ? kNoReg : rm);
-    (void)host;
+    v_done(g);
 }
 
 }  // namespace
@@ -338,6 +361,19 @@ bool classify_fp(Insn& i) {
 }
 
 void lower_fp(Gen& g, const Insn& i) { lower_dp_fp(g, i); }
+
+uint32_t fp_slot_reg(const Insn& i) {
+    if (kind_of(i) == FpKind::kLdSt) {
+        const VAcc a = decode_vacc(i);
+        if (a.mode == Mode::kReg && a.rm != 31) return a.rm;
+    }
+    return bits(i.w, 9, 5);
+}
+
+void v_reload(Gen& g) {
+    for (uint32_t n = 0; n < 32; ++n)
+        if (g.vmask & (1u << n)) g.a.ldr_q(VReg{n}, kState, kV + 16 * n);
+}
 
 void lower_fpmem(Gen& g, const Insn& i) {
     if (kind_of(i) == FpKind::kStruct) lower_vstruct(g, i);

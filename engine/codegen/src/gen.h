@@ -5,6 +5,7 @@
 // Everything here follows the region ABI (abi.md; van_unit_abi.h).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <utility>
@@ -78,6 +79,9 @@ struct Gen {
     const uint32_t* words = nullptr;
     uint32_t map = VAN_UNIT_MAP_PINNED;
     uint32_t flags = 0;
+    // internal: the second attempt of a unit whose TBZ/TBNZ to its cold
+    // stubs did not reach (long forms)
+    static constexpr uint32_t kLongTb = 1u << 30;
     uint8_t host[32];  // guest x0..x30, SP -> host register or kNoReg
 
     // descent
@@ -108,12 +112,30 @@ struct Gen {
     };
     std::vector<MergeRun> runs;
     std::vector<int32_t> run_of = std::vector<int32_t>(kWords, -1);
-    // per run: its member-by-member path (a label at each member), made once
+    // per run: its member-by-member path (a label at each word), made once
     std::vector<std::vector<Label>> split;
+
+    // the page memo (lower_mem.cc plan_memo): per word, before it, where each
+    // guest register's value (x0-x30, SP) points (the memo slot 0-31 of the
+    // register its value came from through ADD/SUB/MOV, else its own), and
+    // the slots this run has written on every path to it (bit s: read memo
+    // slot s, bit 32 + s: write memo slot s): a warm slot is checked first,
+    // a cold one gets the TLB probe and the entry it read
+    std::vector<std::array<uint8_t, 32>> prov;
+    std::vector<uint64_t> warm;
+    uint64_t memo_used = 0;  // the slots some access checks warm (a cold probe copies its entry only to these)
 
     // per-instruction state while lowering
     uint32_t cur = 0;           // word being lowered
     bool sp_ok = false;         // SP known 16-byte aligned on every path to here (this block)
+    // guest V registers whose values host V registers hold here (guest vN in
+    // host vN), this basic block; every write goes to van_cpu_state as well.
+    // At most kVHeld, the least recently used dropped (a reload of the held
+    // registers after a helper call or at an entry stays short).
+    static constexpr uint32_t kVHeld = 12;
+    uint32_t vmask = 0;
+    uint32_t vclock = 0;
+    uint32_t vage[32] = {};
 
     // statistics
     van_codegen_stats st{};
@@ -185,6 +207,18 @@ bool classify_sys(Insn& i);
 bool classify_fp(Insn& i);
 
 void lower_dp(Gen& g, const Insn& i);
+// The guest registers a data-processing instruction reads and writes (bit r:
+// xr, bit 31: SP), whether its lowering uses the scratch registers (a
+// register in the state, pinned map; the state map's scratch is x0-x11), and
+// the register whose pointer the result keeps (from: ADD/SUB and logical
+// immediates from Rn, MOV from Rm; -1 none, also for an immediate shifted
+// by 12, which leaves the page).
+struct DpRegs {
+    uint32_t read = 0, write = 0;
+    bool scratch = false;
+    int32_t from = -1;
+};
+bool dp_regs(const Gen& g, const Insn& i, DpRegs* out);
 void lower_adr(Gen& g, const Insn& i);
 void lower_branch(Gen& g, const Insn& i);
 void lower_ind(Gen& g, const Insn& i);
@@ -194,6 +228,15 @@ void lower_lse(Gen& g, const Insn& i);
 void lower_sys(Gen& g, const Insn& i);
 void lower_fp(Gen& g, const Insn& i);
 void lower_fpmem(Gen& g, const Insn& i);
+// The register whose page memo slot an FP/SIMD load or store uses: the
+// index of a register offset, else the base.
+uint32_t fp_slot_reg(const Insn& i);
+// Loads the V registers of g.vmask from van_cpu_state again: after a helper
+// call (which may clobber host V registers) and in mid-block entry stubs. A
+// guest call needs nothing: it ends its block, and the block after it starts
+// with nothing held (the callee wrote the state, not the caller's host
+// registers).
+void v_reload(Gen& g);
 
 // Descent (descent.cc): classifies every word reached from the hints.
 void descend(Gen& g, const uint16_t* hints, size_t nhints);
@@ -209,7 +252,19 @@ void addr_imm(Gen& g, uint32_t base, int64_t off);
 // on a hit x17 = addend; a miss fills or leaves X2 at the current word.
 // desc_extra: VAN_RGN fill descriptor bits beyond size and write.
 // refuse: where a miss the fill helper cannot satisfy goes (default: X2 at the current word).
-void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t desc_extra = 0, const Label* refuse = nullptr);
+// slot: the page-memo slot to check first (the guest base register, 0-30,
+// or VAN_RGN_TLB_MEMO_SP), kNoMemo for none: a memo hit needs no TLB load,
+// a TLB hit refills the slot.
+constexpr uint32_t kNoMemo = 0xff;
+void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t desc_extra = 0, const Label* refuse = nullptr,
+           uint32_t slot = kNoMemo);
+// The memo slot of an access through guest base register r (31 = SP), or
+// kNoMemo when the unit is made without the memo.
+uint32_t memo_slot(const Gen& g, uint32_t r);
+// Whether the current word checks slot (of the read or write memo) before
+// the TLB: the run wrote it on every path here (VAN_CODEGEN_F_MEMO_ALL:
+// always).
+bool memo_warm(const Gen& g, uint32_t slot, bool write);
 // SP alignment check (once per path; X2 at the current word); sp_test emits
 // the check without recording it (entry stubs).
 void sp_check(Gen& g);
@@ -220,6 +275,8 @@ bool may_misalign_sp(const Insn& i);
 // Same-base merging (lower_mem.cc): plans the runs before lowering;
 // mid_entry() re-establishes a run's probe at an entry inside it.
 void plan_merges(Gen& g);
+// Where each base register points (Gen::prov), from the unit's control flow.
+void plan_memo(Gen& g);
 void mid_entry(Gen& g, uint32_t word);
 
 inline uint32_t bits(uint32_t v, unsigned hi, unsigned lo) { return (v >> lo) & ((1u << (hi - lo + 1)) - 1); }
