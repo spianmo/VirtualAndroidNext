@@ -29,6 +29,7 @@ static_assert(sizeof(van_unit_exit) == 8 && offsetof(van_unit_exit, target) == 0
 
 namespace {
 
+#ifdef __APPLE__
 std::string hex(const uint8_t* p, size_t n)
 {
     static const char d[] = "0123456789abcdef";
@@ -39,6 +40,7 @@ std::string hex(const uint8_t* p, size_t n)
     }
     return s;
 }
+#endif
 
 // The build of the image (dylib, framework, executable) holding addr
 std::string build_of(const void* addr)
