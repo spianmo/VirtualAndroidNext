@@ -307,6 +307,9 @@ if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios|ios-simulator)$
         target_link_libraries(van_runtime_native PUBLIC van_runtime van_engine van_codegen van_pack
             Threads::Threads ${CMAKE_DL_LIBS})
         van_target_defaults(van_runtime_native NO_EXCEPTIONS)
+        # NativeCode's type information where its key function is: libvan_vm
+        # and the tests (with RTTI) reference it under UBSan's vptr checks
+        target_compile_options(van_runtime_native PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
     endif()
 endif()
 if(TARGET van_kernel_host AND van_kernel_launchers)
