@@ -260,15 +260,15 @@ void writeback(Gen& g, uint32_t rn, int64_t off, uint32_t rm) {
     if (hb == kNoReg) g.a.str_u(3, kS16, kState, state_off(rn));
 }
 
+// slot: the page-memo slot of the base register (kNoMemo for literals).
 template <typename Addr>
-void probe_access(Gen& g, uint32_t rn, bool sp, uint32_t bytes, bool store, Addr addr) {
+void probe_access(Gen& g, uint32_t slot, bool sp, uint32_t bytes, bool store, Addr addr) {
     Asm& a = g.a;
     if (sp) sp_check(g);
     const Label start = a.label();
     a.bind(start);
     addr();
-    probe(g, start, bytes, store, 0);
-    (void)rn;
+    probe(g, start, bytes, store, 0, nullptr, slot);
 }
 
 void lower_vldst(Gen& g, const Insn& i) {
@@ -276,7 +276,8 @@ void lower_vldst(Gen& g, const Insn& i) {
     const VAcc acc = decode_vacc(i);
     const uint32_t bytes = (acc.pair ? 2u : 1u) << acc.lg;
     const bool sp = acc.mode != Mode::kLit && acc.rn == 31;
-    probe_access(g, acc.rn, sp, bytes, acc.store, [&] { emit_vaddress(g, acc); });
+    probe_access(g, acc.mode == Mode::kLit ? kNoMemo : memo_slot(g, acc.rn), sp, bytes, acc.store,
+                 [&] { emit_vaddress(g, acc); });
     if (acc.pair) {
         a.add_reg(true, kS16, kS16, kS17);
         if (acc.store) {
@@ -314,7 +315,7 @@ void lower_vstruct(Gen& g, const Insn& i) {
     }
     const uint32_t rt = bits(w, 4, 0), rn = bits(w, 9, 5), rm = bits(w, 20, 16);
     const bool post = bits(w, 23, 23);
-    probe_access(g, rn, rn == 31, bytes, !l, [&] { addr_imm(g, rn, 0); });
+    probe_access(g, memo_slot(g, rn), rn == 31, bytes, !l, [&] { addr_imm(g, rn, 0); });
     a.add_reg(true, kS16, kS16, kS17);
     for (uint32_t r = 0; r < k; ++r) a.ldr_q(VReg{r}, kState, kV + 16 * ((rt + r) & 31));
     uint32_t host = w & ~(1u << 23) & ~(31u << 16);  // the form without post-index

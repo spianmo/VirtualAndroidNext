@@ -470,7 +470,7 @@ void van_engine_unregister_precompiled(van_engine* e, uint64_t handle);
  * the bindings; a vCPU running a killed binding's code leaves it at its next
  * poll. van_run_step() never enters unit code.
  */
-#define VAN_UNIT_ABI_VERSION 1u
+#define VAN_UNIT_ABI_VERSION 2u  /* 2: the page memo below the TLB arrays */
 
 /* van_unit.map */
 #define VAN_UNIT_MAP_PINNED 0u  /* the v1 register map: 20 guest registers in host registers */

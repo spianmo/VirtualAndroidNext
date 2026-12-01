@@ -55,10 +55,70 @@ struct Page {
     }
 };
 
+// The target of the branch at code[at] (B, B.cond, CBZ/CBNZ, TBZ/TBNZ), in words.
+size_t branch_target(const uint32_t* code, size_t at) {
+    const uint32_t w = code[at];
+    int64_t off = 0;
+    if ((w & 0x7C000000u) == 0x14000000u) off = sext(w & 0x3ffffff, 26);
+    else if ((w & 0x7E000000u) == 0x34000000u || (w & 0xFF000010u) == 0x54000000u) off = sext((w >> 5) & 0x7ffff, 19);
+    else if ((w & 0x7E000000u) == 0x36000000u) off = sext((w >> 5) & 0x3fff, 14);
+    else std::abort();
+    return size_t(int64_t(at) + off);
+}
+
 }  // namespace
 
 void run_lowering_tests() {
-    // ---- the hot sequences of abi.md §19 with the pinned map ----
+    // ---- the page memo (abi.md §20, v2): ldr w0, [x2, #12] and ldr x8, [sp, #16] ----
+    {
+        Page p;
+        p.w[0] = 0xB9400C40u;  // ldr w0, [x2, #12]
+        p.w[1] = 0xF9400BE8u;  // ldr x8, [sp, #16]
+        p.w[2] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            CHECK(VAN_RGN_TLB_MEMO(2) == -48 && VAN_RGN_TLB_MEMO(VAN_RGN_TLB_MEMO_SP) == -512);
+            // slot 2 at -48 from the read TLB (imm7 -6), SP's slot 31 at -512 (imm7 -64)
+            CHECK(expect_list(c, n, 1, {
+                "ADD_imm rd=16 rn=2 imm12=12", "AND_imm rd=16 rn=16 N=1 imms=55",
+                "LDP_x_off rt=30 rt2=17 rn=23 imm7=122", "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3",
+                "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30", "LDR_w_reg rt=0 rn=16 rm=17",
+                "AND_imm rd=16 rn=28", "CBNZ rt=16",
+                "ADD_imm rd=16 rn=28 imm12=16", "AND_imm rd=16 rn=16", "LDP_x_off rt=30 rt2=17 rn=23 imm7=64",
+                "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=7", "UBFM rd=30 rn=30 immr=12",
+                "CBNZ rt=30", "LDR_x_reg rt=8 rn=16 rm=17"}));
+            // a memo miss probes the TLB out of line and refills the slot on a hit
+            const size_t miss = branch_target(c, 7);
+            CHECK(expect_list(c, n, miss, {
+                "UBFM rd=17 rn=16 immr=12 imms=24", "ADD_reg rd=17 rn=23 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17",
+                "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3", "UBFM rd=30 rn=30 immr=12 imms=63",
+                "CBNZ rt=30", "AND_imm rd=30 rn=16 N=1 immr=52 imms=51", "STP_x_off rt=30 rt2=17 rn=23 imm7=122", "B"}));
+            if (miss + 9 < n) CHECK(branch_target(c, miss + 9) == 8);  // back to the access
+            // the fill helper's call when the TLB misses too
+            if (miss + 6 < n) {
+                const size_t fill = branch_target(c, miss + 6);
+                CHECK(expect_list(c, n, fill, {"MOVZ rd=17 imm16=3", "LDR_x_uimm rt=30 rn=25 imm12=100", "BLR rn=30",
+                                               "CBZ rt=16"}));
+                if (fill + 3 < n) CHECK(branch_target(c, fill + 3) == 1);  // the probe again
+            }
+            van_codegen_free(u);
+        }
+        // a store uses the write memo
+        p.w[0] = 0xB9000C40u;  // str w0, [x2, #12]
+        u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 3,
+                              {"LDP_x_off rt=30 rt2=17 rn=24 imm7=122"}));
+            van_codegen_free(u);
+        }
+    }
+    // ---- the hot sequences of abi.md §19 with the pinned map (v1 probes: no memo) ----
     {
         Page p;
         p.w[0] = 0x8B020020u;  // add x0, x1, x2
@@ -68,7 +128,8 @@ void run_lowering_tests() {
         p.w[4] = 0xD65F03C0u;  // ret
         const uint16_t hint = 0;
         int err = 0;
-        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED,
+                                                   VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_NO_MEMO, &err);
         CHECK(u && err == 0);
         if (u) {
             const uint32_t* c = van_codegen_code(u);

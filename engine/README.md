@@ -347,7 +347,7 @@ the generators, never their output.
 
 A native unit is host code for the guest code of one 4 KiB page that keeps
 guest registers in host registers and stays native across branches (region
-ABI version `VAN_UNIT_ABI_VERSION` 1, declared in `engine.h`; the embedder
+ABI version `VAN_UNIT_ABI_VERSION` 2, declared in `engine.h`; the embedder
 owns the code, the engine never writes or frees it).
 
 - Identity: a unit matches a page by `van_code_hash()` of its 1024 words (the
@@ -364,7 +364,8 @@ owns the code, the engine never writes or frees it).
   ABI version and each guest register's host (0xff for the register file). An
   engine runs units of one map: the first registration fixes it.
 - Layout: `gen/gen_gadgets.py` holds the map and the offsets region code uses
-  (the vCPU block's region area from 0x180 and its SP window at 0x60, bindings,
+  (the vCPU block's region area from 0x180 and its SP window at 0x60, the page
+  memo below the TLB arrays, bindings,
   the region return ring, the native target table, the tails) and writes them
   to `van_unit_abi.h`; the vCPU block is 2 KiB, aligned to 1 KiB for the ring.
   The region's gadgets and tails follow the stub table, so the rest of the
@@ -429,9 +430,17 @@ owns the code, the engine never writes or frees it).
   there skip the resolver.
 - Memory: region code probes the TLBs as the gadgets do, with an invalid tag
   of `1 << 63` that no untagged page equals; the fill helper fills the TLB or
-  refuses (fault, page crossing). The SP window caches the stack page's
-  translation for SP-based accesses; every flush of a bank of the vCPU and
-  every selection drops it.
+  refuses (fault, page crossing). The page memo (ABI 2): 32 entries
+  `{untagged page, addend}` just below each TLB array of a bank (the read
+  memo below the read TLB, the write memo below the write TLB, slot k at
+  `-16 * (k + 1)` from it), one per guest base register (x0-x30, SP in slot
+  31). Unit code checks an access's slot first and, when the TLB holds the
+  page, writes the TLB entry's translation there, so a slot holds only a
+  translation its bank's TLB held; every flush of a bank drops its memo (a
+  range flush the slots of the range's pages), and a bank's memo goes with
+  the bank across selections. The SP window caches the stack page's
+  translation for SP-based accesses of units without the memo; every flush
+  of a bank of the vCPU and every selection drops it.
 - Threading: region code takes no lock; the link resolver takes the engine
   mutex, the indirect resolver only tries it; both call the provider without
   it. A vCPU running code of a killed binding leaves it at its next poll.

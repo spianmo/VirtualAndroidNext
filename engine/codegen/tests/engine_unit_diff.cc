@@ -13,7 +13,8 @@
 // another, other sizes and addresses, plain accesses between) and spedge
 // (SP and another base at a page edge, merged runs across it), pageend
 // (instructions that are not idempotent falling through a page end of the
-// code). Runs per case:
+// code), and the page memo of each bank (memo_banks: address spaces that map
+// one VA to other memory, remaps and flushes). Runs per case:
 //   - from the sequence start and from covered words inside it (every covered
 //     word of a short sequence, a sample of a long one), TLBs warm, with the
 //     case's budget and with an unlimited one (budget 0: a BUDGET exit is a
@@ -374,6 +375,132 @@ bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& 
     return true;
 }
 
+// ---- the page memo across address spaces, remaps and flushes ----
+//
+// The memo below each TLB array belongs to its bank (one per address space a
+// vCPU keeps), so it holds only what that bank's TLB held: two spaces mapping
+// one VA to different memory, the space switched between runs, a page remapped
+// with van_aspace_flush_tlb() and with the deferred flush and the vCPU's range
+// flush, and a kept bank flushed while another space is selected. Every run
+// must read and write the memory the selected space maps now (base register
+// and SP).
+struct MemoSpace {
+    std::map<uint64_t, uint8_t*> pages;  // page VA -> host
+};
+int memo_provider(void* ctx, uint64_t va, uint32_t access, van_page* out) {
+    auto* m = static_cast<MemoSpace*>(ctx);
+    auto it = m->pages.find(va & ~0xfffull);
+    if (it == m->pages.end()) return -1;
+    out->host = it->second;
+    out->prot = VAN_PROT_READ | VAN_PROT_WRITE | VAN_PROT_EXEC;
+    (void)access;
+    return 0;
+}
+
+int memo_banks(uint32_t map) {
+    constexpr uint64_t kCode = 0x40000000, kData = 0x50000000;
+    alignas(4096) static uint32_t code[1024];
+    alignas(4096) static uint8_t data[4][4096];
+    for (uint32_t& w : code) w = 0xD4200000u;  // BRK #0
+    // ldr x0, [x1]; ldr x2, [x1, #8]; str x3, [x1, #16]; ldr x4, [sp]; str x5, [sp, #8];
+    // add x1, x1, #0; ldr x6, [x1, #24]; brk #0
+    const uint32_t seq[] = {0xF9400020u, 0xF9400422u, 0xF9000823u, 0xF94003E4u, 0xF90007E5u,
+                            0x91000021u, 0xF9400C26u, 0xD4200000u};
+    std::memcpy(code, seq, sizeof seq);
+    van_engine* e = van_engine_create(nullptr);
+    static const van_mmu_ops ops{&memo_provider};
+    MemoSpace sa, sb;
+    sa.pages[kCode] = sb.pages[kCode] = reinterpret_cast<uint8_t*>(code);
+    sa.pages[kData] = data[0];
+    sb.pages[kData] = data[1];
+    van_aspace* as = van_aspace_create(e, &ops, &sa);
+    van_aspace* bs = van_aspace_create(e, &ops, &sb);
+    van_cpu* cpu = van_cpu_create(e);
+    van_jit_arena* arena = van_jit_arena_create(1 << 20);
+    int err = 0;
+    const uint16_t hint = 0;
+    van_codegen_unit* u = van_codegen_generate(code, &hint, 1, map, VAN_CODEGEN_F_LINT, &err);
+    int bad = 0;
+    if (!u || !arena) {
+        std::fprintf(stderr, "memo: generation failed (%d)\n", err);
+        return 1;
+    }
+    void* at = van_jit_arena_place(arena, van_codegen_code(u), van_codegen_code_size(u));
+    van_unit d;
+    van_codegen_describe(u, at, &d);
+    uint64_t handle = 0;
+    if (!at || van_jit_arena_seal(arena) != 0 || van_engine_register_units(e, &d, 1, &handle) != 0) {
+        std::fprintf(stderr, "memo: registration failed\n");
+        return 1;
+    }
+    van_stats st0{};
+    van_cpu_get_stats(cpu, &st0);
+    auto fill = [&](int k) {
+        for (int i = 0; i < 4096; i += 8) {
+            const uint64_t v = 0x1000000000000000ull * uint64_t(k + 1) + uint64_t(i);
+            std::memcpy(data[k] + i, &v, 8);
+        }
+    };
+    auto check = [&](van_aspace* s, int k, const char* what) {
+        van_cpu_set_aspace(cpu, s);
+        fill(k);
+        van_cpu_state st;
+        van_cpu_state_init(&st);
+        st.pc = kCode;
+        st.x[1] = kData + 0x100;
+        st.x[3] = 0x3333000000000000ull + uint64_t(k);
+        st.x[5] = 0x5555000000000000ull + uint64_t(k);
+        st.sp = kData + 0x800;
+        van_exit ex{};
+        const uint32_t kind = van_run(cpu, &st, 0, &ex);
+        auto at8 = [&](uint32_t off) {
+            uint64_t v;
+            std::memcpy(&v, data[k] + off, 8);
+            return v;
+        };
+        const bool ok = kind == VAN_EXIT_BREAKPOINT && st.x[0] == at8(0x100) && st.x[2] == at8(0x108) &&
+                        at8(0x110) == st.x[3] && st.x[4] == at8(0x800) && at8(0x808) == st.x[5] &&
+                        st.x[6] == at8(0x118);
+        if (!ok) {
+            ++bad;
+            std::fprintf(stderr, "MISMATCH [memo] map %u %s: exit %u x0 %016" PRIx64 " want %016" PRIx64 " x4 %016" PRIx64
+                         " want %016" PRIx64 "\n", map, what, kind, st.x[0], at8(0x100), st.x[4], at8(0x800));
+        }
+    };
+    for (int round = 0; round < 3; ++round) {
+        check(as, 0, "space A");
+        check(bs, 1, "space B (same VA, other memory)");
+    }
+    // a remap of A's page while B is selected (A's bank kept), then in A
+    sa.pages[kData] = data[2];
+    van_aspace_flush_tlb(as, kData, 4096);
+    check(as, 2, "space A after its page was remapped (flush)");
+    check(bs, 1, "space B after A's flush");
+    // the deferred flush and the vCPU's own range flush
+    van_cpu_set_aspace(cpu, bs);
+    sa.pages[kData] = data[3];
+    van_aspace_flush_tlb_deferred(as, kData, 4096);
+    van_cpu_flush_tlb_range(cpu, as, kData, 4096);
+    check(as, 3, "space A after a deferred flush and the vCPU's range flush");
+    // a flush of another page leaves the memo of this one (still right)
+    van_aspace_flush_tlb(as, kData + 0x10000, 4096);
+    check(as, 3, "space A after a flush of another page");
+    van_cpu_flush_tlb(cpu);
+    check(bs, 1, "space B after the vCPU's full flush");
+    van_stats st1{};
+    van_cpu_get_stats(cpu, &st1);
+    if (st1.rgn_enters == st0.rgn_enters) {
+        ++bad;
+        std::fprintf(stderr, "memo: unit code never entered\n");
+    }
+    std::printf("memo         map %u runs 12 enters %" PRIu64 " fills %" PRIu64 " mismatches %d\n", map,
+                st1.rgn_enters - st0.rgn_enters, st1.rgn_fills - st0.rgn_fills, bad);
+    van_engine_destroy(e);
+    van_codegen_free(u);
+    van_jit_arena_destroy(arena);
+    return bad;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -443,6 +570,12 @@ int main(int argc, char** argv) {
     Eng ref;  // the gadgets
     int failed = 0;
     uint64_t all_mismatch = 0;
+    if (!only || !std::strcmp(only, "memo"))
+        for (uint32_t map : map_list) {
+            const int m = memo_banks(map);
+            all_mismatch += uint64_t(m);
+            if (m) failed = 1;
+        }
     for (const Cls& k : classes) {
         if (only && std::strcmp(only, k.name) != 0) continue;
         if (!host_linux && !std::strcmp(k.name, "svc")) continue;

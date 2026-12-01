@@ -74,8 +74,9 @@ Runtime::Runtime(uint32_t map, const van_mmu_ops* ops, void* ctx, size_t arena_b
     if (!arena_) std::abort();
     vc_ = static_cast<uint8_t*>(std::aligned_alloc(1024, VAN_VC_ASM_SIZE));
     std::memset(vc_, 0, VAN_VC_ASM_SIZE);
-    rtlb_.assign(VAN_TLB_ENTRIES, Tlb{kInvalid, 0});
-    wtlb_.assign(VAN_TLB_ENTRIES, Tlb{kInvalid, 0});
+    // the page memo (VAN_RGN_TLB_MEMO_SLOTS entries) lies just below each TLB
+    rtlb_.assign(VAN_RGN_TLB_MEMO_SLOTS + VAN_TLB_ENTRIES, Tlb{kInvalid, 0});
+    wtlb_.assign(VAN_RGN_TLB_MEMO_SLOTS + VAN_TLB_ENTRIES, Tlb{kInvalid, 0});
     ntab_.assign(2 * VAN_RGN_NT_ENTRIES, 0);
     for (size_t i = 0; i < ntab_.size(); i += 2) ntab_[i] = VAN_RGN_NO_PC;
     dummy_.assign(0x100, 0);
@@ -319,10 +320,10 @@ uint64_t Runtime::fill(uint64_t va, uint64_t desc) {
     if (write) {
         if (!translate(page, VAN_ACCESS_WRITE, &add)) return 1;
         if (rw && (!translate(page, VAN_ACCESS_READ, &add_r) || add_r != add)) return 1;
-        wtlb_[(page >> 12) & (VAN_TLB_ENTRIES - 1)] = {page, add};
+        wtlb_[VAN_RGN_TLB_MEMO_SLOTS + ((page >> 12) & (VAN_TLB_ENTRIES - 1))] = {page, add};
     } else {
         if (!translate(page, VAN_ACCESS_READ, &add)) return 1;
-        rtlb_[(page >> 12) & (VAN_TLB_ENTRIES - 1)] = {page, add};
+        rtlb_[VAN_RGN_TLB_MEMO_SLOTS + ((page >> 12) & (VAN_TLB_ENTRIES - 1))] = {page, add};
     }
     return 0;
 }
@@ -334,8 +335,8 @@ uint64_t Runtime::spw(uint64_t va, uint64_t desc) {
     const uint64_t page = va & ~0xfffull;
     uint64_t ar = 0, aw = 0;
     if (!translate(page, VAN_ACCESS_READ, &ar) || !translate(page, VAN_ACCESS_WRITE, &aw) || ar != aw) return 1;
-    rtlb_[(page >> 12) & (VAN_TLB_ENTRIES - 1)] = {page, ar};
-    wtlb_[(page >> 12) & (VAN_TLB_ENTRIES - 1)] = {page, aw};
+    rtlb_[VAN_RGN_TLB_MEMO_SLOTS + ((page >> 12) & (VAN_TLB_ENTRIES - 1))] = {page, ar};
+    wtlb_[VAN_RGN_TLB_MEMO_SLOTS + ((page >> 12) & (VAN_TLB_ENTRIES - 1))] = {page, aw};
     std::memcpy(vc_ + VAN_RGN_VC_SPW_VA, &page, 8);
     std::memcpy(vc_ + VAN_RGN_VC_SPW_ADDEND, &ar, 8);
     return 0;
@@ -407,8 +408,8 @@ Result Runtime::run(van_cpu_state* st, uint64_t pc, int64_t* budget) {
     Ctx c{};
     c.st = st;
     c.vc = vc_;
-    c.rtlb = rtlb_.data();
-    c.wtlb = wtlb_.data();
+    c.rtlb = rtlb_.data() + VAN_RGN_TLB_MEMO_SLOTS;
+    c.wtlb = wtlb_.data() + VAN_RGN_TLB_MEMO_SLOTS;
     c.budget = *budget;
     c.binding = b->mem;
     c.entry = static_cast<const uint8_t*>(b->page->code) + 4ull * b->u.entries[word];

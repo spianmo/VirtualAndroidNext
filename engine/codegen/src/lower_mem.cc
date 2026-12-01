@@ -171,7 +171,16 @@ void addr_imm(Gen& g, uint32_t base, int64_t off) {
     }
 }
 
-void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const Label* refuse) {
+uint32_t memo_slot(const Gen& g, uint32_t r) {
+    if (g.flags & VAN_CODEGEN_F_NO_MEMO) return kNoMemo;
+    return r == 31 ? uint32_t(VAN_RGN_TLB_MEMO_SP) : r;
+}
+
+namespace {
+
+// x30 = 0 when the TLB entry of x16's page holds the page of the access's
+// last byte; x17 = its addend.
+void tlb_lookup(Gen& g, uint32_t size, bool write) {
     Asm& a = g.a;
     a.ubfx(kS17, kS16, 12, VAN_TLB_BITS);
     a.add_reg(true, kS17, write ? kWtlb : kRtlb, kS17, LSL, 4);
@@ -179,15 +188,56 @@ void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const
     a.sub_reg(true, kS30, kS16, kS30);
     if (size > 1) a.add_imm(true, kS30, kS30, size - 1);
     a.lsr(kS30, kS30, 12);
-    const Label miss = a.label(), step = g.step(g.cur);
-    a.cbnz(true, kS30, miss);
-    ColdScope c(a);
-    a.bind(miss);
+}
+
+// RH_FILL for the access; then the probe again (start), or fail.
+void fill_call(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, Label fail) {
+    Asm& a = g.a;
     a.movz(true, kS17, fill_desc(size, write, extra), 0);
     a.ldr_u(3, kS30, kVcpu, rh(VAN_RGN_RH_FILL));
     a.blr(kS30);
     a.cbz(true, kS16, start);
-    a.b(refuse ? *refuse : step);
+    a.b(fail);
+}
+
+}  // namespace
+
+void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const Label* refuse, uint32_t slot) {
+    Asm& a = g.a;
+    const Label fail = refuse ? *refuse : g.step(g.cur);  // made before the cold code below
+    if (slot == kNoMemo) {
+        tlb_lookup(g, size, write);
+        const Label miss = a.label();
+        a.cbnz(true, kS30, miss);
+        ColdScope c(a);
+        a.bind(miss);
+        fill_call(g, start, size, write, extra, fail);
+        return;
+    }
+    // The page memo (abi.md §20, v2): slot = {untagged page, addend} of the
+    // page this base register reached last; the access hits when its first
+    // and last byte lie in that page: ((va ^ page) + size - 1) >> 12 == 0
+    // (va is untagged, so the sum never wraps; the invalid page 1 << 63
+    // fails it). The slot's load does not depend on the address.
+    const Reg tlb = write ? kWtlb : kRtlb;
+    const int32_t moff = VAN_RGN_TLB_MEMO(int32_t(slot));
+    a.ldp(true, kS30, kS17, tlb, moff);
+    a.eor_reg(true, kS30, kS16, kS30);
+    if (size > 1) a.add_imm(true, kS30, kS30, size - 1);
+    a.lsr(kS30, kS30, 12);
+    const Label miss = a.label(), hit = a.label();
+    a.cbnz(true, kS30, miss);
+    a.bind(hit);
+    ColdScope c(a);
+    a.bind(miss);
+    tlb_lookup(g, size, write);
+    const Label fill = a.label();
+    a.cbnz(true, kS30, fill);
+    a.and_imm(true, kS30, kS16, ~uint64_t(0xfff));
+    a.stp(true, kS30, kS17, tlb, moff);
+    a.b(hit);
+    a.bind(fill);
+    fill_call(g, start, size, write, extra, fail);
 }
 
 namespace {
@@ -433,9 +483,10 @@ void run_probe(Gen& g, const Gen::MergeRun& r, bool window) {
     const Label start = a.label(), access = a.label();
     a.bind(start);
     addr_imm(g, r.base, r.lo);
-    if (window && r.base == 31)
+    const uint32_t slot = memo_slot(g, r.base);
+    if (window && r.base == 31 && slot == kNoMemo)
         spw_probe(g, start, access, r.bytes, r.write, [&] { addr_imm(g, r.base, r.lo); }, &split);
-    else probe(g, start, r.bytes, r.write, 0, &split);
+    else probe(g, start, r.bytes, r.write, 0, &split, slot);
     if (!made) {
         ColdScope c(a);
         split_run(g, r, labels);
@@ -462,8 +513,9 @@ void single(Gen& g, const Acc& acc) {
         a.and_imm(true, kS30, kS16, bytes - 1);
         a.cbnz(true, kS30, g.step(g.cur));
     }
-    if (sp) spw_probe(g, start, access, bytes, acc.store, [&] { emit_address(g, acc); });
-    else probe(g, start, bytes, acc.store, 0);
+    const uint32_t slot = acc.mode == Mode::kLit ? kNoMemo : memo_slot(g, acc.rn);
+    if (sp && slot == kNoMemo) spw_probe(g, start, access, bytes, acc.store, [&] { emit_address(g, acc); });
+    else probe(g, start, bytes, acc.store, 0, nullptr, slot);
     a.bind(access);
     transfer(g, acc, false, 0);
 

@@ -209,7 +209,15 @@ void addr_imm(Gen& g, uint32_t base, int64_t off);
 // on a hit x17 = addend; a miss fills or leaves X2 at the current word.
 // desc_extra: VAN_RGN fill descriptor bits beyond size and write.
 // refuse: where a miss the fill helper cannot satisfy goes (default: X2 at the current word).
-void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t desc_extra = 0, const Label* refuse = nullptr);
+// slot: the page-memo slot to check first (the guest base register, 0-30,
+// or VAN_RGN_TLB_MEMO_SP), kNoMemo for none: a memo hit needs no TLB load,
+// a TLB hit refills the slot.
+constexpr uint32_t kNoMemo = 0xff;
+void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t desc_extra = 0, const Label* refuse = nullptr,
+           uint32_t slot = kNoMemo);
+// The memo slot of an access through guest base register r (31 = SP), or
+// kNoMemo when the unit is made without the memo.
+uint32_t memo_slot(const Gen& g, uint32_t r);
 // SP alignment check (once per path; X2 at the current word); sp_test emits
 // the check without recording it (entry stubs).
 void sp_check(Gen& g);

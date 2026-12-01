@@ -106,7 +106,7 @@ CODE = {  # values returned in w0 to van_enter's caller
 # target table and the tails unit code reaches through the vCPU block. Written
 # to van_unit_abi.h for the engine and engine/codegen (VAN_RGN_*).
 # ---------------------------------------------------------------------------
-UNIT_ABI_VERSION = 1
+UNIT_ABI_VERSION = 2
 # Host register of each guest register (x0..x30, SP) inside region code with
 # the pinned map; None: the register lives in van_cpu_state. Chosen from the
 # measured register use of an API 37.0 hot set (engine/README.md, Native units).
@@ -136,6 +136,11 @@ RGN = {
     "STAT_INSN": 5,
     # RH_FILL / RH_SPW descriptor: bits 7:0 size - 1, then
     "FILL_WRITE": 0x100, "FILL_RW": 0x200,
+    # page memo (v2): TLB_MEMO_SLOTS entries {untagged page VA, addend} just
+    # below each TLB array of a bank (read memo below the read TLB, write memo
+    # below the write TLB), slot k at -16 * (k + 1) from x23 / x24: guest base
+    # register k (0-30), SP at TLB_MEMO_SP; dropped with every flush of the bank
+    "TLB_MEMO_SLOTS": 32, "TLB_MEMO_SP": 31,
 }
 RGN_WIDE = {  # 64-bit values
     "NO_PC": 0x00FFFFFFFFFFFFFC,      # no BranchAddr result equals it (bit 55 set, 63:56 clear)
@@ -196,6 +201,8 @@ def check_map() -> list[str]:
         errors.append("SP window: one ldp from x25")
     if RGN["VC_RGN_SPILL"] + 8 * 16 - 16 > 504:
         errors.append("spill area: stp from x25")
+    if RGN["TLB_MEMO_SLOTS"] * 16 > 512 or RGN["TLB_MEMO_SP"] >= RGN["TLB_MEMO_SLOTS"]:
+        errors.append("page memo: every slot one ldp/stp below its TLB array")
     if RGN["VC_RH"] + 8 * RH["RH_COUNT"] > RGN["VC_RR"]:
         errors.append("tail table overlaps the ring")
     return errors
@@ -233,7 +240,9 @@ def unit_abi_header() -> list[str]:
             "#define VAN_RGN_BND_IC(nlinks, j) (VAN_RGN_BND_SLOTS + VAN_RGN_SLOT_SIZE * ((nlinks) + (j)))",
             "#define VAN_RGN_BND_EXIT(nlinks, nics, e) \\",
             "    (VAN_RGN_BND_SLOTS + VAN_RGN_SLOT_SIZE * ((nlinks) + (nics)) + VAN_LK_SIZE * (e))",
-            "#define VAN_RGN_BND_SIZE(nlinks, nics, nexits) VAN_RGN_BND_EXIT(nlinks, nics, nexits)"]
+            "#define VAN_RGN_BND_SIZE(nlinks, nics, nexits) VAN_RGN_BND_EXIT(nlinks, nics, nexits)",
+            "/* offset of page-memo slot k from its TLB array (x23 read, x24 write) */",
+            "#define VAN_RGN_TLB_MEMO(k) (-16 * ((k) + 1))"]
     return hdr
 DESC = {  # slow-path access descriptors (van_h_mem)
     "D_SIZE_MASK": 0x7, "D_SIGNED": 0x8, "D_DEST64": 0x10, "D_STORE": 0x20,

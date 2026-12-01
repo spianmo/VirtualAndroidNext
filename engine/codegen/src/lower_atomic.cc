@@ -56,7 +56,7 @@ void lower_excl(Gen& g, const Insn& i) {
         a.bind(start);
         addr_imm(g, rn, 0);
         align(g, bytes);
-        probe(g, start, bytes, false);
+        probe(g, start, bytes, false, 0, nullptr, memo_slot(g, rn));
         a.add_reg(true, kS17, kS16, kS17);
         const uint32_t h = rt == 31 ? kNoReg : g.hreg(rt);
         const Reg v = h == kNoReg ? kS30 : R(h);
@@ -81,7 +81,7 @@ void lower_excl(Gen& g, const Insn& i) {
     a.ldr_u(3, kS30, kState, VAN_ST_MON_SIZE);
     if (!a.eor_imm(true, kS30, kS30, bytes)) std::abort();
     a.cbnz(true, kS30, fail);
-    probe(g, start, bytes, true);
+    probe(g, start, bytes, true, 0, nullptr, memo_slot(g, rn));
     a.add_reg(true, kS17, kS16, kS17);
     a.ldr_u(3, kS30, kState, VAN_ST_MON_HOST);
     a.eor_reg(true, kS30, kS30, kS17);
@@ -129,7 +129,7 @@ void lower_lse(Gen& g, const Insn& i) {
     a.bind(start);
     addr_imm(g, rn, 0);
     align(g, bytes);
-    probe(g, start, bytes, true, 0x200u);  // read and write
+    probe(g, start, bytes, true, 0x200u, nullptr, memo_slot(g, rn));  // read and write
     a.add_reg(true, kS16, kS16, kS17);
     auto hostreg = [&](uint32_t r) { return r == 31 ? 31u : g.hreg(r); };
     const uint32_t hs = hostreg(rs), ht = hostreg(rt);

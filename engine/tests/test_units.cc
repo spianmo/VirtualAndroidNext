@@ -10,7 +10,7 @@
 #include "internal.h"
 
 // van_unit_profile_hash() of cpu_profile.h as it is.
-#define VAN_TEST_UNIT_PROFILE_HASH 0x90d284147276adacull
+#define VAN_TEST_UNIT_PROFILE_HASH 0x6604aeca93b92e34ull
 
 namespace {
 
@@ -76,10 +76,10 @@ TEST(unit_map_hashes) {
     CHECK_EQ(pinned, 20);
     CHECK(map[31] != 0xff);  // SP is pinned
     CHECK_EQ(van_code_hash(w, 33), van_unit_map_hash(VAN_UNIT_MAP_PINNED));
-    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_PINNED), 0xada92d78cd646462ull);
+    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_PINNED), 0x227b3fe649288132ull);
     for (int g = 0; g < 32; ++g) w[1 + g] = 0xff;
     CHECK_EQ(van_code_hash(w, 33), van_unit_map_hash(VAN_UNIT_MAP_STATE));
-    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_STATE), 0xa3babe1d7661b8ffull);
+    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_STATE), 0x36912845d63c542aull);
     CHECK_EQ(van_unit_map_hash(2), 0ull);
 }
 
@@ -129,7 +129,7 @@ TEST(unit_register_validation) {
         return van_engine_register_units(e, &x, 1, &handle);
     };
     van_unit x = u;
-    x.abi = 2;
+    x.abi = VAN_UNIT_ABI_VERSION - 1;  // another version (v1: no page memo)
     CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
     CHECK_EQ(handle, 0ull);
     x = u;
