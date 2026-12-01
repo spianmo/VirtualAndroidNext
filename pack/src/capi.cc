@@ -3,12 +3,15 @@
 // The C API (include/van/pack.h) over the C++ pieces.
 #include "van/pack.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <new>
 
 #include "apple_ca.h"
 #include "macho.h"
+#include "native.h"
 #include "probe.h"
 #include "profile.h"
 #include "sign.h"
@@ -49,6 +52,80 @@ bool give(van_pack_bytes *out, const Bytes &b)
         std::memcpy(out->data, b.data(), b.size());
     out->size = b.size();
     return true;
+}
+
+
+native::Info info_from(const van_pack_native_info &c)
+{
+    native::Info i;
+    i.format = c.format;
+    i.unit_abi = c.unit_abi;
+    i.map = c.map;
+    i.units = c.units;
+    i.map_hash = c.map_hash;
+    i.profile_hash = c.profile_hash;
+    i.hwcap = c.hwcap;
+    i.hwcap2 = c.hwcap2;
+    i.midr = c.midr;
+    i.ctr = c.ctr;
+    i.dczid = c.dczid;
+    i.created = c.created;
+    i.sequence = c.sequence;
+    i.code_bytes = c.code_bytes;
+    std::memcpy(i.certificate.data(), c.certificate_sha256, 32);
+    i.generator.assign(c.generator, strnlen(c.generator, sizeof(c.generator)));
+    i.fingerprint.assign(c.fingerprint, strnlen(c.fingerprint, sizeof(c.fingerprint)));
+    return i;
+}
+
+void info_to(const native::Info &i, van_pack_native_info &c)
+{
+    std::memset(&c, 0, sizeof(c));
+    c.format = i.format;
+    c.unit_abi = i.unit_abi;
+    c.map = i.map;
+    c.units = i.units;
+    c.map_hash = i.map_hash;
+    c.profile_hash = i.profile_hash;
+    c.hwcap = i.hwcap;
+    c.hwcap2 = i.hwcap2;
+    c.midr = i.midr;
+    c.ctr = i.ctr;
+    c.dczid = i.dczid;
+    c.created = i.created;
+    c.sequence = i.sequence;
+    c.code_bytes = i.code_bytes;
+    std::memcpy(c.certificate_sha256, i.certificate.data(), 32);
+    std::memcpy(c.generator, i.generator.data(), std::min(i.generator.size(), sizeof(c.generator) - 1));
+    std::memcpy(c.fingerprint, i.fingerprint.data(), std::min(i.fingerprint.size(), sizeof(c.fingerprint) - 1));
+}
+
+void unit_to(const native::Unit &u, van_pack_unit &c)
+{
+    std::memset(&c, 0, sizeof(c));
+    c.index = u.index;
+    std::memcpy(c.digest, u.digest.data(), 16);
+    c.code = u.code;
+    c.code_size = u.code_size;
+    c.nlinks = u.nlinks;
+    c.nics = u.nics;
+    c.nexits = u.nexits;
+    c.entries = reinterpret_cast<const uint16_t *>(u.entries);
+    c.links = reinterpret_cast<const uint32_t *>(u.links);
+    c.exits = reinterpret_cast<const uint32_t *>(u.exits);
+}
+
+int give_units(const native::Info &i, const std::vector<native::Unit> &v, van_pack_native_info *info,
+               van_pack_unit *units, size_t capacity, size_t *count)
+{
+    if (info)
+        info_to(i, *info);
+    if (count)
+        *count = v.size();
+    if (units)
+        for (size_t k = 0; k < v.size() && k < capacity; k++)
+            unit_to(v[k], units[k]);
+    return 0;
 }
 
 } // namespace
@@ -243,6 +320,103 @@ int van_pack_profile_has_certificate(const van_pack_profile *p, const uint8_t sh
     Digest d;
     std::memcpy(d.data(), sha256, 32);
     return p->profile.has_certificate(d) ? 1 : 0;
+}
+
+int van_pack_native_build(uint32_t platform, const char *install_name, const van_pack_native_info *info,
+                          const van_pack_unit *units, size_t n, van_pack_bytes *out, char *error, size_t error_len)
+{
+    if (!install_name || !info || !units || !out)
+        return fail(error, error_len, "van_pack_native_build: missing argument");
+    if (platform != VAN_PACK_PLATFORM_MACOS && platform != VAN_PACK_PLATFORM_IOS)
+        return fail(error, error_len, "van_pack_native_build: unknown platform");
+    if (!std::memchr(info->generator, 0, sizeof(info->generator)) ||
+        !std::memchr(info->fingerprint, 0, sizeof(info->fingerprint)))
+        return fail(error, error_len, "van_pack_native_build: the generator or fingerprint is not terminated");
+    std::vector<native::Unit> v(n);
+    for (size_t k = 0; k < n; k++) {
+        const van_pack_unit &c = units[k];
+        native::Unit &u = v[k];
+        u.index = c.index;
+        std::memcpy(u.digest.data(), c.digest, 16);
+        u.code = static_cast<const std::uint8_t *>(c.code);
+        u.code_size = c.code_size;
+        u.nlinks = c.nlinks;
+        u.nics = c.nics;
+        u.nexits = c.nexits;
+        u.entries = reinterpret_cast<const std::uint8_t *>(c.entries);
+        u.links = reinterpret_cast<const std::uint8_t *>(c.links);
+        u.exits = reinterpret_cast<const std::uint8_t *>(c.exits);
+    }
+    Bytes image;
+    std::string why;
+    if (!native::build(platform == VAN_PACK_PLATFORM_IOS ? macho::Platform::iOS : macho::Platform::macOS,
+                       install_name, info_from(*info), v, image, why))
+        return fail(error, error_len, why);
+    if (!give(out, image))
+        return fail(error, error_len, "out of memory");
+    return 0;
+}
+
+int van_pack_native_read_file(const uint8_t *file, size_t len, van_pack_native_info *info, van_pack_unit *units,
+                              size_t capacity, size_t *count, char *error, size_t error_len)
+{
+    if (!file)
+        return fail(error, error_len, "van_pack_native_read_file: no file");
+    // the views point into the caller's bytes
+    const Bytes copy(file, file + len);
+    native::Info i;
+    std::vector<native::Unit> v;
+    std::string why;
+    if (!native::read_file(copy, i, &v, why))
+        return fail(error, error_len, why);
+    const auto moved = [&](const std::uint8_t *p) { return p ? file + (p - copy.data()) : nullptr; };
+    for (native::Unit &u : v) {
+        u.code = moved(u.code);
+        u.entries = moved(u.entries);
+        u.links = moved(u.links);
+        u.exits = moved(u.exits);
+    }
+    return give_units(i, v, info, units, capacity, count);
+}
+
+int van_pack_native_read_loaded(const void *mach_header, const void *header, van_pack_native_info *info,
+                                van_pack_unit *units, size_t capacity, size_t *count, char *error,
+                                size_t error_len)
+{
+    native::Info i;
+    std::vector<native::Unit> v;
+    std::string why;
+    if (!native::read_loaded(mach_header, header, i, &v, why))
+        return fail(error, error_len, why);
+    return give_units(i, v, info, units, capacity, count);
+}
+
+int van_pack_native_set_certificate(van_pack_bytes *image, const uint8_t sha256[32], char *error, size_t error_len)
+{
+    if (!image || !image->data || !sha256)
+        return fail(error, error_len, "van_pack_native_set_certificate: missing argument");
+    Bytes b(image->data, image->data + image->size);
+    std::array<std::uint8_t, 32> d;
+    std::memcpy(d.data(), sha256, 32);
+    std::string why;
+    if (!native::set_certificate(b, d, why))
+        return fail(error, error_len, why);
+    std::memcpy(image->data, b.data(), b.size());
+    return 0;
+}
+
+int van_pack_native_compare(const van_pack_native_info *pack, const van_pack_native_info *expect)
+{
+    if (!pack || !expect)
+        return VAN_PACK_NATIVE_OTHER_FORMAT;
+    return int(native::compare(info_from(*pack), info_from(*expect)));
+}
+
+const char *van_pack_native_compare_text(int difference)
+{
+    if (difference < 0 || difference > int(native::Mismatch::Certificate))
+        return "unknown";
+    return native::mismatch_text(native::Mismatch(difference));
 }
 
 } // extern "C"

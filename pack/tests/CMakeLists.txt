@@ -20,6 +20,7 @@ add_executable(van_pack_unit_tests
     test_basics.cc
     test_cert.cc
     test_macho.cc
+    test_native.cc
     test_sign.cc)
 target_link_libraries(van_pack_unit_tests PRIVATE van_pack)
 target_include_directories(van_pack_unit_tests PRIVATE
@@ -29,7 +30,7 @@ if(APPLE)
 endif()
 van_target_defaults(van_pack_unit_tests)
 
-set(groups sha256 der base64 plist x509 profile macho trie probe sign cms capi)
+set(groups sha256 der base64 plist x509 profile macho trie probe sign cms capi native)
 if(APPLE)
     list(APPEND groups seckey)
 endif()

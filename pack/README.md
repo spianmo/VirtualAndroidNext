@@ -24,6 +24,7 @@ against the output of Apple's tools; no third-party signer's code was used.
 | `src/sha256.*`, `src/der.*`, `src/base64.*` | SHA-256 (A64 SHA-256 instructions where compiled for them, else portable), ASN.1 DER writer and BER/DER reader, base64 |
 | `src/x509.*`, `src/profile.*`, `src/plist.*` | certificate fields, `embedded.mobileprovision`, XML property lists |
 | `src/apple_ca.*`, `data/*.cer` | Apple's public CA certificates (below) |
+| `src/native.*` | native-code packs, format 1: the writer, the validating reader, the header comparison |
 | `src/probe.*` | the probe dylib: a device's self-check of the whole path |
 | `tools/van-pack.cc` | `van-pack`: the library on the command line (tests, a Mac preparing device checks) |
 | `tests/` | unit tests (`van_pack_unit_tests`) and the tooling tests |
@@ -120,6 +121,66 @@ device check of `app/README.md` (Native-code probe).
   `apple_ca.inc` in the build tree); `pack-unit-x509` checks the
   fingerprints.
 
+## Native-code packs (format 1)
+
+A pack holds native units (`engine/README.md`, Native units) for the code
+of guest pages of one image: `van_pack_native_build` makes the unsigned
+dylib, `van_pack_sign` signs it, the runtime `dlopen`s it and registers its
+units (`runtime/README.md`, Native code). Units are matched by the bytes of
+the page, so a pack never holds a guest byte; one image's packs are chosen
+by its build fingerprint only, and an image may have several (each adds
+pages; a compaction merges them).
+
+- The dylib (The dylib): the units' code in `__TEXT,__text`, each unit
+  16-byte aligned; in `__TEXT,__const` the header (exported as
+  `_van_native_pack`), one 64-byte record per unit sorted by index and
+  digest, and the tables (each unit's entry table, then its links and its
+  exits). Every offset is from the image's start (its Mach-O header, where
+  `__TEXT` starts in the file and in memory), so nothing needs a fixup: the
+  code is immutable and position independent and reads every
+  address-dependent value from data at run time.
+- Header (512 bytes, little endian): `0x00` magic `VANNPACK`; `0x08` format
+  (1); `0x0c` header size (512); `0x10` the units' `VAN_UNIT_ABI_VERSION`;
+  `0x14` their register map; `0x18` the map's hash; `0x20` the CPU
+  profile's hash (`van_unit_profile_hash()`); `0x28`-`0x48` `HWCAP`,
+  `HWCAP2`, `MIDR`, `CTR_EL0`, `DCZID_EL0` (`cpu_profile.h`); `0x50` the
+  creation time (Unix s); `0x58` the pack's sequence number; `0x60` the
+  header's own offset; `0x68` the size of `__TEXT`; `0x70` the unit count
+  (1 to 2^20); `0x74` flags (0); `0x78` the records' offset (right after
+  the header); `0x80`/`0x88` the code area; `0x90`/`0x98` the tables area;
+  `0xa0` the signing certificate's SHA-256 (zero: ad hoc); `0xc0` the
+  generator's identity (64 bytes) and `0x100` the image's build
+  fingerprint (256 bytes), each printable ASCII, NUL-terminated and
+  NUL-padded.
+- Record (64 bytes): `0x00` the page's `van_code_hash()` over its 1024
+  words; `0x08` its digest (`van_unit_digest()`, 16 bytes); `0x18` the
+  code's offset; `0x20` its size; `0x24`/`0x28`/`0x2c` the counts of links,
+  inline-cache slots and exits; `0x30` the entry table's offset (1024
+  `u16`: word i enters at code + 4 x entry, 0 = not covered); `0x38` the
+  links' offset (`{s32 target, u32 exit}` each, then the exits, `{s32
+  target, u32 mode}` each: `engine.h`'s `van_unit_link` and
+  `van_unit_exit`).
+- The reader (`van_pack_native_read_file` on a file's bytes before
+  `dlopen`, `van_pack_native_read_loaded` on the image `dyld` mapped: its
+  Mach-O header from `dladdr`, `__TEXT`'s size from its load commands)
+  checks everything before a unit is used: the magic, the format, the
+  header's own offset and every area inside `__TEXT`; every record's code
+  inside the code area at a word, its tables inside the tables area; each
+  unit as the engine checks it (code of whole words, at most 256 KiB;
+  every entry inside the code, at least one; at most 4096 links,
+  inline-cache slots and exits; exits of mode STEP or BLOCK with aligned
+  targets; every link naming an exit of mode BLOCK with its target); the
+  records strictly sorted (no unit twice); the strings. A refused pack
+  gives a reason and nothing else.
+- `van_pack_native_compare` gives the first difference between a pack's
+  header and what the running engine, image and identity expect: format,
+  unit ABI, map (and its hash), CPU profile (hash, `HWCAP`, `HWCAP2`,
+  `MIDR`, `CTR`, `DCZID`), fingerprint, generator, certificate. The
+  sequence number, the time and the counts do not count.
+- `van_pack_native_set_certificate` rewrites the header's certificate of a
+  pack file, so a pack is signed again with a new identity without its
+  units being made again (`van_pack_sign` replaces the signature).
+
 ## The probe dylib
 
 `van_pack_probe_dylib(platform, seed, text_size, ...)` makes an unsigned
@@ -149,6 +210,7 @@ Homebrew's `openssl@3`) that is OpenSSL, not LibreSSL (macOS's
 | `pack-unit-x509`, `-profile` | unit | the bundled Apple certificates' facts and fingerprints, synthetic leaves, Apple's chain by issuer; profiles in DER and segmented BER |
 | `pack-unit-macho`, `-trie` | unit | the dylib's structure, alignment, exports, refusals; the trie with shared prefixes |
 | `pack-unit-probe` | unit | the expected values, no x18, the code run in this process (arm64) |
+| `pack-unit-native` | unit | native-code packs: built and read back (both platforms, unsigned and signed), every refusal of the writer and of the reader (each header field, each record field, unsorted records, a bad entry or link, cut files), the comparison's order, the certificate field, the C API; on arm64 Darwin an ad hoc signed pack loaded with `dlopen`, read where `dyld` mapped it and its units' code called |
 | `pack-unit-sign`, `-cms`, `-capi` | unit | ad hoc and identity signatures' every field, a changed byte of code in 4 KiB and 16 KiB pages, the requirement as `codesign` encodes it (`csreq -b`'s leaves; a fixed encoding), the cdhashes plist, the CMS's structure and attributes (the certificates in DER order, not the order given), refusals (a leaf of no bundled Apple CA without a chain, a main executable), the C API |
 | `pack-unit-seckey` | unit (Darwin) | the callback through Security.framework (an in-memory RSA key; message and digest algorithms) verifies with `SecKeyVerifySignature` |
 | `pack-codesign-equal` | tooling (Darwin) | equal to `codesign -s -`'s file, `codesign -v`, `-dvvvvvv`'s fields, a changed byte refused; the designated requirement (`van-pack requirement`) through `csreq -t` is Xcode's text |

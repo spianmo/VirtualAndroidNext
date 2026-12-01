@@ -30,6 +30,7 @@ add_library(van_pack STATIC
     src/capi.cc
     src/der.cc
     src/macho.cc
+    src/native.cc
     src/plist.cc
     src/probe.cc
     src/profile.cc

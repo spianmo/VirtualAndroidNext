@@ -136,6 +136,80 @@ int van_pack_profile_certificate(const van_pack_profile *profile, size_t index, 
 /* 1 when a developer certificate of the profile has this SHA-256 */
 int van_pack_profile_has_certificate(const van_pack_profile *profile, const uint8_t sha256[32]);
 
+/* ---- native-code packs (format 1; README.md, Native-code packs) ------------------ */
+
+#define VAN_PACK_FORMAT_VERSION 1
+/* the exported name of a pack's header, for dlsym (the Mach-O name has a leading underscore) */
+#define VAN_PACK_NATIVE_EXPORT "van_native_pack"
+#define VAN_PACK_NATIVE_MAX_UNITS (1u << 20)
+
+/* A pack's header: what its units were made for and who signed it */
+typedef struct van_pack_native_info {
+    uint32_t format;          /* VAN_PACK_FORMAT_VERSION */
+    uint32_t unit_abi;        /* the units' VAN_UNIT_ABI_VERSION (engine.h) */
+    uint32_t map;             /* their register map (VAN_UNIT_MAP_*) */
+    uint32_t units;           /* read: units in the pack (build: ignored) */
+    uint64_t map_hash;        /* van_unit_map_hash(map) */
+    uint64_t profile_hash;    /* van_unit_profile_hash() of the engine they were made for */
+    uint64_t hwcap, hwcap2, midr, ctr, dczid; /* that engine's CPU profile (cpu_profile.h) */
+    int64_t created;          /* Unix seconds */
+    uint64_t sequence;        /* the pack's number among its image's packs */
+    uint64_t code_bytes;      /* read: the units' code (build: ignored) */
+    uint8_t certificate_sha256[32]; /* the signing certificate's SHA-256; zero: ad hoc */
+    char generator[64];       /* the generator's identity, NUL-terminated printable ASCII */
+    char fingerprint[256];    /* the image's build fingerprint, the same */
+} van_pack_native_info;
+
+/* One unit (engine.h's van_unit without the ABI fields): the code of one guest
+ * page and its tables. links and exits are nlinks and nexits pairs of 32-bit
+ * little-endian words: {int32 target, uint32 exit index} and {int32 target,
+ * uint32 mode}, as engine.h's van_unit_link and van_unit_exit. */
+typedef struct van_pack_unit {
+    uint64_t index;           /* van_code_hash(page words, 1024) */
+    uint8_t digest[16];       /* van_unit_digest(page) */
+    const void *code;         /* code_size bytes (whole words) */
+    uint32_t code_size;
+    uint32_t nlinks, nics, nexits;
+    const uint16_t *entries;  /* 1024: word i enters at code + 4 * entries[i]; 0 = not covered */
+    const uint32_t *links;
+    const uint32_t *exits;
+} van_pack_unit;
+
+/* The unsigned dylib (platform VAN_PACK_PLATFORM_*) of n units (any order,
+ * no two with one index and digest) with info's header; sign it with
+ * van_pack_sign. Every unit is checked as the engine checks it. */
+int van_pack_native_build(uint32_t platform, const char *install_name, const van_pack_native_info *info,
+                          const van_pack_unit *units, size_t n, van_pack_bytes *out, char *error, size_t error_len);
+
+/* Validates a pack file's bytes (its Mach-O shape, the header, every record
+ * and table): fills *info and, when units is not NULL, up to capacity units
+ * (pointers into file); *count (may be NULL) is the pack's unit count. */
+int van_pack_native_read_file(const uint8_t *file, size_t len, van_pack_native_info *info, van_pack_unit *units,
+                              size_t capacity, size_t *count, char *error, size_t error_len);
+
+/* The same for a loaded pack: mach_header is the image's (dladdr's
+ * dli_fbase), header its van_native_pack (dlsym); pointers into the image. */
+int van_pack_native_read_loaded(const void *mach_header, const void *header, van_pack_native_info *info,
+                                van_pack_unit *units, size_t capacity, size_t *count, char *error,
+                                size_t error_len);
+
+/* Rewrites the header's certificate SHA-256 of a pack file (before signing it
+ * again with that certificate's identity) */
+int van_pack_native_set_certificate(van_pack_bytes *image, const uint8_t sha256[32], char *error, size_t error_len);
+
+/* How a pack's header differs from what the running engine, image and
+ * identity expect: the first difference in this order, 0 none */
+#define VAN_PACK_NATIVE_SAME 0
+#define VAN_PACK_NATIVE_OTHER_FORMAT 1
+#define VAN_PACK_NATIVE_OTHER_UNIT_ABI 2
+#define VAN_PACK_NATIVE_OTHER_MAP 3
+#define VAN_PACK_NATIVE_OTHER_PROFILE 4      /* profile hash, HWCAP, HWCAP2, MIDR, CTR, DCZID */
+#define VAN_PACK_NATIVE_OTHER_FINGERPRINT 5
+#define VAN_PACK_NATIVE_OTHER_GENERATOR 6
+#define VAN_PACK_NATIVE_OTHER_CERTIFICATE 7
+int van_pack_native_compare(const van_pack_native_info *pack, const van_pack_native_info *expect);
+const char *van_pack_native_compare_text(int difference);
+
 #ifdef __cplusplus
 }
 #endif
