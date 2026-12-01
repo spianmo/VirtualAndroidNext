@@ -187,6 +187,15 @@ int van_pack_native_build(uint32_t platform, const char *install_name, const van
 int van_pack_native_read_file(const uint8_t *file, size_t len, van_pack_native_info *info, van_pack_unit *units,
                               size_t capacity, size_t *count, char *error, size_t error_len);
 
+/* A pack file's header without reading the rest: its offset (that of the
+ * file's __TEXT,__const) from the file's first len bytes (the Mach-O header
+ * and load commands), then the header's 512 bytes read there, checked alone
+ * (the units are checked by van_pack_native_read_loaded after dlopen). */
+#define VAN_PACK_NATIVE_HEADER_SIZE 512
+int van_pack_native_header_offset(const uint8_t *head, size_t len, uint64_t *offset, char *error, size_t error_len);
+int van_pack_native_read_header(const uint8_t *header, uint64_t offset, uint64_t file_size, van_pack_native_info *info,
+                                char *error, size_t error_len);
+
 /* The same for a loaded pack: mach_header is the image's (dladdr's
  * dli_fbase), header its van_native_pack (dlsym); pointers into the image. */
 int van_pack_native_read_loaded(const void *mach_header, const void *header, van_pack_native_info *info,

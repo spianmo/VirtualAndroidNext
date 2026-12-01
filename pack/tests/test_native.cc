@@ -411,6 +411,40 @@ TEST(native, certificate_field)
     CHECK(!native::set_certificate(junk, sha, error));
 }
 
+TEST(native, header_alone)
+{
+    Bytes file = build_pack(three_units());
+    sign::Options o;
+    o.identifier = "pack";
+    std::string error;
+    CHECK_OK(sign::sign_macho(file, o, nullptr, error), error);
+    std::uint64_t at = 0;
+    CHECK_OK(native::header_offset(file.data(), 4096, at, error), error);
+    CHECK_EQ(at, header_at(file));
+    native::Info info;
+    CHECK_OK(native::read_header(file.data() + at, at, file.size(), info, error), error);
+    CHECK_EQ(info.units, 3u);
+    CHECK(native::compare(info, make_info()) == native::Mismatch::None);
+    // the head too short for the load commands, another file, a header elsewhere or damaged
+    CHECK(!native::header_offset(file.data(), 64, at, error));
+    const Bytes junk(4096, 0);
+    CHECK(!native::header_offset(junk.data(), junk.size(), at, error));
+    CHECK(!native::read_header(file.data() + at + 8, at + 8, file.size(), info, error));
+    Bytes bad = file;
+    bad[at + native::H_FORMAT] = 9;
+    CHECK(!native::read_header(bad.data() + at, at, bad.size(), info, error));
+    CHECK(!native::read_header(file.data() + at, at, at + 100, info, error));
+    // the C API
+    van_pack_native_info c;
+    char err[128];
+    std::uint64_t coff = 0;
+    CHECK_EQ(van_pack_native_header_offset(file.data(), 4096, &coff, err, sizeof(err)), 0);
+    CHECK_EQ(coff, at);
+    CHECK_EQ(van_pack_native_read_header(file.data() + at, at, file.size(), &c, err, sizeof(err)), 0);
+    CHECK_EQ(c.units, 3u);
+    CHECK(van_pack_native_read_header(bad.data() + at, at, bad.size(), &c, err, sizeof(err)) != 0);
+}
+
 TEST(native, read_loaded_layout)
 {
     // __TEXT starts the file at address 0, so a file's bytes are its image's

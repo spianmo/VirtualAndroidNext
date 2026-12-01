@@ -212,17 +212,14 @@ bool build(macho::Platform platform, const std::string &install_name, const Info
     return true;
 }
 
-bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offset, Info &info,
-          std::vector<Unit> *units, std::string &error)
+bool read_header(const std::uint8_t *h, std::uint64_t header_offset, std::uint64_t size, Info &info,
+                 std::string &error)
 {
     info = Info{};
-    if (units)
-        units->clear();
-    if (!base || header_offset % 8 || !inside(header_offset, HEADER_SIZE, 0, size)) {
+    if (!h || header_offset % 8 || !inside(header_offset, HEADER_SIZE, 0, size)) {
         error = "pack: no room for the header";
         return false;
     }
-    const std::uint8_t *h = base + header_offset;
     if (std::memcmp(h, MAGIC, sizeof(MAGIC)) != 0) {
         error = "pack: not a native-code pack (magic)";
         return false;
@@ -251,18 +248,30 @@ bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offse
         return false;
     }
     const std::uint64_t image = get_le64(h + H_IMAGE_SIZE);
-    const std::uint64_t records = get_le64(h + H_RECORDS), code = get_le64(h + H_CODE),
-                        code_size = get_le64(h + H_CODE_SIZE), tables = get_le64(h + H_TABLES),
-                        tables_size = get_le64(h + H_TABLES_SIZE);
     if (get_le64(h + H_HEADER_OFFSET) != header_offset || image > size || !inside(header_offset, HEADER_SIZE, 0, image)) {
         error = "pack: the header is not where it says or the image is shorter than it says";
         return false;
     }
-    if (!info.units || info.units > MAX_UNITS || records != header_offset + HEADER_SIZE ||
-        !inside(records, std::uint64_t(info.units) * RECORD_SIZE, 0, image)) {
+    if (!info.units || info.units > MAX_UNITS || get_le64(h + H_RECORDS) != header_offset + HEADER_SIZE ||
+        !inside(header_offset + HEADER_SIZE, std::uint64_t(info.units) * RECORD_SIZE, 0, image)) {
         error = "pack: the unit records do not fit";
         return false;
     }
+    return true;
+}
+
+bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offset, Info &info,
+          std::vector<Unit> *units, std::string &error)
+{
+    if (units)
+        units->clear();
+    if (!base || !read_header(base + std::min<std::uint64_t>(header_offset, size), header_offset, size, info, error))
+        return false;
+    const std::uint8_t *h = base + header_offset;
+    const std::uint64_t image = get_le64(h + H_IMAGE_SIZE);
+    const std::uint64_t records = get_le64(h + H_RECORDS), code = get_le64(h + H_CODE),
+                        code_size = get_le64(h + H_CODE_SIZE), tables = get_le64(h + H_TABLES),
+                        tables_size = get_le64(h + H_TABLES_SIZE);
     if (code % 16 || !inside(code, code_size, 0, image) || tables % 8 || !inside(tables, tables_size, 0, image)) {
         error = "pack: the code or the tables do not fit";
         return false;
@@ -306,6 +315,54 @@ bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offse
     if (units)
         *units = std::move(view);
     return true;
+}
+
+bool header_offset(const std::uint8_t *head, std::size_t len, std::uint64_t &offset, std::string &error)
+{
+    if (len < 32 || get_le32(head) != macho::HEADER_MAGIC_64 || get_le32(head + 4) != macho::CPU_ARM64 ||
+        get_le32(head + 12) != macho::FILE_DYLIB) {
+        error = "pack: not an arm64 dylib";
+        return false;
+    }
+    const std::uint32_t ncmds = get_le32(head + 16), sizeofcmds = get_le32(head + 20);
+    if (std::size_t(sizeofcmds) > len - 32) {
+        error = "pack: the load commands do not fit";
+        return false;
+    }
+    std::size_t off = 32;
+    for (std::uint32_t i = 0; i < ncmds; i++) {
+        if (off + 8 > 32 + std::size_t(sizeofcmds)) {
+            error = "pack: load commands cut short";
+            return false;
+        }
+        const std::uint32_t cmd = get_le32(head + off), cmdsize = get_le32(head + off + 4);
+        if (cmdsize < 8 || cmdsize % 8 || off + cmdsize > 32 + std::size_t(sizeofcmds)) {
+            error = "pack: a malformed load command";
+            return false;
+        }
+        if (cmd == macho::CMD_SEGMENT_64 && cmdsize >= 72 &&
+            std::memcmp(head + off + 8, "__TEXT\0\0\0\0\0\0\0\0\0\0", 16) == 0) {
+            if (get_le64(head + off + 24) != 0 || get_le64(head + off + 40) != 0) {
+                error = "pack: __TEXT does not start the file";
+                return false;
+            }
+            const std::uint32_t nsects = get_le32(head + off + 64);
+            if (72 + std::uint64_t(nsects) * 80 > cmdsize) {
+                error = "pack: a malformed __TEXT";
+                return false;
+            }
+            for (std::uint32_t k = 0; k < nsects; k++) {
+                const std::uint8_t *sect = head + off + 72 + 80 * k;
+                if (std::memcmp(sect, "__const\0\0\0\0\0\0\0\0\0", 16) == 0) {
+                    offset = get_le32(sect + 48);
+                    return true;
+                }
+            }
+        }
+        off += cmdsize;
+    }
+    error = "pack: no __TEXT,__const";
+    return false;
 }
 
 bool read_file(const Bytes &file, Info &info, std::vector<Unit> *units, std::string &error)

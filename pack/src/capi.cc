@@ -379,6 +379,28 @@ int van_pack_native_read_file(const uint8_t *file, size_t len, van_pack_native_i
     return give_units(i, v, info, units, capacity, count);
 }
 
+int van_pack_native_header_offset(const uint8_t *head, size_t len, uint64_t *offset, char *error, size_t error_len)
+{
+    std::string why;
+    std::uint64_t at = 0;
+    if (!head || !offset || !native::header_offset(head, len, at, why))
+        return fail(error, error_len, why.empty() ? "van_pack_native_header_offset: missing argument" : why);
+    *offset = at;
+    return 0;
+}
+
+int van_pack_native_read_header(const uint8_t *header, uint64_t offset, uint64_t file_size, van_pack_native_info *info,
+                                char *error, size_t error_len)
+{
+    native::Info i;
+    std::string why;
+    if (!header || !native::read_header(header, offset, file_size, i, why))
+        return fail(error, error_len, why.empty() ? "van_pack_native_read_header: no header" : why);
+    if (info)
+        info_to(i, *info);
+    return 0;
+}
+
 int van_pack_native_read_loaded(const void *mach_header, const void *header, van_pack_native_info *info,
                                 van_pack_unit *units, size_t capacity, size_t *count, char *error,
                                 size_t error_len)

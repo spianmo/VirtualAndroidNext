@@ -83,6 +83,16 @@ bool build(macho::Platform platform, const std::string &install_name, const Info
 bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offset, Info &info,
           std::vector<Unit> *units, std::string &error);
 
+// The header's fields alone (h: its 512 bytes, at header_offset of an image
+// of size bytes): magic, format, sizes, the strings, the records' place.
+bool read_header(const std::uint8_t *h, std::uint64_t header_offset, std::uint64_t size, Info &info,
+                 std::string &error);
+
+// Where a pack file's header is: the offset of __TEXT,__const from the
+// Mach-O header and load commands at the file's start (head: its first len
+// bytes, at least the load commands), without reading the rest.
+bool header_offset(const std::uint8_t *head, std::size_t len, std::uint64_t &offset, std::string &error);
+
 // The same for a pack file's bytes (signed or not): its Mach-O shape, the
 // export, then read().
 bool read_file(const Bytes &file, Info &info, std::vector<Unit> *units, std::string &error);

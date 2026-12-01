@@ -172,6 +172,12 @@ pages; a compaction merges them).
   targets; every link naming an exit of mode BLOCK with its target); the
   records strictly sorted (no unit twice); the strings. A refused pack
   gives a reason and nothing else.
+- Before `dlopen` a reader needs only the header:
+  `van_pack_native_header_offset` finds it from the file's first bytes (the
+  Mach-O header and load commands: `__TEXT,__const`'s offset) and
+  `van_pack_native_read_header` checks its 512 bytes alone (magic, format,
+  sizes, strings, the records' place), so a pack of another image, ABI, CPU
+  profile, generator or certificate is set aside without reading its units.
 - `van_pack_native_compare` gives the first difference between a pack's
   header and what the running engine, image and identity expect: format,
   unit ABI, map (and its hash), CPU profile (hash, `HWCAP`, `HWCAP2`,
