@@ -218,11 +218,20 @@ struct RootView: View {
     /// -VANOpenURL <file> (Debug): the file as another app's open-in hands
     /// it over (a path relative to Documents, or absolute; a file in
     /// Documents/Inbox is moved, as iOS's copies are); -VANOpenURLInstall
-    /// YES answers Install at once
+    /// YES answers Install at once. A .p12 or .pfx goes to Settings > Native
+    /// code's import (its password asked for; iOS's copy deleted as read)
     private func openLaunchFile() {
-        if let url = model.launchOptions.openURL {
-            inbox.receive(url, install: model.launchOptions.openURLInstall)
+        guard let url = model.launchOptions.openURL else { return }
+        // a certificate with its key: Native code's import, as onOpenURL
+        if NativeCodeModel.isCertificateFile(url) {
+            tab = .settings
+            if !model.native.receive(url) {
+                model.alert = String(localized: "The certificate file cannot be read.",
+                                     comment: "Native code: a .p12 opened in the app")
+            }
+            return
         }
+        inbox.receive(url, install: model.launchOptions.openURLInstall)
     }
 
     private func autoStart() {

@@ -2876,6 +2876,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAdbThisHost YES` | ADB over the network also takes computers at this host's own addresses (the Simulator's Mac; the key's approval still applies) |
 | `-VANOpenURL <file>` | once the installed images are listed, `<file>` (a path below Documents, or absolute) goes to the inbox as another app's open-in hands it over: a file in `Documents/Inbox` moved, any other copied (Open in); a script puts an APK there with `tools/dev/ios-device push <bundle id> <apk> Documents/Inbox/<name>` |
 | `-VANOpenURLInstall YES` | with `-VANOpenURL`: Install answered at once (the device checks, which cannot tap the sheet) |
+| `-VANOpenURL <file>.p12` | a `.p12` or `.pfx` goes to Settings > Native code's import instead, its password asked for on the device; a copy in `Documents/Inbox` is deleted as it is read (Native code) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a
