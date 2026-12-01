@@ -3167,8 +3167,9 @@ tells it (`van_kernel_host_options.native`).
   executable at once (an RWX JIT region), however it is mapped elsewhere
   (a unit made from another frame with the same bytes still matches it, as
   units match bytes and the engine invalidates them like translations).
-  Anonymous executable memory that is neither (a JIT's read-only execute
-  view) is covered only until its first `IC IVAU`. File-backed
+  Anonymous executable memory that is neither (a JIT's execute-only view
+  of code it writes through another mapping) is left out from its first
+  `IC IVAU`, which JITs issue before they run new code. File-backed
   code is generated wherever it comes from: the image's partitions and
   APEX payloads, and the third-party apps' native libraries and their
   `odex`/`oat` code under `/data` (their pages are page-cache frames like
