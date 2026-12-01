@@ -38,6 +38,9 @@ struct NativeCertificateFile: Identifiable, Equatable, Sendable {
     let id = UUID()
     var name: String
     var data: Data
+    /// iOS's copy of it in the app's container could not be deleted (a
+    /// directory the app does not own): the sheet says so
+    var copyLeft = false
 }
 
 @MainActor
@@ -121,12 +124,14 @@ final class NativeCodeModel: ObservableObject {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try? Data(contentsOf: url)
+        var copyLeft = false
         if let folder = ApkInbox.systemFolder(of: url, inbox: inbox, temporary: temporary) {
             try? FileManager.default.removeItem(at: url)
+            copyLeft = FileManager.default.fileExists(atPath: url.path)
             ApkInbox.removeIfEmpty(folder)
         }
         guard let data, !data.isEmpty, data.count <= 1 << 20 else { return false }
-        pendingFile = NativeCertificateFile(name: url.lastPathComponent, data: data)
+        pendingFile = NativeCertificateFile(name: url.lastPathComponent, data: data, copyLeft: copyLeft)
         return true
     }
 

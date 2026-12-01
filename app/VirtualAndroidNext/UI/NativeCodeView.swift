@@ -269,6 +269,15 @@ struct NativeCertificateImportSheet: View {
                 } footer: {
                     Text("The password the certificate was exported with. It is used once and not kept.")
                 }
+                if file.copyLeft {
+                    Section {
+                        Label("A copy of this file could not be deleted from this app's storage. Import certificates from Files or the share sheet only.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.warning)
+                            .accessibilityIdentifier("native.copyLeft")
+                    }
+                }
                 if let failure {
                     Section {
                         Text(verbatim: failure).foregroundStyle(Theme.danger)

@@ -606,7 +606,9 @@ screen imports one.
   password; iOS's copy in `Documents/Inbox` or `tmp/<bundle id>-Inbox` is
   deleted as it is read, whatever follows, and copies a launch left in
   `Documents/Inbox` go when the app goes to the background, so the key
-  never stays in the container or its backup). The
+  never stays in the container or its backup; a copy the app cannot delete,
+  in a directory it does not own (devicectl's are root's), is said on the
+  sheet: certificates come through Files or the share sheet only). The
   password is used once by `SecPKCS12Import` (in memory: macOS 15 and iOS
   18's `kSecImportToMemoryOnly`) and never kept; the first identity of the
   file whose key is RSA is kept in the app's keychain (label

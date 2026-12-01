@@ -812,6 +812,17 @@
         }
       }
     },
+    "A copy of this file could not be deleted from this app's storage. Import certificates from Files or the share sheet only." : {
+      "comment" : "Native code: the import sheet when iOS's copy of the .p12 could not be deleted",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法从本应用的存储中删除此文件的副本。请只通过“文件”或共享菜单导入证书。"
+          }
+        }
+      }
+    },
     "A folder is deleted with everything in it. This cannot be undone." : {
       "comment" : "File browser",
       "localizations" : {

@@ -504,6 +504,7 @@ final class NativeCodeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: inbox.path), "the empty Inbox removed")
         let pending = try XCTUnwrap(model.pendingFile)
         XCTAssertEqual(pending.name, "Throwaway.p12")
+        XCTAssertFalse(pending.copyLeft)
         XCTAssertFalse(model.receive(root.appendingPathComponent("missing.p12"), inbox: inbox, temporary: temporary))
         // tmp/<bundle id>-Inbox (Files since iOS 14): deleted too, even when unreadable as a certificate
         let tmpInbox = temporary.appendingPathComponent("org.example.app-Inbox", isDirectory: true)
@@ -512,11 +513,23 @@ final class NativeCodeTests: XCTestCase {
         try Data().write(to: empty)
         XCTAssertFalse(model.receive(empty, inbox: inbox, temporary: temporary))
         XCTAssertFalse(FileManager.default.fileExists(atPath: empty.path))
+        // a copy in a folder the app cannot delete from (as devicectl's
+        // root-owned directories): read, and said to be left
+        let locked = temporary.appendingPathComponent("locked-Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let stuck = locked.appendingPathComponent("stuck.p12")
+        try Data(repeating: 3, count: 32).write(to: stuck)
+        XCTAssertEqual(chmod(locked.path, 0o555), 0)
+        defer { chmod(locked.path, 0o755) }
+        XCTAssertTrue(model.receive(stuck, inbox: inbox, temporary: temporary))
+        XCTAssertTrue(model.pendingFile?.copyLeft ?? false)
+        chmod(locked.path, 0o755)
         // the sender's own file (not iOS's copy) is left alone
         let own = root.appendingPathComponent("own.p12")
         try Data(repeating: 2, count: 32).write(to: own)
         XCTAssertTrue(model.receive(own, inbox: inbox, temporary: temporary))
         XCTAssertTrue(FileManager.default.fileExists(atPath: own.path))
+        XCTAssertFalse(model.pendingFile?.copyLeft ?? true, "not iOS's copy: nothing to delete")
         model.pendingFile = pending
         // copies a launch left: swept, other files kept
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
