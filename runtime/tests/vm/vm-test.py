@@ -2995,23 +2995,14 @@ def native_status(probe: Probe) -> dict[str, int | str]:
     return out
 
 
-def kernel_log_size(logs: str) -> int:
-    """kernel.log's length now: where the lines of what follows start (the
-    runtime appends to it for every run of every process)"""
-    try:
-        return os.path.getsize(os.path.join(logs, "kernel.log"))
-    except OSError:
-        return 0
-
-
-def kernel_log_text(logs: str, start: int = 0) -> str:
-    """kernel.log from byte `start` on (a log shorter than that: all of it)"""
+def kernel_log_text(logs: str) -> str:
+    """kernel.log of the start in progress: van_vm_start() empties the logs
+    (runtime/src/instance.cpp, empty_logs()), so the lines are this start's
+    runs' only"""
     path = os.path.join(logs, "kernel.log")
     try:
-        with open(path, "rb") as f:
-            if os.fstat(f.fileno()).st_size >= start:
-                f.seek(start)
-            return f.read().decode("utf-8", "replace")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
     except OSError:
         return ""
 
@@ -3106,14 +3097,13 @@ def native_check(args, data: str) -> int:
 
         # generated now: a pack made, signed ad hoc, written, loaded, registered
         t1 = time.monotonic()
-        mark = kernel_log_size(logs)
         probe.call("native-generate")
         st = guest.wait("a pack registered",
                         lambda: (s := native_status(probe))["loaded"] >= 1 and s["units"] > 0 and s["activity"] == 2
                         and s, 600, 2)
         if st["problem"] != 0:
             raise Failure(f"generation: problem {st['problem']}: {st['error']}")
-        made = re.search(r"van-native: made (pack-\d+\.dylib): (\d+) units.*", kernel_log_text(logs, mark))
+        made = re.search(r"van-native: made (pack-\d+\.dylib): (\d+) units.*", kernel_log_text(logs))
         if not made:
             raise Failure("kernel.log: no 'van-native: made pack-...' line")
         log(f"generated in {time.monotonic() - t1:.0f} s: {made.group(0).strip()}")
@@ -3134,20 +3124,17 @@ def native_check(args, data: str) -> int:
             raise Failure(f"{crashes() - crashes0} crashes in logcat with native code")
 
         # the next start of this process: the pack it loaded registered again
-        # (each check reads only the lines kernel.log gained since its step began)
-        mark = kernel_log_size(logs)
         probe.call("stop 60000", timeout=90)
         if probe.info()["state"] != "0":
             raise Failure("not stopped")
         if not re.search(r"van-native: the run ended: \d+ samples .* the vCPUs took \d+ samples in",
-                         kernel_log_text(logs, mark)):
+                         kernel_log_text(logs)):
             raise Failure("kernel.log: no 'the run ended' line with the sampling's cost")
         t2 = time.monotonic()
-        mark = kernel_log_size(logs)
         probe.call("start")
         probe.wait_state(3, args.timeout, t2)
         guest.boot(600)
-        if not re.search(r"van-native: registered \d+ units of 1 packs", kernel_log_text(logs, mark)):
+        if not re.search(r"van-native: registered \d+ units of 1 packs", kernel_log_text(logs)):
             raise Failure("the next start: no 'registered' line")
         st = native_status(probe)
         if st["loaded"] != 1 or st["units"] <= 0:
@@ -3165,11 +3152,10 @@ def native_check(args, data: str) -> int:
             raise Failure("the second probe did not start")
         probe.call("native on 256")
         t3 = time.monotonic()
-        mark = kernel_log_size(logs)
         probe.call("start")
         probe.wait_state(3, args.timeout, t3)
         guest.boot(600)
-        text = kernel_log_text(logs, mark)
+        text = kernel_log_text(logs)
         loaded = re.search(r"van-native: loaded (pack-\d+\.dylib): \d+ units.*", text)
         if not loaded or not re.search(r"van-native: registered \d+ units of 1 packs", text):
             raise Failure("the next launch: no 'loaded' and 'registered' lines")
