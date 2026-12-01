@@ -151,7 +151,7 @@ Config NativeCode::config()
 
 void NativeCode::configure(const Config& config)
 {
-    bool start = false, stop = false;
+    bool start = false, stop = false, begin = false;
     {
         std::lock_guard lock(mu_);
         const bool was = config_.enabled;
@@ -195,11 +195,12 @@ void NativeCode::configure(const Config& config)
                 status_.activity = Activity::Profiling;
                 run_start_ms_ = now_ms();
                 sampling_.store(true, std::memory_order_relaxed);
-                start_worker_locked();
+                begin = true;
             }
         }
     }
     if (stop) stop_worker();
+    if (begin) start_worker();
 }
 
 void NativeCode::set_identity(std::shared_ptr<Identity> identity)
@@ -367,7 +368,17 @@ bool NativeCode::load_locked(const std::string& name, bool register_now)
 void NativeCode::before_run()
 {
     stop_worker();
-    std::lock_guard lock(mu_);
+    bool start;
+    {
+        std::lock_guard lock(mu_);
+        start = before_run_locked();
+    }
+    if (start) start_worker();
+}
+
+// mu_ held; true: the worker's thread is to be started
+bool NativeCode::before_run_locked()
+{
     status_.samples = status_.samples_covered = 0;
     status_.hot_pages = 0;
     status_.region_entries = 0;
@@ -389,18 +400,18 @@ void NativeCode::before_run()
     }
     if (!config_.enabled) {
         status_.activity = Activity::Off;
-        return;
+        return false;
     }
     status_.problem = Problem::None;
     status_.error.clear();
     if (!pack_platform()) {
         fail(Problem::Unsupported, "this build cannot load native-code packs");
-        return;
+        return false;
     }
     std::string why;
     if (!image_fingerprint(instance_, &fingerprint_, &why)) {
         fail(Problem::NoImage, why);
-        return;
+        return false;
     }
     status_.activity = Activity::Loading;
     expect_ = expected_info(config_.map, fingerprint_);
@@ -408,7 +419,7 @@ void NativeCode::before_run()
     store_ok_ = store_.open(root_, expect_, now_s(), [this](const std::string& l) { say(l); }, &why);
     if (!store_ok_) {
         fail(Problem::Io, "the pack directory: " + why);
-        return;
+        return false;
     }
     if (store_.killed())
         fail(Problem::Killed, "loading a pack ended the process before: it was deleted and is made again");
@@ -422,7 +433,7 @@ void NativeCode::before_run()
     for (const PackFile& f : std::vector<PackFile>(store_.packs())) load_locked(f.name, false);
     status_.last_generation = store_.last_generation();
     status_.activity = Activity::Profiling;
-    start_worker_locked();
+    return true;
 }
 
 void NativeCode::engine_created(van_engine* e, unsigned vcpus, const Frames& frames)
@@ -547,15 +558,27 @@ void NativeCode::run_ending()
     status_.activity = config_.enabled ? Activity::Idle : Activity::Off;
 }
 
-void NativeCode::start_worker_locked()
+// The worker's thread is made and joined only under worker_mu_, which no
+// other lock is taken under mu_: the application's configure() (its switch),
+// the boot thread's before_run() and the host's run_ending() may all reach
+// them at once (a reboot or a stop while the user toggles), and joining a
+// thread another thread joins or replaces ends the process
+void NativeCode::start_worker()
 {
-    stop_ = false;
-    if (thread_.joinable() || !config_.round_ms) return;
+    std::lock_guard w(worker_mu_);
+    uint32_t round_ms;
+    {
+        std::lock_guard lock(mu_);
+        stop_ = false;
+        round_ms = config_.round_ms;
+    }
+    if (thread_.joinable() || !round_ms) return;
     thread_ = std::thread([this] { worker(); });
 }
 
 void NativeCode::stop_worker()
 {
+    std::lock_guard w(worker_mu_);
     {
         std::lock_guard lock(mu_);
         stop_ = true;

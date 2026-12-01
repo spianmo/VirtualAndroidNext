@@ -24,6 +24,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef __APPLE__
@@ -369,6 +370,50 @@ TEST(store_budget_state_and_disk)
     again.forget(collect());
     CHECK(again.packs().empty());
     CHECK_EQ(names(in.root).size(), size_t(1));   // the image's directory, empty but for state.json
+}
+
+// The pipeline's thread started and stopped from three threads at once:
+// the API's (configure off and on: the application's switch), the boot
+// thread's before_run() and the host's run_ending() (a reboot or a stop
+// while the user toggles). Each start and stop is serialised: no thread
+// joins the worker while another joins or replaces it (std::thread's join
+// of a joined thread ends the process). Linux starts no worker (no packs
+// load there): it checks that nothing deadlocks.
+TEST(the_worker_started_and_stopped_from_three_threads)
+{
+    Instance in;
+    NativeCode nc(in.dir, in.root, [](const std::string&) {});
+    Config on;
+    on.enabled = true;
+    on.round_ms = 1;
+    on.reserve = 0;
+    Config off = on;
+    off.enabled = false;
+    nc.configure(on);
+    std::atomic<bool> done{false};
+    std::atomic<uint64_t> pairs{0};
+    std::thread toggler([&] {
+        for (int i = 0; i < 3000 && !(i > 200 && pairs.load() > 400); i++) {
+            nc.configure(off);
+            nc.configure(on);
+        }
+        done = true;
+    });
+    std::thread ender([&] {
+        while (!done) nc.run_ending();
+    });
+    while (!done) {
+        nc.before_run();
+        nc.run_ending();
+        pairs++;
+    }
+    toggler.join();
+    ender.join();
+    nc.configure(off);
+    std::fprintf(stderr, "  %llu before_run/run_ending pairs against the toggles\n",
+                 static_cast<unsigned long long>(pairs.load()));
+    CHECK(pairs.load() > 0);
+    CHECK(nc.status().activity == Activity::Off);
 }
 
 #if defined(__APPLE__) && defined(__aarch64__)

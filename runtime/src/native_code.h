@@ -142,8 +142,12 @@ private:
 
     void say(const std::string& line);
     void fail(Problem p, const std::string& why);
-    void start_worker_locked();
+    // The worker's thread: started and stopped only here, with neither mu_
+    // nor engine_mu_ held, under worker_mu_ (the application's switch, the
+    // boot thread's before_run() and the host's run_ending() may all call)
+    void start_worker();
     void stop_worker();
+    bool before_run_locked();
     void worker();
     void round();
     void round_work();
@@ -200,10 +204,12 @@ private:
     std::array<std::atomic<uint64_t>, 64> entries_{}, taken_{}, sampling_ns_{};
     uint64_t pipeline_ns_ = 0;   // the pipeline thread's CPU time this run (under mu_)
 
-    // the pipeline's thread and its profile (the thread's own)
+    // the pipeline's thread and its profile (the thread's own); worker_mu_
+    // is held while the thread is made or joined, before mu_, never after it
+    std::mutex worker_mu_;
     std::thread thread_;
     std::condition_variable cv_;
-    bool stop_ = false;
+    std::atomic<bool> stop_{false};
     Profile profile_;
     std::vector<uint64_t> rate_;   // samples per round, the last 40
     uint32_t rounds_ = 0;
