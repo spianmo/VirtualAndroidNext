@@ -413,13 +413,13 @@ bool access_of(const Gen& g, uint32_t word, uint32_t* base, bool* write) {
     case Cls::kMem: {
         Acc a;
         if (!decode_acc(i, &a) || a.prefetch || a.mode == Mode::kLit) return false;
-        *base = a.rn;
+        *base = a.mode == Mode::kReg && a.rm != 31 ? a.rm : a.rn;
         *write = a.store;
         return true;
     }
     case Cls::kFpMem:
         if (form_id(i.f) == F_LDR_v_lit) return false;
-        *base = bits(w, 9, 5);
+        *base = fp_slot_reg(i);
         *write = !bits(w, 22, 22);
         return true;
     case Cls::kExcl:
@@ -912,7 +912,10 @@ void single(Gen& g, const Acc& acc) {
         a.and_imm(true, kS30, kS16, bytes - 1);
         a.cbnz(true, kS30, g.step(g.cur));
     }
-    const uint32_t slot = acc.mode == Mode::kLit ? kNoMemo : memo_slot(g, acc.rn);
+    // a register offset's page follows the index (strcmp's [x0, x10] with
+    // x10 = x1 - x0 reads the other string), so its slot is the index's
+    const uint32_t slot = acc.mode == Mode::kLit ? kNoMemo
+                          : memo_slot(g, acc.mode == Mode::kReg && acc.rm != 31 ? acc.rm : acc.rn);
     if (sp && slot == kNoMemo) spw_probe(g, start, access, bytes, acc.store, [&] { emit_address(g, acc); });
     else probe(g, start, bytes, acc.store, 0, nullptr, slot);
     a.bind(access);

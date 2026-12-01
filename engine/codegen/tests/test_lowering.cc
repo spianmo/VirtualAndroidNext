@@ -221,6 +221,32 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- a register offset uses its index's slot (strcmp: x10 = x1 - x0 keeps x1's slot) ----
+    {
+        Page p;
+        p.w[0] = 0xCB00002Au;  // sub x10, x1, x0
+        p.w[1] = 0xF86A6803u;  // 1: ldr x3, [x0, x10]   x1's slot (1)
+        p.w[2] = 0xF8408402u;  //    ldr x2, [x0], #8    x0's slot (0)
+        p.w[3] = 0xEB03005Fu;  //    cmp x2, x3
+        p.w[4] = 0x54FFFFA0u;  //    b.eq 1b
+        p.w[5] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            size_t at = van_codegen_entry(u, 1);
+            while (at < n && (c[at] & 0xFFC00000u) != 0x92400000u) ++at;  // and x16, x16, #untag
+            // slot 1 at -32 (imm7 -4), checked first in the loop
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=16 N=1 imms=55", "LDP_x_off rt=30 rt2=17 rn=23 imm7=124"}));
+            ++at;
+            while (at < n && (c[at] & 0xFFC00000u) != 0x92400000u) ++at;
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=0 N=1 imms=55", "LDP_x_off rt=30 rt2=17 rn=23 imm7=126"}));
+            van_codegen_free(u);
+        }
+    }
     // ---- the memo slot from where the base points (plan_memo) and runs across data processing ----
     {
         Page p;

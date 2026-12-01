@@ -288,7 +288,7 @@ void lower_vldst(Gen& g, const Insn& i) {
     const VAcc acc = decode_vacc(i);
     const uint32_t bytes = (acc.pair ? 2u : 1u) << acc.lg;
     const bool sp = acc.mode != Mode::kLit && acc.rn == 31;
-    probe_access(g, acc.mode == Mode::kLit ? kNoMemo : memo_slot(g, acc.rn), sp, bytes, acc.store,
+    probe_access(g, acc.mode == Mode::kLit ? kNoMemo : memo_slot(g, fp_slot_reg(i)), sp, bytes, acc.store,
                  [&] { emit_vaddress(g, acc); });
     if (acc.pair && !acc.store && acc.rt == acc.rt2) {
         // a pair load into one register (constrained unpredictable on the
@@ -361,6 +361,14 @@ bool classify_fp(Insn& i) {
 }
 
 void lower_fp(Gen& g, const Insn& i) { lower_dp_fp(g, i); }
+
+uint32_t fp_slot_reg(const Insn& i) {
+    if (kind_of(i) == FpKind::kLdSt) {
+        const VAcc a = decode_vacc(i);
+        if (a.mode == Mode::kReg && a.rm != 31) return a.rm;
+    }
+    return bits(i.w, 9, 5);
+}
 
 void v_reload(Gen& g) {
     for (uint32_t n = 0; n < 32; ++n)
