@@ -22,8 +22,8 @@
 #       [--gfx-prefix-simulator <gfxstream prefix for iphonesimulator, with ANGLE>]
 #
 #   <core>/VanVM.xcframework        ios-arm64, ios-arm64-simulator (the
-#                                   slices built): VanVM.framework (van/vm.h,
-#                                   module VanVM)
+#                                   slices built): VanVM.framework (van/vm.h
+#                                   and pack's van/pack.h, module VanVM)
 #   <core>/VanKernel.xcframework    the kernel package, the same slices
 #   <core>/ios-<sdk>-frameworks/    the slice's VanVM.framework and
 #                                   VanKernel.framework (<sdk>: device or
@@ -155,18 +155,21 @@ runtime_slice() {
     local sdk=$1 preset=$2 gfx_prefix=$3
     local rt="$out/ios-$sdk-runtime" stage="$out/ios-$sdk-frameworks" renderer="$out/ios-$sdk-renderer"
     build_slice "ios-$sdk-runtime" "van_vm van_kernel_package van_gfx" --preset "$preset" \
-        -DCMAKE_BUILD_TYPE=Release -DVAN_ENABLE="engine;images;devices;services;gfx;runtime" \
+        -DCMAKE_BUILD_TYPE=Release -DVAN_ENABLE="engine;images;devices;pack;services;gfx;runtime" \
         -DVAN_GFXSTREAM_PREFIX="$gfx_prefix" -DVAN_KERNEL_IMAGE="$kernel" -DVAN_LIBSLIRP_SOURCE="$slirp"
     rm -rf "${stage:?}"
     mkdir -p "$stage"
     cp -R "$rt/runtime/VanVM.framework" "$rt/runtime/VanKernel.framework" "$stage/"
-    # the module: Headers/van/vm.h, Modules/module.modulemap (the application
+    # the module: Headers/van/vm.h and van/pack.h (pack's C API, which the
+    # framework exports too), Modules/module.modulemap (the application
     # signs the frameworks again when it embeds them)
     mkdir -p "$stage/VanVM.framework/Headers/van" "$stage/VanVM.framework/Modules"
     cp "$root/runtime/include/van/vm.h" "$stage/VanVM.framework/Headers/van/vm.h"
+    cp "$root/pack/include/van/pack.h" "$stage/VanVM.framework/Headers/van/pack.h"
     cat >"$stage/VanVM.framework/Modules/module.modulemap" <<'EOF'
 framework module VanVM {
     header "van/vm.h"
+    header "van/pack.h"
     export *
 }
 EOF

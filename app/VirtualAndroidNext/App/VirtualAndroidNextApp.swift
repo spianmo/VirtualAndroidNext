@@ -17,6 +17,8 @@ struct VirtualAndroidNextApp: App {
     init() {
 #if os(iOS) && DEBUG
         EmbeddedRuntimeCheck.runIfAsked()
+        // -VANNativeProbe YES: native-code packs' check (README.md, Native-code probe)
+        NativeProbe.runIfAsked()
 #endif
         // taps of Android's notifications (before the launch ends, so a tap
         // that launched the app reaches it); an earlier process's copies
@@ -113,6 +115,8 @@ struct RootView: View {
                 // iOS's copies of APKs no launch took (Open in); the debug
                 // launch's file may still wait for the images' list
                 inbox.sweepSystemInbox(keeping: model.launchOptions.openURL.map { [$0] } ?? [])
+                // and certificates' (Native code): read at once when opened
+                NativeCodeModel.sweepSystemInbox()
             }
         }
         // the "Fit this screen" display's size, before the first start
@@ -124,7 +128,26 @@ struct RootView: View {
         // share sheet): asked about over whatever is on screen
         .onOpenURL { url in
             guard url.isFileURL else { return }
+            // a certificate with its key (.p12): Settings > Native code's
+            // import, its password asked for over the Settings tab
+            if NativeCodeModel.isCertificateFile(url) {
+                let covered = showGuest
+                showGuest = false
+                tab = .settings
+                Task { @MainActor in
+                    // after the guest screen's own dismissal
+                    if covered { try? await Task.sleep(nanoseconds: 600_000_000) }
+                    if !model.native.receive(url) {
+                        model.alert = String(localized: "The certificate file cannot be read.",
+                                             comment: "Native code: a .p12 opened in the app")
+                    }
+                }
+                return
+            }
             inbox.receive(url)
+        }
+        .sheet(item: Binding(get: { model.native.pendingFile }, set: { model.native.pendingFile = $0 })) { file in
+            NativeCertificateImportSheet(file: file).environmentObject(model)
         }
         .apkInstallPresenter(inbox) {
             tab = .device
@@ -195,11 +218,20 @@ struct RootView: View {
     /// -VANOpenURL <file> (Debug): the file as another app's open-in hands
     /// it over (a path relative to Documents, or absolute; a file in
     /// Documents/Inbox is moved, as iOS's copies are); -VANOpenURLInstall
-    /// YES answers Install at once
+    /// YES answers Install at once. A .p12 or .pfx goes to Settings > Native
+    /// code's import (its password asked for; iOS's copy deleted as read)
     private func openLaunchFile() {
-        if let url = model.launchOptions.openURL {
-            inbox.receive(url, install: model.launchOptions.openURLInstall)
+        guard let url = model.launchOptions.openURL else { return }
+        // a certificate with its key: Native code's import, as onOpenURL
+        if NativeCodeModel.isCertificateFile(url) {
+            tab = .settings
+            if !model.native.receive(url) {
+                model.alert = String(localized: "The certificate file cannot be read.",
+                                     comment: "Native code: a .p12 opened in the app")
+            }
+            return
         }
+        inbox.receive(url, install: model.launchOptions.openURLInstall)
     }
 
     private func autoStart() {

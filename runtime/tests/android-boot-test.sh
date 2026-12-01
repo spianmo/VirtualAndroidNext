@@ -14,6 +14,7 @@
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
 #                        [--host-page N] [--vcpus N] [--engine-profile <dir> [--profile-root <dir>]]
+#                        [--engine-units <page set> [--engine-units-map pinned|state]]
 #                        [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
 #                        [--hw-timeout-multiplier N] [--vkprobe <file>]
 #
@@ -116,17 +117,22 @@
 # engine/tools/van_hotset.py check accepts, with blocks the kernel named
 # by their files; --profile-root <dir> (a guest root of the image, such as
 # engine/harness/tools/make_android_sysroot.py makes) checks their words
-# against those files too. --low-window has van-run place the kernel's
+# against those files too. --engine-units <page set> boots with native
+# units for the pages of a page set (engine_units, engine_units_map:
+# --engine-units-map, default pinned; macOS and Linux only) and with
+# engine_stats, and requires the host's line that it registered a unit for
+# every page of the set and none was refused, and its region counters at boot
+# completion with units entered. --low-window has van-run place the kernel's
 # window below 2^39 as on an iPhone and requires the host's report of a
 # user address space that ends there.
 set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--engine-units <page set> [--engine-units-map pinned|state]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
-profile_root= low_window=0 hw_timeout_multiplier=20 vkprobe=${VAN_TEST_VKPROBE:-}
+profile_root= units_file= units_map=pinned low_window=0 hw_timeout_multiplier=20 vkprobe=${VAN_TEST_VKPROBE:-}
 vcpus=${VAN_TEST_VCPUS:-1}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -147,6 +153,8 @@ while [ $# -gt 0 ]; do
 	--working-set) working_set=$2; shift 2 ;;
 	--suspend) suspend_s=$2; shift 2 ;;
 	--engine-profile) profile_dir=$2; shift 2 ;;
+	--engine-units) units_file=$2; shift 2 ;;
+	--engine-units-map) units_map=$2; shift 2 ;;
 	--profile-root) profile_root=$2; shift 2 ;;
 	--low-window) low_window=1; shift ;;
 	--hw-timeout-multiplier) hw_timeout_multiplier=$2; shift 2 ;;
@@ -181,10 +189,12 @@ case $timeout_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $suspend_s in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $host_windows in on|off) ;; *) echo "$usage" >&2; exit 2 ;; esac
 case $hw_timeout_multiplier in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
+case $units_map in pinned|state) ;; *) echo "$usage" >&2; exit 2 ;; esac
+[ -z "$units_file" ] || [ -f "$units_file" ] || { echo "android-boot-test: no page set at $units_file" >&2; exit 2; }
 [ -z "$vkprobe" ] || [ -f "$vkprobe" ] || { echo "android-boot-test: no guest probe at $vkprobe" >&2; exit 2; }
 [ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ] &&
-	[ -z "$profile_dir" ] && [ "$low_window" -eq 0 ]; } ||
-	{ echo "android-boot-test: --suspend, --host-windows, --working-set, --engine-profile and --low-window need --kernel and --launcher" >&2; exit 2; }
+	[ -z "$profile_dir" ] && [ -z "$units_file" ] && [ "$low_window" -eq 0 ]; } ||
+	{ echo "android-boot-test: --suspend, --host-windows, --working-set, --engine-profile, --engine-units and --low-window need --kernel and --launcher" >&2; exit 2; }
 case $(uname -s)/$(uname -m) in
 Linux/aarch64) ;;
 Darwin/arm64) [ "$prebuilt" -eq 1 ] || { echo "android-boot-test: on macOS only with --kernel and --launcher" >&2; exit 2; } ;;
@@ -257,6 +267,11 @@ if [ "$prebuilt" -eq 1 ]; then
 		profile_dir=$(cd "$profile_dir" && pwd -P)
 		rm -f "$profile_dir"/boot.*.hotset "$profile_dir"/exit.*.hotset
 		exts+=(--option "engine_profile=$profile_dir")
+	fi
+	if [ -n "$units_file" ]; then
+		units_file=$(cd "$(dirname "$units_file")" && pwd -P)/$(basename "$units_file")
+		exts+=(--option "engine_units=$units_file" --option "engine_units_map=$units_map")
+		[ -n "$profile_dir" ] || exts+=(--option engine_stats=true)
 	fi
 fi
 start=$(date +%s)
@@ -671,6 +686,19 @@ if [ -n "$profile_dir" ]; then
 	[ "$named" -gt 0 ] && [ "$files" -gt 0 ] || fail "no block of the hot set has a file"
 	echo "android-boot-test: engine profile: $profile_dir/boot.1.hotset ($(echo "$checked" | tail -n 1);" \
 		"$named of them in $files files${profile_root:+, checked against $profile_root})"
+fi
+if [ -n "$units_file" ]; then
+	reg=$(grep -h 'van-kernel: engine units: ' "$logs/kernel.log" | sed 's/.*van-kernel: engine units: //' | head -n 1)
+	pages=$(echo "$reg" | sed -n 's/^\([0-9]*\) units of \([0-9]*\) pages .* map \([a-z]*\)), \([0-9]*\) pages with other words, \([0-9]*\) refused$/\1 \2 \3 \4 \5/p')
+	read -r n_units n_pages n_map n_other n_refused <<<"$pages" || true
+	[ -n "${n_refused:-}" ] && [ "$n_units" -gt 0 ] && [ "$n_units" = "$n_pages" ] && [ "$n_map" = "$units_map" ] &&
+		[ "$n_other" -eq 0 ] && [ "$n_refused" -eq 0 ] ||
+		fail "the host registered no unit for every page of $units_file with map $units_map: ${reg:-no units line}"
+	at_boot=$(grep -h '^van-kernel: engine units at boot: ' "$logs/kernel.log" | head -n 1)
+	entries=$(echo "$at_boot" | sed -n 's/^van-kernel: engine units at boot: \([0-9]*\) entries,.*/\1/p')
+	[ -n "$entries" ] && [ "$entries" -gt 0 ] || fail "no unit entered by boot completion: ${at_boot:-no units line at boot}"
+	echo "android-boot-test: engine units: $reg; at boot: ${at_boot#van-kernel: engine units at boot: }"
+	kind="$kind, units ($units_map)"
 fi
 if [ "$freestanding" -eq 1 ] && grep -h '^van-kernel: refused ' "$logs"/*.log "$scratch/run-android.out" >&2; then
 	fail "the host refused window calls of the freestanding kernel"

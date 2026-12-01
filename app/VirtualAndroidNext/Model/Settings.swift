@@ -315,6 +315,9 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// keyboard), by instance directory name (the installed image's
     /// directory name)
     var devices: [String: DeviceSettings] = [:]
+    /// Native code (README.md, Native code): on or off and the disk budget,
+    /// every device's; off by default
+    var nativeCode = GuestNativeCodeChoice()
     /// The keys of settings.json this build does not know, written back as
     /// they were read (SettingsPassthrough.swift)
     var unknown = UnknownKeys()
@@ -324,6 +327,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey, CaseIterable {
         case repository, ramMiB, userdataMiB, skin, displayChosen, screen, panelPosition, statsOverlay
         case bootAnimation, selinuxPermissive, hwTimeoutMultiplier, selectedPath, vmImage, filters, devices
+        case nativeCode
     }
 
     /// The keys these settings read: their own and the legacy ones they
@@ -385,6 +389,8 @@ struct AppSettings: Codable, Equatable, Sendable {
         devices = (try? c.decodeIfPresent([String: Lenient<DeviceSettings>].self, forKey: .devices))?
             .compactMapValues(\.value) ?? [:]
         filters = try c.decodeIfPresent(CatalogFilters.self, forKey: .filters) ?? CatalogFilters()
+        // unreadable: off (its fields fall back alone: GuestNativeCodeChoice)
+        nativeCode = (try? c.decodeIfPresent(GuestNativeCodeChoice.self, forKey: .nativeCode)) ?? GuestNativeCodeChoice()
         // The host peripherals' switches of a settings.json from before they
         // joined the device's settings (`peripherals`, by instance): they
         // become the device's, unless its entry has switches of its own; a
@@ -433,6 +439,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(vmImage, forKey: .vmImage)
         try c.encode(filters, forKey: .filters)
         try c.encode(devices, forKey: .devices)
+        try c.encode(nativeCode, forKey: .nativeCode)
         try unknown.encode(to: encoder)
     }
 
@@ -780,6 +787,12 @@ struct LaunchOptions: Equatable, Sendable {
     /// -VANDeleteImage <package path>: its installed images deleted with
     /// their devices at launch; nil: none
     var deleteImage: String?
+    /// -VANNativeCode YES|NO: native code on or off for this launch's
+    /// starts, whatever the setting (Native code); nil: the setting
+    var nativeCode: Bool?
+    /// -VANNativeGenerateAfter <s>: once Android runs, native code is
+    /// generated after that many seconds (Generate now); nil: never
+    var nativeGenerateAfter: Double?
 
     var hasLaunchImages: Bool { installImage != nil || deleteImage != nil }
 
@@ -833,6 +846,12 @@ struct LaunchOptions: Equatable, Sendable {
         o.installImage = named("VANInstallImage")
         o.licenseSHA1 = named("VANLicenseSHA1")
         o.deleteImage = named("VANDeleteImage")
+        if defaults.object(forKey: "VANNativeCode") != nil {
+            o.nativeCode = defaults.bool(forKey: "VANNativeCode")
+        }
+        if defaults.object(forKey: "VANNativeGenerateAfter") != nil {
+            o.nativeGenerateAfter = min(max(defaults.double(forKey: "VANNativeGenerateAfter"), 0), 3600)
+        }
         return o
 #else
         return LaunchOptions()

@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// engine-unit-diff: generated units registered with the engine against the
+// engine's gadgets alone, over the sequences of engine-native-diff's classes
+// (its generators, compiled in from engine/tests/native_diff.cc). Per case
+// and register map, one engine runs the gadgets and another has units for the
+// case's code pages (made with van_codegen, placed in a MAP_JIT/mmap arena,
+// registered); both start from the same register, flag, FP and memory state.
+// X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the
+// exit kind, its PC and its record (fault address, access, ESR, instruction)
+// must match. Besides engine-native-diff's classes: monitor (exclusive
+// sequences beyond the retry loop: a store-exclusive without or after
+// another, other sizes and addresses, plain accesses between) and spedge
+// (SP and another base at a page edge, merged runs across it), pageend
+// (instructions that are not idempotent falling through a page end of the
+// code). Runs per case:
+//   - from the sequence start and from covered words inside it (every covered
+//     word of a short sequence, a sample of a long one), TLBs warm, with the
+//     case's budget and with an unlimited one (budget 0: a BUDGET exit is a
+//     mismatch);
+//   - in short budget slices with the vCPU's TLBs dropped between slices, so
+//     unit code is left at its polls, entered again at the next word and
+//     misses the TLB at its accesses;
+//   - with each data page the run used made unreadable in turn (faults at
+//     the accesses to it, in unit code where it covers them).
+// A run that hits the instruction budget on the gadgets is not compared.
+//
+//   engine_unit_diff [--cases N] [--seed S] [--class NAME] [--map pinned|state|both] [--verbose]
+#define main native_diff_main
+#include "../../tests/native_diff.cc"
+#undef main
+
+#include <map>
+#include <memory>
+#include <set>
+
+#include "van/codegen.h"
+
+namespace {
+
+constexpr uint64_t kSliceLimit = 200000;     // slices per sliced run
+constexpr uint64_t kUnlimited = UINT64_MAX;  // "slice": one run with budget 0
+constexpr uint64_t kSlicedMaxInsns = 200000;  // sliced runs only for cases this short
+
+// The provider of the units engine and the reference: native_diff's, with an
+// optional data page refused, and a log of the data pages translated.
+uint64_t g_deny = 0;
+std::set<uint64_t>* g_pages = nullptr;
+int provider2(void* ctx, uint64_t va, uint32_t access, van_page* out) {
+    if (g_deny && va == g_deny) return -1;
+    const uint64_t win = reinterpret_cast<uint64_t>(g_win);
+    if (g_pages && va >= win && va < win + kWin) g_pages->insert(va);
+    return provider(ctx, va, access, out);
+}
+
+struct Eng {
+    van_engine* e = nullptr;
+    van_aspace* as = nullptr;
+    van_cpu* cpu = nullptr;
+    van_jit_arena* arena = nullptr;
+    std::vector<van_codegen_unit*> units;
+    std::map<uint64_t, van_codegen_unit*> page_unit;
+    Eng() {
+        e = van_engine_create(nullptr);
+        static const van_mmu_ops ops{&provider2};
+        as = van_aspace_create(e, &ops, nullptr);
+        cpu = van_cpu_create(e);
+        van_cpu_set_aspace(cpu, as);
+    }
+    ~Eng() {
+        van_engine_destroy(e);
+        for (van_codegen_unit* u : units) van_codegen_free(u);
+        van_jit_arena_destroy(arena);
+    }
+    Eng(const Eng&) = delete;
+    Eng& operator=(const Eng&) = delete;
+};
+
+struct Outcome {
+    van_cpu_state st;
+    van_exit ex{};
+    uint32_t kind = 0;
+    bool finished = true;
+    std::vector<uint8_t> mem;
+};
+
+struct Totals {
+    uint64_t cases = 0, runs = 0, skipped = 0, mismatches = 0, units = 0, covered = 0, reached = 0;
+    uint64_t hot = 0, cold = 0, gen_errors = 0;
+    van_stats st{};
+    void add(const van_stats& s) {
+        st.rgn_enters += s.rgn_enters;
+        st.rgn_exits += s.rgn_exits;
+        st.rgn_steps += s.rgn_steps;
+        st.rgn_polls += s.rgn_polls;
+        st.rgn_indirect += s.rgn_indirect;
+        st.rgn_syscalls += s.rgn_syscalls;
+        st.rgn_resolves += s.rgn_resolves;
+        st.rgn_fills += s.rgn_fills;
+        st.rgn_frames_matched += s.rgn_frames_matched;
+    }
+};
+
+const char* g_cls = "";
+bool g_dump = false;
+
+uint32_t run_once(van_cpu* cpu, van_cpu_state* st, uint64_t budget, van_exit* ex) {
+    uint32_t kind = van_run(cpu, st, budget, ex);
+    while (kind == VAN_EXIT_SYSCALL && !std::strcmp(g_cls, "svc") && st->x[8] == kLinuxGetpid) {
+        st->x[0] = uint64_t(getpid());
+        kind = van_run(cpu, st, budget, ex);
+    }
+    return kind;
+}
+
+Outcome run(Eng& g, const van_cpu_state& init, const std::vector<uint8_t>& mem0, uint64_t slice) {
+    Outcome o;
+    o.st = init;
+    std::memcpy(g_ewin, mem0.data(), kWin);
+    van_aspace_invalidate_all(g.as);
+    if (!slice || slice == kUnlimited) {
+        // an unlimited budget never ends a run: BUDGET then is a mismatch
+        o.kind = run_once(g.cpu, &o.st, slice ? 0 : kEngineBudget, &o.ex);
+        o.finished = slice || o.kind != VAN_EXIT_BUDGET;
+    } else {
+        o.finished = false;
+        for (uint64_t n = 0; n < kSliceLimit; ++n) {
+            van_cpu_flush_tlb(g.cpu);
+            o.kind = run_once(g.cpu, &o.st, slice, &o.ex);
+            if (o.kind != VAN_EXIT_BUDGET) {
+                o.finished = true;
+                break;
+            }
+        }
+    }
+    o.mem.assign(g_ewin, g_ewin + kWin);
+    return o;
+}
+
+std::string compare(const Outcome& a, const Outcome& b) {
+    char buf[256];
+    if (!b.finished) {
+        std::snprintf(buf, sizeof buf, "the gadgets finished (exit %u at %" PRIx64 "), the units did not (pc %" PRIx64 ")",
+                      a.kind, a.ex.pc, b.st.pc);
+        return buf;
+    }
+    if (a.kind != b.kind || a.ex.pc != b.ex.pc) {
+        std::snprintf(buf, sizeof buf, "exit: gadgets %u at %" PRIx64 ", units %u at %" PRIx64, a.kind, a.ex.pc, b.kind,
+                      b.ex.pc);
+        return buf;
+    }
+    if (a.ex.fault_addr != b.ex.fault_addr || a.ex.access != b.ex.access || a.ex.fault != b.ex.fault ||
+        a.ex.esr != b.ex.esr || a.ex.insn != b.ex.insn || a.ex.flags != b.ex.flags) {
+        std::snprintf(buf, sizeof buf, "exit record: fault %" PRIx64 "/%" PRIx64 " esr %" PRIx64 "/%" PRIx64
+                      " insn %08x/%08x", a.ex.fault_addr, b.ex.fault_addr, a.ex.esr, b.ex.esr, a.ex.insn, b.ex.insn);
+        return buf;
+    }
+    for (int i = 0; i < 31; ++i)
+        if (a.st.x[i] != b.st.x[i]) {
+            std::snprintf(buf, sizeof buf, "x%d: gadgets %016" PRIx64 " units %016" PRIx64, i, a.st.x[i], b.st.x[i]);
+            return buf;
+        }
+    if (a.st.sp != b.st.sp) {
+        std::snprintf(buf, sizeof buf, "sp: gadgets %016" PRIx64 " units %016" PRIx64, a.st.sp, b.st.sp);
+        return buf;
+    }
+    if (a.st.pc != b.st.pc) return "pc differs";
+    if ((a.st.pstate & 0xf0000000u) != (b.st.pstate & 0xf0000000u)) {
+        std::snprintf(buf, sizeof buf, "nzcv: gadgets %" PRIx64 " units %" PRIx64, a.st.pstate, b.st.pstate);
+        return buf;
+    }
+    for (int i = 0; i < 32; ++i)
+        if (std::memcmp(a.st.v[i], b.st.v[i], 16)) {
+            std::snprintf(buf, sizeof buf, "v%d differs", i);
+            return buf;
+        }
+    if (a.st.fpcr != b.st.fpcr || a.st.fpsr != b.st.fpsr) {
+        std::snprintf(buf, sizeof buf, "fpcr/fpsr: gadgets %x/%x units %x/%x", a.st.fpcr, a.st.fpsr, b.st.fpcr,
+                      b.st.fpsr);
+        return buf;
+    }
+    if (a.st.tpidr_el0 != b.st.tpidr_el0) return "tpidr_el0 differs";
+    if (a.mem != b.mem) {
+        for (size_t i = 0; i < kWin; ++i)
+            if (a.mem[i] != b.mem[i]) {
+                std::snprintf(buf, sizeof buf, "memory at window+0x%zx: gadgets %02x units %02x", i, a.mem[i], b.mem[i]);
+                return buf;
+            }
+    }
+    return {};
+}
+
+
+// ---- classes of this test (no native oracle needed: the gadgets are it) ----
+
+// Exclusive sequences beyond the retry loop: a store-exclusive without a
+// load-exclusive, two in a row, a load-exclusive replaced by another, a plain
+// store or load between them, CLREX, sizes that differ, other addresses.
+void gen_monitor(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_atomic_bases(g, m, false);
+    for (int i = 0; i < n && g.c.seq.size() < 400; ++i) {
+        const uint32_t size = uint32_t(g.r.below(4));
+        const uint32_t rn = g.r.chance(70) ? m.bases[0] : atomic_addr(g, m, 3, false);
+        const uint32_t t = g.reg_not({rn, m.index}, false), s = g.reg_not({rn, m.index, t}, false);
+        switch (g.r.below(9)) {
+        case 0: g.put(ldxr(size, t, rn, g.r.chance(50))); break;
+        case 1: g.put(stxr(size, s, t, rn, g.r.chance(50))); break;
+        case 2: g.put(clrex()); break;
+        case 3: g.put(str_u(3, t, rn, 0)); break;
+        case 4: g.put(ldr_u(3, t, rn, 0)); break;
+        case 5:
+            g.put(ldxr(size, t, rn, false));
+            g.put(stxr(size, s, t, rn, false));
+            g.put(stxr(size, s, t, rn, false));  // the monitor is open again: fails
+            break;
+        case 6:
+            g.put(ldxr(size, t, rn, false));
+            g.put(ldxr(size ^ 1, t, rn, false));
+            g.put(stxr(size, s, t, rn, false));  // another size: fails
+            break;
+        case 7: g.put(addi(t, t, uint32_t(g.r.below(4096)))); break;
+        default:
+            g.put(ldxr(size, t, rn, false));
+            g.put(str_u(size, t, rn, 0));          // the same value back (ABA: the engine succeeds)
+            g.put(stxr(size, s, t, rn, true));
+            break;
+        }
+    }
+}
+
+// Runs of accesses with one base (merged probes) whose window holds a page
+// edge, every page mapped: the window's probe is refused (it crosses), and the
+// members go one by one in region code, so these runs leave through no X2
+// before the case's end (checked: one step without a refused page).
+void gen_edgerun(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_bases(g, m, false);
+    const uint64_t page = g.win + 4096 * (2 + g.r.below(kWin / 4096 - 4));
+    g.c.init.sp = page - 64;
+    const uint32_t b = m.bases[1];
+    const int32_t below = 8 * int32_t(g.r.below(4));
+    g.c.init.x[b] = page - 64 - uint64_t(below);
+    for (int i = 0; i < n && g.c.seq.size() < 400; ++i) {
+        const uint32_t rn = g.r.chance(50) ? 31 : b;
+        const int32_t edge = rn == 31 ? 64 : 64 + below;  // the page edge's offset from the base
+        const uint32_t t = g.reg_not({b, m.index}, false), t2 = g.reg_not({b, m.index, t}, false);
+        const int nk = int(g.r.range(2, 6));
+        const int32_t lo = edge - 8 * int32_t(g.r.range(1, nk));
+        const bool store = g.r.chance(50);
+        for (int k = 0; k < nk; ++k) {
+            const int32_t off = lo + 8 * k;
+            if (g.r.chance(30) && k + 1 < nk && !(off < edge && edge < off + 16)) {
+                g.put(store ? stp_x(t, t2, rn, off) : ldp_x(t, t2, rn, off));
+                ++k;
+            } else {
+                g.put(store ? stur(3, t, rn, off) : ldur(3, t, rn, off));
+            }
+        }
+        g.put(addr(t, t, t2));  // ends the run
+    }
+}
+
+// SP and other bases at page edges: single and pair accesses, pre- and
+// post-index, runs of accesses with one base (merged probes) that straddle
+// the edge, so the access, the window and the probe of each side meet.
+void gen_spedge(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_bases(g, m, false);
+    const uint64_t page = g.win + 4096 * (2 + g.r.below(kWin / 4096 - 4));
+    g.c.init.sp = page + 16 * uint64_t(g.r.range(-12, 12));
+    const uint32_t b = m.bases[1];
+    g.c.init.x[b] = page + uint64_t(int64_t(g.r.range(-64, 64)));
+    for (int i = 0; i < n && g.c.seq.size() < 400; ++i) {
+        const uint32_t rn = g.r.chance(60) ? 31 : b;
+        const uint32_t t = g.reg_not({b, m.index}, false), t2 = g.reg_not({b, m.index, t}, false);
+        const int32_t off8 = int32_t(g.r.range(-32, 31)) * 8;
+        switch (g.r.below(8)) {
+        case 0: g.put(ldur(3, t, rn, int32_t(g.r.range(-256, 255)))); break;
+        case 1: g.put(stur(uint32_t(g.r.below(4)), t, rn, int32_t(g.r.range(-256, 255)))); break;
+        case 2: g.put(ldp_x(t, t2, rn, off8)); break;
+        case 3: g.put(stp_x(t, t2, rn, off8)); break;
+        case 4:  // a run with one base
+            for (int k = 0, nk = int(g.r.range(2, 6)); k < nk; ++k)
+                g.put(g.r.chance(50) ? ldur(3, t, rn, int32_t(g.r.range(-64, 63)) * 4) : ldp_x(t, t2, rn, off8));
+            break;
+        case 5:
+            for (int k = 0, nk = int(g.r.range(2, 6)); k < nk; ++k)
+                g.put(g.r.chance(50) ? stur(2, t, rn, int32_t(g.r.range(-64, 63)) * 4) : stp_x(t, t2, rn, off8));
+            break;
+        case 6:  // SP moved by a multiple of 16 (stays aligned), or the base by anything
+            if (rn == 31) g.put(g.r.chance(50) ? subi(31, 31, 16 * uint32_t(g.r.below(8))) : addi(31, 31, 16 * uint32_t(g.r.below(8))));
+            else g.put(addi(b, b, uint32_t(g.r.below(64))));
+            break;
+        default: g.put(addr(t, t, t2)); break;
+        }
+    }
+}
+
+
+// Instructions that are not idempotent (accumulating adds, stores of a
+// changing value, loads into their own base) straddling a page end of the
+// code: hints pad the sequence so that it falls through from one page's last
+// word into the next page (a link with a poll), where polls of the sliced
+// runs exit.
+void gen_pageend(Gen& g, int n) {
+    using namespace a64;
+    Mem m;
+    setup_bases(g, m, false);
+    const uint64_t code = reinterpret_cast<uint64_t>(g_code);
+    const uint64_t edge = code + 0x1000;
+    const uint64_t at = edge - 4 * uint64_t(g.r.range(1, 6));
+    while (g.pc() < at) g.put(nop());
+    const uint32_t acc = g.reg_not({m.bases[0], m.index}, false);
+    for (int i = 0; i < n && g.c.seq.size() < 1200; ++i) {
+        switch (g.r.below(4)) {
+        case 0: g.put(addi(acc, acc, 1)); break;
+        case 1: g.put(str_u(3, acc, m.bases[0], 8 * uint32_t(g.r.below(8)))); break;
+        case 2: g.put(addr(acc, acc, acc)); break;
+        default: g.put(subsi(acc, acc, 3)); break;
+        }
+    }
+}
+
+// Units for the case's code pages, registered with g's engine.
+bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& t) {
+    const uint64_t code = reinterpret_cast<uint64_t>(g_code);
+    std::vector<van_unit> descs;
+    g.arena = van_jit_arena_create(1 << 20);
+    if (!g.arena) return false;
+    for (uint64_t page = seq_pc & ~0xfffull; page <= (end_pc & ~0xfffull); page += 4096) {
+        const uint16_t hint = page == (seq_pc & ~0xfffull) ? uint16_t((seq_pc & 0xfff) / 4) : 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(g_copy + (page - code), &hint, 1, map, VAN_CODEGEN_F_LINT, &err);
+        if (!u) {
+            if (err == VAN_CODEGEN_E_EMPTY) continue;
+            ++t.gen_errors;
+            return false;
+        }
+        g.units.push_back(u);
+        g.page_unit[page] = u;
+        const van_codegen_stats* s = van_codegen_unit_stats(u);
+        t.units++;
+        t.covered += s->covered;
+        t.reached += s->reached;
+        t.hot += s->hot_words;
+        t.cold += s->cold_words;
+        void* at = van_jit_arena_place(g.arena, van_codegen_code(u), van_codegen_code_size(u));
+        if (!at) return false;
+        if (g_dump) {  // VAN_UNIT_DUMP: the unit's words and entries (for .local tools)
+            std::fprintf(stderr, "unit va %" PRIx64 " at %p (%zu words)\n", page, at, van_codegen_code_size(u) / 4);
+            const uint32_t* w = van_codegen_code(u);
+            for (size_t k = 0; k < van_codegen_code_size(u) / 4; ++k)
+                std::fprintf(stderr, "  %p: %08x\n", static_cast<void*>(static_cast<uint8_t*>(at) + 4 * k), w[k]);
+            for (uint32_t i = 0; i < 1024; ++i)
+                if (van_codegen_entry(u, i)) std::fprintf(stderr, "  entry word %u -> %u\n", i, van_codegen_entry(u, i));
+        }
+        van_unit d;
+        van_codegen_describe(u, at, &d);
+        descs.push_back(d);
+    }
+    if (van_jit_arena_seal(g.arena) != 0) return false;
+    if (descs.empty()) return true;
+    uint64_t handle = 0;
+    const int rc = van_engine_register_units(g.e, descs.data(), descs.size(), &handle);
+    if (rc != 0) {
+        std::fprintf(stderr, "van_engine_register_units: %d\n", rc);
+        ++t.gen_errors;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    uint64_t ncases = 200, seed = 1;
+    const char* only = nullptr;
+    const char* maps = "both";
+    bool verbose = false;
+    uint64_t only_case = 0;  // --only N: compare only case N (1-based) of each class
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--cases") && i + 1 < argc) ncases = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--seed") && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
+        else if (!std::strcmp(argv[i], "--class") && i + 1 < argc) only = argv[++i];
+        else if (!std::strcmp(argv[i], "--map") && i + 1 < argc) maps = argv[++i];
+        else if (!std::strcmp(argv[i], "--verbose")) verbose = true;
+        else if (!std::strcmp(argv[i], "--only") && i + 1 < argc) only_case = std::strtoull(argv[++i], nullptr, 0);
+        else {
+            std::fprintf(stderr, "usage: %s [--cases N] [--seed S] [--class NAME] [--map pinned|state|both] [--verbose]\n",
+                         argv[0]);
+            return 2;
+        }
+    }
+    g_seed = seed;
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (!host_init()) {
+        std::fprintf(stderr, "cannot map the test regions\n");
+        return 1;
+    }
+    install_signals();
+#if defined(__APPLE__)
+    const bool host_linux = false;
+#else
+    const bool host_linux = true;
+#endif
+    struct Cls {
+        const char* name;
+        void (*gen)(Gen&);
+    };
+    static const Cls classes[] = {
+        {"alu", [](Gen& g) { gen_alu(g, int(g.r.range(1, 32))); }},
+        {"fuzz", [](Gen& g) { gen_fuzz(g, int(g.r.range(1, 16))); }},
+        {"pcrel", [](Gen& g) { gen_pcrel(g, int(g.r.range(1, 12))); }},
+        {"branch", [](Gen& g) { gen_branch(g, int(g.r.range(1, 24))); }},
+        {"loop", [](Gen& g) { gen_loop(g, int(g.r.range(1, 12))); }},
+        {"ldst", [](Gen& g) { gen_ldst(g, int(g.r.range(1, 32)), false, false); }},
+        {"fault", [](Gen& g) { gen_ldst(g, int(g.r.range(1, 8)), true, false); }},
+        {"align", [](Gen& g) { gen_ldst(g, int(g.r.range(1, 4)), false, true); }},
+        {"sys", [](Gen& g) { gen_sys(g, int(g.r.range(1, 24)), false); }},
+        {"sys_tpidr", [](Gen& g) { gen_sys(g, int(g.r.range(1, 24)), true); }},
+        {"exc", [](Gen& g) { gen_exc(g, int(g.r.range(0, 8))); }},
+        {"simd", [](Gen& g) { gen_simd(g, int(g.r.range(1, 24))); }},
+        {"simd_ldst", [](Gen& g) { gen_vldst(g, int(g.r.range(1, 24)), false); }},
+        {"simd_fault", [](Gen& g) { gen_vldst(g, int(g.r.range(1, 6)), true); }},
+        {"atomic", [](Gen& g) { gen_atomic(g, int(g.r.range(1, 24)), false); }},
+        {"atomic_fault", [](Gen& g) { gen_atomic(g, int(g.r.range(1, 6)), true); }},
+        {"excl", [](Gen& g) { gen_excl(g, int(g.r.range(1, 12)), false); }},
+        {"svc", [](Gen& g) { gen_svc(g, int(g.r.range(1, 16))); }},
+        {"pairs", [](Gen& g) { gen_pairs(g, int(g.r.range(1, 12))); }},
+        {"monitor", [](Gen& g) { gen_monitor(g, int(g.r.range(1, 24))); }},
+        {"spedge", [](Gen& g) { gen_spedge(g, int(g.r.range(1, 24))); }},
+        {"edgerun", [](Gen& g) { gen_edgerun(g, int(g.r.range(1, 8))); }},
+        {"pageend", [](Gen& g) { gen_pageend(g, int(g.r.range(2, 16))); }},
+    };
+    std::vector<uint32_t> map_list;
+    if (!std::strcmp(maps, "pinned") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_PINNED);
+    if (!std::strcmp(maps, "state") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_STATE);
+    Rng pool_rng(seed ^ 0x5eed);
+    Eng ref;  // the gadgets
+    int failed = 0;
+    uint64_t all_mismatch = 0;
+    for (const Cls& k : classes) {
+        if (only && std::strcmp(only, k.name) != 0) continue;
+        if (!host_linux && !std::strcmp(k.name, "svc")) continue;
+        g_cls = !std::strcmp(k.name, "sys_tpidr") ? "sys" : k.name;
+        Totals t;
+        Rng r(seed * 1000003u + uint64_t(k.name[0]) * 31 + std::strlen(k.name) + 11);
+        Rng mem_rng(seed * 77 + 3);
+        Rng pick(seed * 13 + 9);
+        for (uint64_t c = 0; c < ncases; ++c) {
+            Gen g(r);
+            k.gen(g);
+            const size_t end = emit_case(g.c, pool_rng);
+            const uint64_t seq_pc = reinterpret_cast<uint64_t>(g_code) + kSeqOff;
+            const uint64_t end_pc = reinterpret_cast<uint64_t>(g_code) + end;
+            std::vector<uint8_t> mem0(kWin);
+            for (size_t i = 0; i < kWin; i += 8) {
+                const uint64_t v = mem_rng.next();
+                std::memcpy(mem0.data() + i, &v, 8);
+            }
+            van_cpu_state init;
+            van_cpu_state_init(&init);
+            for (int i = 0; i < 31; ++i) init.x[i] = g.c.init.x[i];
+            init.sp = g.c.init.sp;
+            init.pc = seq_pc;
+            init.pstate = g.c.init.nzcv;
+            init.fpcr = uint32_t(g.c.init.fpcr);
+            init.fpsr = uint32_t(g.c.init.fpsr);
+            init.tpidr_el0 = g.c.init.tpidr;
+            init.tpidrro_el0 = mrs_tpidrro();
+            std::memcpy(init.v, g.c.init.v, sizeof init.v);
+            ++t.cases;
+            if (only_case && c + 1 != only_case) continue;
+            g_dump = only_case && std::getenv("VAN_UNIT_DUMP");
+            for (uint32_t map : map_list) {
+                Eng u;
+                if (!make_units(u, map, seq_pc, end_pc, t)) {
+                    std::fprintf(stderr, "GENERATION OR REGISTRATION FAILED [%s] case %" PRIu64 " map %u\n", k.name,
+                                 c + 1, map);
+                    dump(g.c, end);
+                    failed = 1;
+                    continue;
+                }
+                // starting words: the start and covered words of the sequence
+                std::vector<uint64_t> starts{seq_pc};
+                std::vector<uint64_t> cov;
+                for (uint64_t p = seq_pc + 4; p < end_pc; p += 4) {
+                    auto it = u.page_unit.find(p & ~0xfffull);
+                    if (it != u.page_unit.end() && van_codegen_word_state(it->second, uint32_t((p & 0xfff) / 4)) == 2)
+                        cov.push_back(p);
+                }
+                if (cov.size() <= 12) {
+                    starts.insert(starts.end(), cov.begin(), cov.end());
+                } else {
+                    for (int s = 0; s < 6; ++s) starts.push_back(cov[pick.below(cov.size())]);
+                }
+                for (size_t si = 0; si < starts.size(); ++si) {
+                    van_cpu_state s0 = init;
+                    s0.pc = starts[si];
+                    van_stats before{};
+                    van_cpu_get_stats(ref.cpu, &before);
+                    std::set<uint64_t> pages;
+                    g_pages = si == 0 ? &pages : nullptr;
+                    Outcome a;
+                    if (sigsetjmp(g_jb_engine, 1) == 0) {
+                        g_in_engine = 1;
+                        a = run(ref, s0, mem0, 0);
+                        g_in_engine = 0;
+                    } else {
+                        std::fprintf(stderr, "GADGET SIGNAL %d [%s] case %" PRIu64 "\n", int(g_engine_sig), k.name, c + 1);
+                        return 1;
+                    }
+                    g_pages = nullptr;
+                    van_stats after{};
+                    van_cpu_get_stats(ref.cpu, &after);
+                    if (!a.finished) {
+                        ++t.skipped;
+                        continue;
+                    }
+                    // the runs of this start: warm; sliced (short cases); each data page refused
+                    struct Var {
+                        uint64_t slice, deny;
+                    };
+                    std::vector<Var> vars{{0, 0}, {kUnlimited, 0}};
+                    if ((si == 0 || si == 1) && after.insns_entered - before.insns_entered < kSlicedMaxInsns)
+                        vars.push_back({1 + pick.below(16), 0});
+                    if (si == 0) {
+                        int n = 0;
+                        for (uint64_t p : pages)
+                            if (n++ < 3) vars.push_back({0, p});
+                    }
+                    for (const Var& v : vars) {
+                        Outcome want = a;
+                        if (v.deny) {
+                            g_deny = v.deny;
+                            want = run(ref, s0, mem0, 0);
+                            g_deny = 0;
+                            if (!want.finished) continue;
+                        }
+                        g_deny = v.deny;
+                        Outcome b;
+                        van_stats ub{}, ua{};
+                        van_cpu_get_stats(u.cpu, &ub);
+                        if (sigsetjmp(g_jb_engine, 1) == 0) {
+                            g_in_engine = 1;
+                            b = run(u, s0, mem0, v.slice);
+                            g_in_engine = 0;
+                        } else {
+                            g_deny = 0;
+                            std::fprintf(stderr, "UNIT SIGNAL %d [%s] case %" PRIu64 " map %u start +0x%" PRIx64
+                                         " slice %" PRIu64 " deny %" PRIx64 " at host pc %" PRIx64 " (seed %" PRIu64 ")\n",
+                                         int(g_engine_sig), k.name, c + 1, map, starts[si] - seq_pc, v.slice, v.deny,
+                                         uint64_t(g_engine_sig_pc), seed);
+                            dump(g.c, end);
+                            return 1;
+                        }
+                        g_deny = 0;
+                        van_cpu_get_stats(u.cpu, &ua);
+                        van_stats d{};
+                        d.rgn_enters = ua.rgn_enters - ub.rgn_enters;
+                        d.rgn_exits = ua.rgn_exits - ub.rgn_exits;
+                        d.rgn_steps = ua.rgn_steps - ub.rgn_steps;
+                        d.rgn_polls = ua.rgn_polls - ub.rgn_polls;
+                        d.rgn_indirect = ua.rgn_indirect - ub.rgn_indirect;
+                        d.rgn_syscalls = ua.rgn_syscalls - ub.rgn_syscalls;
+                        d.rgn_resolves = ua.rgn_resolves - ub.rgn_resolves;
+                        d.rgn_fills = ua.rgn_fills - ub.rgn_fills;
+                        d.rgn_frames_matched = ua.rgn_frames_matched - ub.rgn_frames_matched;
+                        t.add(d);
+                        ++t.runs;
+                        // the case's end is one step (its last word is not covered)
+                        if (!std::strcmp(k.name, "edgerun") && !v.deny && d.rgn_steps > 1) {
+                            ++t.mismatches;
+                            std::fprintf(stderr, "STEP [edgerun] case %" PRIu64 " map %u start +0x%" PRIx64
+                                         " slice %" PRIu64 ": %" PRIu64 " steps with every page mapped\n", c + 1, map,
+                                         starts[si] - seq_pc, v.slice, d.rgn_steps);
+                        }
+                        const std::string why = compare(want, b);
+                        if (!why.empty()) {
+                            ++t.mismatches;
+                            if (t.mismatches <= 5 || verbose) {
+                                std::fprintf(stderr, "MISMATCH [%s] case %" PRIu64 " map %u start +0x%" PRIx64
+                                             " slice %" PRIu64 " deny %" PRIx64 " (seed %" PRIu64 "): %s\n", k.name, c + 1,
+                                             map, starts[si] - seq_pc, v.slice, v.deny, seed, why.c_str());
+                                std::fprintf(stderr, "  sp %" PRIx64 " window %p\n", s0.sp, static_cast<void*>(g_win));
+                                dump(g.c, end);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        std::printf("%-12s cases %5" PRIu64 " runs %7" PRIu64 " skipped %4" PRIu64 " units %5" PRIu64
+                    " covered %5.1f%% enters %7" PRIu64 " exits %6" PRIu64 " steps %6" PRIu64 " polls %6" PRIu64
+                    " fills %6" PRIu64 " mismatches %" PRIu64 "\n",
+                    k.name, t.cases, t.runs, t.skipped, t.units,
+                    t.reached ? 100.0 * double(t.covered) / double(t.reached) : 0.0, t.st.rgn_enters,
+                    t.st.rgn_exits, t.st.rgn_steps, t.st.rgn_polls, t.st.rgn_fills, t.mismatches);
+        all_mismatch += t.mismatches;
+        if (t.mismatches || t.gen_errors) failed = 1;
+        if (t.units && t.cases >= 20 && t.st.rgn_enters == 0) {
+            std::fprintf(stderr, "%s: unit code never entered\n", k.name);
+            failed = 1;
+        }
+    }
+    std::printf("engine-unit-diff: %s (%" PRIu64 " mismatches)\n", failed ? "FAILED" : "ok", all_mismatch);
+    return failed;
+}

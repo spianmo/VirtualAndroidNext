@@ -287,9 +287,30 @@ if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios|ios-simulator)$
     add_library(van_kernel_host STATIC src/kernel_host.cpp ${kernel_host_platform} src/call_on_stack.S)
     target_link_libraries(van_kernel_host PUBLIC van_kernel_image van_runtime van_engine van_hotset Threads::Threads
         ${CMAKE_DL_LIBS})
+    # the Mac and Linux units tier (engine_units; development and measurement, never iOS)
+    if(VAN_PLATFORM MATCHES "^(linux|macos)$" AND TARGET van_codegen)
+        target_sources(van_kernel_host PRIVATE src/units_tier.cpp)
+        target_link_libraries(van_kernel_host PUBLIC van_codegen)
+        target_compile_definitions(van_kernel_host PRIVATE VAN_UNITS_TIER=1)
+    endif()
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 
+
+    # the in-process guest's native-code pipeline (README.md, Native code):
+    # the profile of the kernel host's samples, units from van_codegen, packs
+    # from van_pack, their store, signature and loading; for libvan_vm (and
+    # its tests on every host: Linux makes packs but loads none)
+    if(TARGET van_codegen AND TARGET van_pack)
+        add_library(van_runtime_native STATIC src/native_code.cpp src/native_packs.cpp src/native_profile.cpp
+            src/native_store.cpp)
+        target_link_libraries(van_runtime_native PUBLIC van_runtime van_engine van_codegen van_pack
+            Threads::Threads ${CMAKE_DL_LIBS})
+        van_target_defaults(van_runtime_native NO_EXCEPTIONS)
+        # NativeCode's type information where its key function is: libvan_vm
+        # and the tests (with RTTI) reference it under UBSan's vptr checks
+        target_compile_options(van_runtime_native PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
+    endif()
 endif()
 if(TARGET van_kernel_host AND van_kernel_launchers)
     # The launcher; an extension is linked whole (its van_runtime_extensions()
@@ -341,14 +362,15 @@ if(TARGET van_kernel_host AND van_kernel_launchers)
 endif()
 if(TARGET van_kernel_host)
     # libvan_vm: the in-process guest of an application (include/van/vm.h;
-    # README.md, The in-process guest), exporting only van_vm_*; macOS
-    # (libvan_vm.dylib), iOS and the iOS Simulator (VanVM.framework)
+    # README.md, The in-process guest), exporting only van_vm_* and pack's
+    # van_pack_*; macOS (libvan_vm.dylib), iOS and the iOS Simulator
+    # (VanVM.framework)
     if(TARGET van_runtime_android AND VAN_PLATFORM MATCHES "^(macos|ios|ios-simulator)$")
         add_library(van_vm SHARED src/vm.cpp src/vm_files.cpp)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
         target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance van_runtime_adb_network
-            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+            van_runtime_native "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
         # the network of van_vm_host.network (the Wi-Fi's uplink); without
         # libslirp the build refuses it
         if(TARGET van_runtime_net_slirp)
@@ -357,6 +379,12 @@ if(TARGET van_kernel_host)
         endif()
         target_link_options(van_vm PRIVATE
             "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/src/van_vm.exp")
+        # pack's C API (pack/include/van/pack.h) for the application's
+        # native-code packs: the probe today, the signing callback's packs next
+        if(TARGET van_pack)
+            target_link_libraries(van_vm PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_pack>")
+            target_link_options(van_vm PRIVATE "LINKER:-exported_symbol,_van_pack_*")
+        endif()
         set_target_properties(van_vm PROPERTIES
             CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
             INSTALL_NAME_DIR "@rpath"
@@ -626,6 +654,21 @@ endif()
 
 # The in-process guest's host peripherals (src/vm_host.h): van_vm_host by
 # its size and version, the battery, a camera's latest frame
+# the native-code pipeline without a kernel (README.md, Native code): every
+# host the profile, the pack directory and the fingerprint; macOS on arm64
+# the whole path on an engine of its own (packs made, signed, loaded, run)
+if(TARGET van_runtime_native)
+    add_executable(van-runtime-test-native tests/test_native.cpp)
+    target_link_libraries(van-runtime-test-native PRIVATE van_runtime_native)
+    target_include_directories(van-runtime-test-native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(van-runtime-test-native PRIVATE VAN_PACK_DATA_DIR="${PROJECT_SOURCE_DIR}/pack/data")
+    if(APPLE)
+        target_link_libraries(van-runtime-test-native PRIVATE "-framework Security" "-framework CoreFoundation")
+    endif()
+    van_target_defaults(van-runtime-test-native)
+    van_add_test(NAME runtime-native SUITE unit COMMAND van-runtime-test-native)
+endif()
+
 add_executable(van-runtime-test-vm-host tests/test_vm_host.cpp)
 target_link_libraries(van-runtime-test-vm-host PRIVATE van_runtime)
 target_include_directories(van-runtime-test-vm-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -1122,6 +1165,17 @@ if(TARGET van_vm AND TARGET van_kernel_package AND TARGET vanimg AND TARGET van_
         ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
             --webview
+        REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
+        RESOURCE_LOCK van-mac-gpu)
+    # native code (README.md, Native code): the running guest profiled, a
+    # pack of its hot pages generated, signed ad hoc, loaded and its units
+    # entered with the guest healthy; the next start registers it again,
+    # the next launch (a new process) loads it from disk; off and forget
+    van_add_python_test(NAME runtime-vm-darwin-native SUITE integration TIMEOUT 3600
+        SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/tests/vm/vm-test.py"
+        ARGS --probe "$<TARGET_FILE:van-vm-probe>" --kernel "$<TARGET_FILE:van_kernel_package>"
+            --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+            --native
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
         RESOURCE_LOCK van-mac-gpu)
 endif()

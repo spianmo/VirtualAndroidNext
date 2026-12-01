@@ -12,6 +12,10 @@
    - the FP/SIMD stub table holds one `<instruction>; ret` pair per stub,
      names no general register but x9 (data) and x12 (address), and only
      the stubs of flag-writing forms write NZCV.
+3. In the disassembly of the hand-written native units (--units, the
+   region tests' rgn_units.S): no x18, and neither the host SP nor x29
+   (region code keeps nothing on the host stack and never writes the frame
+   pointer).
 """
 from __future__ import annotations
 
@@ -67,11 +71,12 @@ def main() -> int:
     ap.add_argument("--generator", type=Path, required=True)
     ap.add_argument("--objdump", required=True)
     ap.add_argument("--object", required=True)
+    ap.add_argument("--units", help="object of hand-written native units to check as region code")
     args = ap.parse_args()
 
     gen = load_generator(args.generator)
     bank, tail = gen.build()
-    errors = gen.check(bank, tail)
+    errors = gen.check(bank, tail) + gen.check_map() + gen.check_region(tail)
     flag_gadgets = {name for name, _, sets in bank.gadgets if sets}
     all_gadgets = {name for name, _, _ in bank.gadgets}
 
@@ -132,9 +137,22 @@ def main() -> int:
             errors.append(f"stub {i}: {mnem} writes NZCV but its form is not flag-writing")
     if seen != len(all_gadgets):
         errors.append(f"disassembly shows {seen} gadgets, the generator made {len(all_gadgets)}")
+    units = 0
+    if args.units:
+        for sym, insns in disassemble(args.objdump, args.units).items():
+            for mnem, ops in insns:
+                units += 1
+                toks = set(re.findall(r"[a-z0-9]+", ops))
+                if REG18.search(ops):
+                    errors.append(f"units {sym}: names x18: {mnem} {ops}")
+                if "sp" in toks or "wsp" in toks or "x29" in toks or "w29" in toks:
+                    errors.append(f"units {sym}: touches the host sp/x29: {mnem} {ops}")
+        if units == 0:
+            errors.append("units: no instructions disassembled")
     for e in errors:
         print(e, file=sys.stderr)
-    print(f"{seen} gadgets and {len(table) // 2} stubs checked, {len(errors)} problems")
+    print(f"{seen} gadgets, {len(table) // 2} stubs and {units} unit instructions checked, "
+          f"{len(errors)} problems")
     return 1 if errors else 0
 
 

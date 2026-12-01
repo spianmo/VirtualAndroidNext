@@ -18,6 +18,7 @@
 #include "van/cpu_profile.h"
 #include "van/engine.h"
 #include "van_offsets.h"
+#include "van_unit_abi.h"
 
 struct van_aspace;
 struct van_engine;
@@ -34,6 +35,28 @@ extern "C" {
 #undef VAN_G
 // Enters the stream at (gadget, *op); returns a VAN_VC_EXIT_* or VAN_EXIT_* code.
 uint32_t van_enter(VcpuAsm* vcpu, van_cpu_state* st, const void* gadget, const uint64_t* op);
+// Region tails and trampolines unit code reaches through VcpuAsm::rh
+// (gen_gadgets.py rgn_tails; _p pinned map, _s state map).
+void van_rgn_exit_p(void);
+void van_rgn_step_p(void);
+void van_rgn_poll_p(void);
+void van_rgn_insn_p(void);
+void van_rgn_indirect_p(void);
+void van_rgn_link_gadgets_p(void);
+void van_rgn_exit_s(void);
+void van_rgn_step_s(void);
+void van_rgn_poll_s(void);
+void van_rgn_insn_s(void);
+void van_rgn_indirect_s(void);
+void van_rgn_link_gadgets_s(void);
+// Entry of the record of an uncovered indirect target (x27 = the target).
+void van_rgn_gadget_target_p(void);
+void van_rgn_gadget_target_s(void);
+void van_rgn_fill(void);
+void van_rgn_spw(void);
+void van_rgn_resolve(void);
+void van_rgn_link_resolve(void);
+void van_rgn_ring_empty(void);
 // Slow paths called from gadgets (cursor = x21, block = x27).
 uint32_t van_h_mem(VcpuAsm* vcpu, uint64_t va, uint64_t op, uint32_t desc,
                    const uint64_t* cursor, const uint64_t* block);
@@ -52,6 +75,11 @@ uint64_t van_h_addr(VcpuAsm* vcpu, uint64_t va, uint64_t op, uint32_t desc,
                     const uint64_t* cursor, const uint64_t* block);
 void van_h_commit(VcpuAsm* vcpu);
 void van_fp_stubs(void);
+// Region helpers the trampolines call (region.cc; engine/README.md, Native units).
+uint64_t van_rgn_fill_c(VcpuAsm* vcpu, uint64_t va, uint64_t desc);
+uint64_t van_rgn_spw_c(VcpuAsm* vcpu, uint64_t va, uint64_t desc);
+const struct RgnRec* van_rgn_resolve_c(VcpuAsm* vcpu, uint64_t target, uint64_t icslot, struct Binding* cur);
+const uint64_t* van_rgn_link_resolve_c(VcpuAsm* vcpu, struct Binding* owner, uint64_t* slot);
 }
 
 enum Gid : uint16_t {
@@ -76,7 +104,9 @@ inline uint32_t wsp(uint32_t n) { return n; }                         // write, 
 
 constexpr uint64_t kTagMask = 0x00ffffffffffffffull;
 constexpr uint64_t kPageMask = ~uint64_t(VAN_GUEST_PAGE_SIZE - 1);
-constexpr uint64_t kInvalidTag = 1;
+// Fails the gadgets' exact tag compare and the region probe's
+// ((va - tag) + size - 1) >> 12 == 0 for every untagged va.
+constexpr uint64_t kInvalidTag = VAN_RGN_TLB_INVALID;
 
 // ---- TLB, links, call records -------------------------------------------------
 struct TlbEntry {
@@ -85,17 +115,18 @@ struct TlbEntry {
 };
 static_assert(sizeof(TlbEntry) == 16);
 
+struct Binding;
 struct alignas(16) Link {
     const void* gadget;    // first gadget of the target, or van_g_unresolved
     const uint64_t* op;    // &target stream[0].op, or &self
     uint64_t target_pc;
     Link* self;
     uint64_t ninsn;        // target block's instruction count (budget)
-    Block* owner;          // block whose stream refers to this link (null: sentinel)
+    Block* owner;          // block whose stream refers to this link (null: sentinel or a binding's)
     Block* target;         // resolved target, or null
     Link* in_prev;         // target's incoming list
     Link* in_next;
-    uint64_t reserved;
+    uint64_t bmode;        // exit link of a binding: the binding | the target's key mode; else 0
 };
 static_assert(sizeof(Link) == VAN_LK_SIZE);
 static_assert(offsetof(Link, gadget) == VAN_LK_GADGET);
@@ -127,8 +158,27 @@ struct PcLink {  // return ring and indirect table entries
 };
 static_assert(sizeof(PcLink) == 16);
 
+// Key modes of blocks (the cache key is pc | mode).
+constexpr uint64_t kModeStep = 1;  // one-instruction blocks for van_run_step
+constexpr uint64_t kModeExit = 2;  // exit blocks of native units: never a head, end before a covered word
+inline Binding* link_binding(const Link* l) { return reinterpret_cast<Binding*>(l->bmode & ~uint64_t(63)); }
+inline uint64_t link_mode(const Link* l) { return l->bmode & 3; }
+
 // ---- per-vCPU block read by the gadgets (x25) -------------------------------------
-struct VcpuAsm {
+// Region return ring entry (native units; engine/README.md, Native units).
+struct RgnRingEntry {
+    uint64_t pc;          // guest return pc (canonical), or VAN_RGN_NO_PC
+    const void* host;     // host return address in unit code
+    void* binding;        // the caller's binding
+    uint64_t reserved;
+};
+static_assert(sizeof(RgnRingEntry) == VAN_RGN_RR_SIZE);
+static_assert(offsetof(RgnRingEntry, pc) == VAN_RGN_RR_PC);
+static_assert(offsetof(RgnRingEntry, host) == VAN_RGN_RR_HOST);
+static_assert(offsetof(RgnRingEntry, binding) == VAN_RGN_RR_BINDING);
+
+// The 1 KiB alignment is the region ring's: its top pointer wraps inside it.
+struct alignas(1024) VcpuAsm {
     uint32_t pending;           // atomic (VAN_PENDING_*)
     uint32_t ring_top;
     TlbEntry* rtlb;
@@ -142,8 +192,26 @@ struct VcpuAsm {
     uint64_t nzcv_spill;
     van_cpu_state* state;
     const van_precompiled_env* pre_env;  // argument of precompiled code
-    uint64_t reserved[4];
+    uint64_t spw_va;            // region SP window: untagged page VA, or VAN_RGN_TLB_INVALID
+    uint64_t spw_addend;
+    uint64_t reserved[2];
     PcLink ring[VAN_RING_ENTRIES];
+    // Region area (native units): read and written by region code and its
+    // tails. Unused until units are registered.
+    uint64_t rgn_spill[16];     // trampolines: host x0-x15
+    RgnRingEntry* rr_top;       // the region ring's current top entry
+    const void* ntab;           // native target table of the selected address space
+    uint64_t rgn_lr;            // trampolines: saved x30, x16, x17
+    uint64_t rgn_x16;
+    uint64_t rgn_x17;
+    uint32_t rgn_flags;         // bit 0: guest V registers live in host registers (phase 2)
+    uint32_t rgn_reserved0;
+    uint64_t rgn_reserved1[10];
+    uint64_t rgn_stat[VAN_RGN_STATS];
+    uint64_t rgn_reserved2[8];
+    const void* rh[VAN_RGN_RH_COUNT];  // tails unit code branches to (VAN_RGN_RH_*)
+    uint64_t rgn_reserved3[16];
+    RgnRingEntry rr[VAN_RGN_RR_ENTRIES];
 };
 static_assert(offsetof(VcpuAsm, pending) == VAN_VC_PENDING);
 static_assert(offsetof(VcpuAsm, ring_top) == VAN_VC_RING_TOP);
@@ -159,6 +227,18 @@ static_assert(offsetof(VcpuAsm, nzcv_spill) == VAN_VC_NZCV_SPILL);
 static_assert(offsetof(VcpuAsm, state) == VAN_VC_STATE);
 static_assert(offsetof(VcpuAsm, pre_env) == VAN_VC_PRE_ENV);
 static_assert(offsetof(VcpuAsm, ring) == VAN_VC_RING);
+static_assert(offsetof(VcpuAsm, spw_va) == VAN_RGN_VC_SPW_VA);
+static_assert(offsetof(VcpuAsm, spw_addend) == VAN_RGN_VC_SPW_ADDEND);
+static_assert(offsetof(VcpuAsm, rgn_spill) == VAN_RGN_VC_RGN_SPILL);
+static_assert(offsetof(VcpuAsm, rr_top) == VAN_RGN_VC_RR_TOP);
+static_assert(offsetof(VcpuAsm, ntab) == VAN_RGN_VC_NTAB);
+static_assert(offsetof(VcpuAsm, rgn_lr) == VAN_RGN_VC_RGN_LR);
+static_assert(offsetof(VcpuAsm, rgn_x16) == VAN_RGN_VC_RGN_X16);
+static_assert(offsetof(VcpuAsm, rgn_x17) == VAN_RGN_VC_RGN_X17);
+static_assert(offsetof(VcpuAsm, rgn_flags) == VAN_RGN_VC_RGN_FLAGS);
+static_assert(offsetof(VcpuAsm, rgn_stat) == VAN_RGN_VC_RGN_STAT);
+static_assert(offsetof(VcpuAsm, rh) == VAN_RGN_VC_RH);
+static_assert(offsetof(VcpuAsm, rr) == VAN_RGN_VC_RR);
 static_assert(sizeof(VcpuAsm) == VAN_VC_ASM_SIZE);
 
 // ---- profile and precompiled code ------------------------------------------------
@@ -192,6 +272,8 @@ struct FileRange {
 };
 
 uint64_t code_hash(const uint32_t* words, size_t n);
+// SHA-256 (FIPS 180-4) of n bytes (region.cc; van_unit_digest is its first 16 bytes).
+void sha256(const void* data, size_t n, uint8_t out[32]);
 
 // What a new block starts with: its profile counter and its precompiled
 // entry (block_head looks both up for the block's words; takes aux_mu).
@@ -221,9 +303,10 @@ struct RelFix {
 
 // One allocation per block: [Block][pad][Block*][stream][records][exits]
 // [slot_start][relocations].
+struct UnitRec;
 struct Block {
     uint64_t pc = 0;
-    uint64_t key = 0;            // cache key: pc | mode (1 = single-step block)
+    uint64_t key = 0;            // cache key: pc | mode (kModeStep, kModeExit)
     uint32_t ninsn = 0;
     bool dead = false;           // killed (or never cached); freed after a grace period
     bool verify = false;         // TLB flushed: check the page's mapping before entering
@@ -250,6 +333,13 @@ struct Block {
     uint32_t nrecs = 0, nfixes = 0;
     const PreReg* pre = nullptr;  // registration whose code the block enters (null: none)
     uint64_t pre_gen = 0;         // van_engine::pre_gen when that registration was looked up
+    // Native units: a head block (rgn_enter) enters rgn_unit through its
+    // binding, held at stream word rgn_word (bound at publication, mutex held).
+    const UnitRec* rgn_unit = nullptr;
+    Binding* rgn = nullptr;
+    uint32_t rgn_word = 0;
+    uint32_t rgn_idx = 0;         // its index in the binding's head list
+    uint64_t rgn_gen = 0;         // van_engine::rgn_gen when the frame's unit was looked up
 };
 
 // The keys of the block maps: a space's blocks by cache key, the copy
@@ -478,6 +568,7 @@ struct Tx {
     uint64_t start_pc = 0;
     const uint8_t* page = nullptr;  // host address of the code page
     uint32_t max_insns = 0;
+    const uint16_t* stop = nullptr;  // exit block: the unit's entries (the block ends before one)
 
     uint64_t pc = 0;   // current instruction
     uint32_t idx = 0;  // its index in the block
@@ -559,8 +650,11 @@ struct Tx {
 // max_insns 0 selects the engine's max_block_insns. A block with a head
 // (every block but single-step ones) starts with the profile counter and the
 // precompiled-code call when the engine has them for its words.
+// mode kModeExit makes an exit block (no head; it ends before the next
+// word of the page its unit covers); region false makes no region head.
 Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, van_exit* exit,
-                       uint32_t max_insns = 0, bool head = true, const van_page* code = nullptr);
+                       uint32_t max_insns = 0, bool head = true, const van_page* code = nullptr,
+                       uint64_t mode = 0, bool region = true);
 // A copy of the live block src for the address space as, whose PC maps the
 // same host code page (engine mutex held): the same stream with its own
 // records, unresolved links, no head of its own (src's counter and
@@ -569,18 +663,113 @@ Block* clone_block(van_aspace* as, van_cpu* c, const Block* src, uint64_t code_g
 void free_block(Block* b);
 [[noreturn]] void out_of_memory(const char* what);
 
-// Retired blocks and block map tables a vCPU frees after it drops the mutex.
+void free_binding(Binding* b);
+
+// Retired blocks, bindings and block map tables a vCPU frees after it drops
+// the mutex.
 struct Freeable {
     std::vector<Block*> blocks;
     std::vector<BlockTable*> tables;
-    bool empty() const { return blocks.empty() && tables.empty(); }
+    std::vector<Binding*> bindings;
+    bool empty() const { return blocks.empty() && tables.empty() && bindings.empty(); }
     void free_all() {
         for (Block* b : blocks) free_block(b);
         for (BlockTable* t : tables) BlockTable::destroy(t);
+        for (Binding* b : bindings) free_binding(b);
         blocks.clear();
         tables.clear();
+        bindings.clear();
     }
 };
+
+// ---- native units (region.cc) -------------------------------------------------------
+// A registered unit: the embedder's description, copied.
+struct UnitRec {
+    van_unit u{};
+    uint64_t handle = 0;
+    bool live = true;  // aux_mu
+};
+struct UnitReg {
+    uint64_t handle = 0;
+    std::vector<std::unique_ptr<UnitRec>> units;
+    bool live = true;
+};
+// The engine's per-frame record of which unit matches a host code page.
+struct FrameRec {
+    uint64_t code_gen = 0;  // the bucket's code generation the bytes were read under
+    uint64_t rgn_gen = 0;   // van_engine::rgn_gen when it was made
+    const UnitRec* unit = nullptr;
+};
+// Entry record: {native entry, binding}, immutable, owned by the binding.
+struct alignas(16) RgnRec {
+    const void* entry;
+    Binding* binding;
+};
+static_assert(sizeof(RgnRec) == VAN_RGN_REC_SIZE && offsetof(RgnRec, binding) == VAN_RGN_REC_BINDING);
+// Native target table entry {pc, record}.
+struct NtEntry {
+    uint64_t pc;
+    const RgnRec* rec;
+};
+static_assert(sizeof(NtEntry) == 16);
+struct BindingPriv;
+// A unit bound in an address space at a page (region code's x27). The
+// header is read by region code; link slots, IC slots and exit links follow.
+struct alignas(64) Binding {
+    uint64_t va;              // BND_VA: untagged page VA
+    const void* code;         // BND_CODE
+    const uint16_t* entries;  // BND_ENTRIES
+    const UnitRec* unit;      // BND_UNIT
+    BindingPriv* priv;        // engine-private (mutex)
+    uint64_t retire_gen;      // van_engine::gen when it was killed
+    uint64_t reserved[10];
+    uint64_t* slot(uint32_t k) {
+        return reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(this) + VAN_RGN_BND_SLOTS + 16 * k);
+    }
+    Link* exit(uint32_t nslots, uint32_t e) {
+        return reinterpret_cast<Link*>(reinterpret_cast<uint8_t*>(this) + VAN_RGN_BND_SLOTS + 16 * nslots +
+                                       VAN_LK_SIZE * e);
+    }
+};
+static_assert(sizeof(Binding) == VAN_RGN_BND_SLOTS);
+static_assert(offsetof(Binding, va) == VAN_RGN_BND_VA && offsetof(Binding, code) == VAN_RGN_BND_CODE);
+static_assert(offsetof(Binding, entries) == VAN_RGN_BND_ENTRIES && offsetof(Binding, unit) == VAN_RGN_BND_UNIT);
+
+// The unit matching the host code page `host` (frame cache; aux_mu inside),
+// for a translation that read the bucket's code generation code_gen; *gen
+// gets the registration generation it is valid for. Null: none.
+const UnitRec* rgn_match(van_engine* e, van_cpu* c, const void* host, uint64_t code_gen, uint64_t* gen);
+// The binding of unit u at page_va of as for frame (mutex held): found or made.
+Binding* rgn_bind(van_engine* e, van_cpu* c, van_aspace* as, uint64_t page_va, uintptr_t frame, const UnitRec* u);
+// Head block b joins / leaves its binding's head list (mutex held).
+void rgn_attach(Binding* bd, Block* b);
+void rgn_detach(Block* b);
+// Kills a binding (mutex held): its slots, the slots and table entries that
+// lead into it, its exit links and head blocks; retires it and posts the
+// internal kill bit to the vCPUs that have its space selected.
+void rgn_kill(van_engine* e, Binding* b);
+// Every binding of as whose page is in [lo, hi) (mutex held).
+void rgn_kill_range(van_engine* e, van_aspace* as, uint64_t lo, uint64_t hi);
+// The frame cache's entries of the frames in [first, last] (host page
+// addresses; aux_mu held, in the same hold as the raise of their buckets'
+// code generations, so a lookup that read a raised generation finds them gone).
+void rgn_forget_frames(van_engine* e, uintptr_t first, uintptr_t last);
+// Every binding whose frame is in [first, last] (host page addresses, mutex held).
+void rgn_kill_frames(van_engine* e, uintptr_t first, uintptr_t last);
+// The native table entry for pc, after the dispatcher entered head block b
+// in the gadget table (mutex held).
+void rgn_table_enter(van_cpu* c, Block* b, uint64_t pc);
+// The region ring emptied, its top at the first entry (the owner, or a vCPU
+// that is not running).
+void rgn_ring_clear(van_engine* e, VcpuAsm* a);
+// The SP window dropped (every flush of a bank of the vCPU, every selection).
+void rgn_spw_drop(VcpuAsm* a);
+// The engine's region state at creation, and its teardown (no vCPU or space left).
+void rgn_init(van_engine* e);
+void rgn_destroy(van_engine* e);
+bool rgn_binding_dead(const Binding* b);
+// The tails of the engine's map into a vCPU block (VAN_RGN_RH_*).
+void rgn_fill_tails(van_engine* e, VcpuAsm* a);
 
 // The engine mutex. Its critical sections are short (a publication, a kill,
 // a link patch): the dispatcher holds it once per new block, and only tries
@@ -622,7 +811,8 @@ using EngineLock = std::unique_lock<EngineMutex>;
 // target built from these sources with VAN_ENGINE_TEST_HOOKS, has the hook
 // and calls it; in van_engine VAN_TEST_POINT expands to nothing. The hook
 // runs on the vCPU's thread with no engine lock held and under the guest's
-// FPCR, like a provider call.
+// FPCR, like a provider call; kCodeKilled runs on the invalidating thread
+// with the engine mutex held and no vCPU.
 #if defined(VAN_ENGINE_TEST_HOOKS)
 enum class TestPoint : uint32_t {
     kCodeGenRead,  // translate_block: the page's code generation is read, its code not yet
@@ -632,6 +822,10 @@ enum class TestPoint : uint32_t {
     kBlockTableRead,  // select_block: the space's block table is read without the mutex, not yet probed
     kFoundUnlocked,   // enter_found: a live block found without the mutex, which it could not
                       // take, before the retire generation is read (the quiescent point)
+    kCodeKilled,      // kill_code_host: the pages' code generations are raised and their blocks
+                      // killed, their bindings not yet (va: the first host page)
+    kRgnLookedUp,     // region resolvers: the target's unit is looked up without the mutex,
+                      // not yet checked under it (va: the target)
 };
 using TestHook = void (*)(TestPoint point, van_cpu* c, uint64_t va);
 extern std::atomic<TestHook> test_hook;
@@ -730,6 +924,20 @@ struct van_engine {
     uint64_t next_pre_handle = 1;
     std::atomic<size_t> pre_live{0};  // live registrations: translation skips the lookup at 0
     std::atomic<uint64_t> pre_gen{0}; // bumped by every unregistration
+
+    // Native units (region.cc). Registrations, their index and the frame
+    // cache are under aux_mu; bindings under mu.
+    std::atomic<int> rgn_map{-1};       // VAN_UNIT_MAP_* fixed by the first registration
+    std::atomic<uint64_t> rgn_gen{0};   // bumped by every (un)registration
+    std::atomic<size_t> rgn_live{0};    // live units: translation skips the frame lookup at 0
+    std::vector<std::unique_ptr<van::UnitReg>> rgn_regs;
+    std::unordered_multimap<uint64_t, van::UnitRec*> rgn_index;  // van_code_hash of the page -> unit
+    std::unordered_map<uintptr_t, van::FrameRec> rgn_frames;     // frame cache (entries go with their frame's code)
+    uint64_t next_unit_handle = 1;
+    std::unordered_map<uintptr_t, std::vector<van::Binding*>> rgn_frame_bindings;  // frame -> bindings (mu)
+    std::vector<van::Binding*> rgn_dead;  // retired bindings, in retire order (mu)
+    van::NtEntry* rgn_empty_ntab = nullptr;  // VC_NTAB of spaces without a table
+    van::Binding rgn_dummy{};             // the binding of empty region ring entries
 };
 
 struct van_aspace {
@@ -745,6 +953,11 @@ struct van_aspace {
     uint64_t last_used = 0;                           // use_clock when last selected or left (mutex)
     bool destroying = false;                          // its blocks go with it (mutex)
     std::map<uint64_t, van::FileRange> files;         // declared file mappings by start (aux_mu)
+    std::map<uint64_t, van::Binding*> bindings;       // native units bound here, by page VA (mutex)
+    van::NtEntry* ntab = nullptr;                     // native target table (with the first binding)
+    // records {van_rgn_gadget_target_*, target} of uncovered targets of indirect
+    // branches by target (mutex); freed with the space
+    std::unordered_map<uint64_t, van::RgnRec*> rgn_gadget_recs;
 };
 
 struct van_cpu {
@@ -762,6 +975,16 @@ struct van_cpu {
     std::atomic<van_aspace*> as{nullptr};
     van_exit hexit{};  // filled by helpers for VAN_VC_EXIT_HELPER
     van_stats stats{};  // written by the owner only
+    // Native units: the owner's copy of frame-cache results (rgn_match),
+    // direct-mapped by host page, valid while the bucket's code generation
+    // and the registration generation stay.
+    struct RgnFrame {
+        uintptr_t frame = 0;
+        uint64_t code_gen = 0, rgn_gen = 0;
+        const van::UnitRec* unit = nullptr;
+    };
+    static constexpr size_t kRgnFrames = 256;
+    RgnFrame rgn_fc[kRgnFrames]{};
     van_precompiled_env pre_env{};  // TLBs and pending word for precompiled code
     std::atomic<uint64_t> blocks_invalidated{0};  // written by whoever kills blocks
     std::atomic<uint64_t> tlb_flushes{0};         // written by whoever empties a bank of it
@@ -790,6 +1013,8 @@ struct van_cpu {
     uint8_t* bounce_dst[2]{};
     uint32_t bounce_len[2]{};
     bool bounce_pending = false;
+    // A link slot's value for one transition the resolver does not patch.
+    alignas(16) uint64_t rgn_once[2]{};
 };
 
 namespace van {
@@ -810,7 +1035,25 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len);
 // (mutex held), or moves them to *out for the caller to free after it
 // drops the mutex.
 void free_dead(van_engine* e, Freeable* out = nullptr);
-void ring_clear(van_engine* e, VcpuAsm* a);  // the owner's ring, or one that is not running
+void ring_clear(van_engine* e, VcpuAsm* a);  // the owner's rings (gadget and region), or those of one not running
+// 16-byte single-copy-atomic store (FEAT_LSE2) a concurrent ldp sees whole.
+inline void store_pair(void* p, uint64_t a, uint64_t b) {
+    __asm__ volatile("dmb ishst\n\tstp %1, %2, [%0]" ::"r"(p), "r"(a), "r"(b) : "memory");
+}
+void link_reset(Link* l);
+void link_patch(Link* l, Block* t);
+// The next van_engine::gen for something retired, and the count of retired
+// things not yet freed (mutex held).
+uint64_t retire_gen_next(van_engine* e);
+void ndead_update(van_engine* e);
+// 16-byte single-copy-atomic load (FEAT_LSE2), the gadgets' read of a ring,
+// table or link entry.
+inline void load_pair(const void* p, uint64_t* a, uint64_t* b) {
+    uint64_t x, y;
+    __asm__ volatile("ldp %0, %1, [%2]" : "=r"(x), "=r"(y) : "r"(p) : "memory");
+    *a = x;
+    *b = y;
+}
 void itab_clear(van_engine* e, PcLink* itab);
 // Drops the translations whose PC is in the untagged [va, va+len) and makes
 // translations in flight transient (takes the mutex; TLBs stay).

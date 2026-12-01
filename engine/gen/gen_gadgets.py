@@ -9,6 +9,7 @@ handle symbol naming and sections.
 Outputs (into --out):
   gadgets.S          the bank: van_enter, the shared tails and every gadget
   van_offsets.h      layout constants shared by the asm and the C++ side
+  van_unit_abi.h     the region ABI of native units (register map, offsets, tails)
   gadget_list.inc    VAN_G(name) for every gadget, in bank order
   gadget_tables.inc  C++ lookup tables for the gadget families
   fp_tables.inc      FP/SIMD stub keys and per-form passthrough descriptors
@@ -69,7 +70,7 @@ VC = {  # van_cpu asm block (x25)
     "VC_WTLB": 0x10, "VC_BUDGET": 0x18, "VC_ITAB": 0x20,
     "VC_EXIT_CURSOR": 0x28, "VC_EXIT_BLOCK": 0x30, "VC_EXIT_LINK": 0x38,
     "VC_EXIT_RAW": 0x40, "VC_NZCV_SPILL": 0x48, "VC_STATE": 0x50,
-    "VC_PRE_ENV": 0x58, "VC_RING": 0x80, "VC_ASM_SIZE": 0x180,
+    "VC_PRE_ENV": 0x58, "VC_RING": 0x80, "VC_ASM_SIZE": 0x800,
 }
 LK = {  # Link record
     "LK_GADGET": 0x00, "LK_OP": 0x08, "LK_PC": 0x10, "LK_SELF": 0x18,
@@ -94,7 +95,146 @@ CODE = {  # values returned in w0 to van_enter's caller
     "VC_EXIT_HELPER": 23,  # a helper filled vcpu's exit record
     "VC_EXIT_SPALIGN": 24, # state->pc is a load/store whose SP base is misaligned
     "VC_EXIT_SPALIGN_AT": 25,  # the entry before the cursor is such a load/store
+    "VC_EXIT_RGN_STEP": 26,    # region code: run the instruction at state->pc on gadgets (exit block)
+    "VC_EXIT_RGN_POLL": 27,    # region code: pending bits or budget at a poll; state->pc = next
+    "VC_EXIT_RGN_RESOLVE": 28, # vcpu->exit_link is an unresolved exit link to an exit block (key mode 2)
 }
+
+# ---------------------------------------------------------------------------
+# Region ABI (native units, VAN_UNIT_ABI_VERSION): the register map, the
+# vCPU block's region area, bindings, the region return ring, the native
+# target table and the tails unit code reaches through the vCPU block. Written
+# to van_unit_abi.h for the engine and engine/codegen (VAN_RGN_*).
+# ---------------------------------------------------------------------------
+UNIT_ABI_VERSION = 1
+# Host register of each guest register (x0..x30, SP) inside region code with
+# the pinned map; None: the register lives in van_cpu_state. Chosen from the
+# measured register use of an API 37.0 hot set (engine/README.md, Native units).
+RGN_MAP = [0, 1, 2, 3, 4, None, None, None, 8, 9, 10, 11, None, None, None, None,
+           5, None, None, 19, 6, 21, 22, 7, 12, 13, None, None, None, 14, 15, 28]
+RGN_HOST_POOL = list(range(16)) + [19, 21, 22, 28]
+RGN = {
+    # vCPU block (x25)
+    "VC_SPW_VA": 0x060, "VC_SPW_ADDEND": 0x068, "VC_RGN_SPILL": 0x180,
+    "VC_RR_TOP": 0x200, "VC_NTAB": 0x208, "VC_RGN_LR": 0x210, "VC_RGN_X16": 0x218,
+    "VC_RGN_X17": 0x220, "VC_RGN_FLAGS": 0x228, "VC_RGN_STAT": 0x280, "VC_RH": 0x300,
+    "VC_RR": 0x400,
+    # region return ring entry {guest return pc, host return address, binding}
+    "RR_PC": 0x00, "RR_HOST": 0x08, "RR_BINDING": 0x10, "RR_SIZE": 0x20, "RR_ENTRIES": 32,
+    "RR_WRAP_BITS": 10,
+    # binding (x27): header, then link slots, IC slots and exit links
+    "BND_VA": 0x00, "BND_CODE": 0x08, "BND_ENTRIES": 0x10, "BND_UNIT": 0x18, "BND_SLOTS": 0x80,
+    "BND_ALIGN": 64, "SLOT_SIZE": 16,
+    # entry record {native entry, binding}; native target table entry {pc, record}
+    "REC_ENTRY": 0x00, "REC_BINDING": 0x08, "REC_SIZE": 16,
+    "NT_BITS": 13, "NT_ENTRIES": 8192, "NT_SHIFT": 14,
+    # limits
+    "MAX_SLOTS": 4096, "MAX_CODE": 256 * 1024, "POLL_GAP": 1024, "STATS": 8,
+    "PENDING_KILL": 0x80000000,
+    # VC_RGN_STAT counters the tails write (index)
+    "STAT_ENTERS": 0, "STAT_EXITS": 1, "STAT_STEPS": 2, "STAT_POLLS": 3, "STAT_INDIRECT": 4,
+    "STAT_INSN": 5,
+    # RH_FILL / RH_SPW descriptor: bits 7:0 size - 1, then
+    "FILL_WRITE": 0x100, "FILL_RW": 0x200,
+}
+RGN_WIDE = {  # 64-bit values
+    "NO_PC": 0x00FFFFFFFFFFFFFC,      # no BranchAddr result equals it (bit 55 set, 63:56 clear)
+    "TLB_INVALID": 0x8000000000000000,  # invalid TLB tag: fails every probe form
+}
+RH = {  # tails reached through VC_RH (index; address = VC_RH + 8 * index)
+    "RH_EXIT": 0, "RH_STEP": 1, "RH_POLL": 2, "RH_INSN": 3, "RH_FILL": 4, "RH_RESOLVE": 5,
+    "RH_INDIRECT": 6, "RH_LINK_RESOLVE": 7, "RH_LINK_GADGETS": 8, "RH_SPW": 9, "RH_COUNT": 16,
+}
+RGN_MAPS = {"PINNED": 0, "STATE": 1}  # VAN_UNIT_MAP_*
+
+
+def code_hash(words: list[int]) -> int:
+    """van_code_hash (engine/README.md, Code identity)."""
+    m = (1 << 64) - 1
+
+    def rotl(x: int, r: int) -> int:
+        return ((x << r) | (x >> (64 - r))) & m
+    n = len(words)
+    h = 0x56414E434F444531 ^ ((n * 0x9E3779B97F4A7C15) & m)
+    for w in words:
+        k = rotl((w * 0x87C37B91114253D5) & m, 31) * 0x4CF5AD432745937F & m
+        h = (rotl(h ^ k, 27) * 5 + 0x52DCE729) & m
+    h ^= n
+    h ^= h >> 33
+    h = h * 0xFF51AFD7ED558CCD & m
+    h ^= h >> 33
+    h = h * 0xC4CEB9FE1A85EC53 & m
+    h ^= h >> 33
+    return h
+
+
+def map_words(regmap: list) -> list[int]:
+    return [UNIT_ABI_VERSION] + [0xFF if h is None else h for h in regmap]
+
+
+def map_hashes() -> dict[str, int]:
+    return {"PINNED": code_hash(map_words(RGN_MAP)), "STATE": code_hash(map_words([None] * 32))}
+
+
+def check_map() -> list[str]:
+    errors = []
+    hosts = [h for h in RGN_MAP if h is not None]
+    if len(RGN_MAP) != 32:
+        errors.append("RGN_MAP: 32 entries (x0..x30, SP) expected")
+    if len(hosts) != 20 or sorted(hosts) != sorted(RGN_HOST_POOL):
+        errors.append(f"RGN_MAP: the 20 pinned registers must use each pool host once: {sorted(hosts)}")
+    if RGN_MAP[31] is None:
+        errors.append("RGN_MAP: SP must be pinned")
+    if 18 in hosts or 18 in RGN_HOST_POOL:
+        errors.append("RGN_MAP: host x18 is never named")
+    if RGN["VC_RR"] % (1 << RGN["RR_WRAP_BITS"]) or \
+            RGN["RR_ENTRIES"] * RGN["RR_SIZE"] != 1 << RGN["RR_WRAP_BITS"]:
+        errors.append("region ring: 1 KiB, aligned to its size")
+    if RGN["VC_RR"] + RGN["RR_ENTRIES"] * RGN["RR_SIZE"] != VC["VC_ASM_SIZE"]:
+        errors.append("region ring: ends the vCPU block")
+    if RGN["VC_SPW_VA"] + 8 != RGN["VC_SPW_ADDEND"] or RGN["VC_SPW_VA"] > 504:
+        errors.append("SP window: one ldp from x25")
+    if RGN["VC_RGN_SPILL"] + 8 * 16 - 16 > 504:
+        errors.append("spill area: stp from x25")
+    if RGN["VC_RH"] + 8 * RH["RH_COUNT"] > RGN["VC_RR"]:
+        errors.append("tail table overlaps the ring")
+    return errors
+
+
+def unit_abi_header() -> list[str]:
+    hdr = ["/* SPDX-License-Identifier: GPL-2.0-or-later */",
+           "/* Generated by engine/gen/gen_gadgets.py. Do not edit. */",
+           "/* Region ABI of native units (engine/README.md, Native units). */",
+           "#pragma once", "",
+           "#include \"van_offsets.h\"  /* VAN_LK_SIZE, VAN_VC_*, VAN_ST_* */", "",
+           f"#define VAN_RGN_ABI_VERSION {UNIT_ABI_VERSION}", ""]
+    names = [f"X{i}" for i in range(31)] + ["SP"]
+    hdr += ["/* host register of each guest register with the pinned map; 0xff: in van_cpu_state */"]
+    hdr += [f"#define VAN_RGN_HOST_{n} 0x{0xFF if h is None else h:x}" for n, h in zip(names, RGN_MAP)]
+    hdr += ["#define VAN_RGN_MAP_INIT {" + ", ".join(
+        "0xff" if h is None else str(h) for h in RGN_MAP) + "}", ""]
+    hdr += ["/* assembler names of the pinned registers' hosts (hand-written units) */"]
+    for n, h in zip(names, RGN_MAP):
+        if h is not None:
+            hdr.append(f"#define VAN_RGN_REG_{n} x{h}")
+            hdr.append(f"#define VAN_RGN_REG_{'W' + n[1:] if n != 'SP' else 'WSP'} w{h}")
+    hdr.append("")
+    for k, v in RGN_MAPS.items():
+        hdr.append(f"#define VAN_RGN_MAP_{k} {v}")
+    for k, v in map_hashes().items():
+        hdr.append(f"#define VAN_RGN_MAP_HASH_{k} 0x{v:016x}ull")
+    hdr.append("")
+    hdr += [f"#define VAN_RGN_{k} 0x{v:x}" for k, v in RGN.items()]
+    hdr += [f"#define VAN_RGN_{k} 0x{v:016x}ull" for k, v in RGN_WIDE.items()]
+    hdr += [f"#define VAN_RGN_{k} {v}" for k, v in RH.items()]
+    hdr += ["",
+            "/* binding offsets of link slot k, IC slot j and exit link e */",
+            "#define VAN_RGN_BND_LINK(k) (VAN_RGN_BND_SLOTS + VAN_RGN_SLOT_SIZE * (k))",
+            "#define VAN_RGN_BND_IC(nlinks, j) (VAN_RGN_BND_SLOTS + VAN_RGN_SLOT_SIZE * ((nlinks) + (j)))",
+            "#define VAN_RGN_BND_EXIT(nlinks, nics, e) \\",
+            "    (VAN_RGN_BND_SLOTS + VAN_RGN_SLOT_SIZE * ((nlinks) + (nics)) + VAN_LK_SIZE * (e))",
+            "#define VAN_RGN_BND_SIZE(nlinks, nics, nexits) VAN_RGN_BND_EXIT(nlinks, nics, nexits)"]
+    return hdr
 DESC = {  # slow-path access descriptors (van_h_mem)
     "D_SIZE_MASK": 0x7, "D_SIGNED": 0x8, "D_DEST64": 0x10, "D_STORE": 0x20,
     "D_PAIR": 0x40, "D_WB_PRE": 0x80, "D_WB_POST": 0x100,
@@ -308,6 +448,7 @@ class Bank:
         self.pending_fwd: list = []
         self.forwards: list[tuple[str, str, int]] = []  # (gadget, forward variant, source byte)
         self.pairs: list[tuple[str, str, str]] = []  # (first, second, pair gadget)
+        self.late: set[str] = set()  # gadgets emitted after the stub table (region heads)
 
     def add(self, name: str, lines: list[str], sets_flags: bool = False) -> str:
         if name in self.names:
@@ -1929,6 +2070,151 @@ def gen_block_head(b: Bank) -> None:
         "b S(van_indirect)"], True)
 
 
+# ---------------------------------------------------------------------------
+# Region runtime (native units, engine/README.md "Native units"): the head
+# gadgets that enter a unit, and the tails and trampolines unit code reaches
+# through the vCPU block's VC_RH table. Emitted after the stub table, so the
+# existing bank keeps its layout.
+# ---------------------------------------------------------------------------
+
+def rgn_moves(op: str) -> list[str]:
+    """Loads (op 'ld') or stores ('st') of the pinned map's guest registers
+    between their hosts and van_cpu_state, ldp/stp for adjacent slots."""
+    regs = [(g, h) for g, h in enumerate(RGN_MAP) if h is not None]
+    out, i = [], 0
+    while i < len(regs):
+        g, h = regs[i]
+        if i + 1 < len(regs) and regs[i + 1][0] == g + 1:
+            out.append(f"{op}p x{h}, x{regs[i + 1][1]}, [x20, #0x{8 * g:x}]")
+            i += 2
+        else:
+            out.append(f"{op}r x{h}, [x20, #0x{8 * g:x}]")
+            i += 1
+    return out
+
+
+def rgn_stat(k: str) -> list[str]:
+    off = RGN["VC_RGN_STAT"] + 8 * RGN[f"STAT_{k}"]
+    return [f"ldr x10, [x25, #{off}]", "add x10, x10, #1", f"str x10, [x25, #{off}]"]
+
+
+def gen_region(b: Bank) -> None:
+    # Head of a block whose first instruction a unit covers (after count):
+    # op = native entry; data = {binding, the block's charge}. Refunds the
+    # charge (region code charges what it runs), loads the pinned registers
+    # (pinned map) and branches into the unit; nothing of the block follows.
+    stat = [f"ldr x9, [x25, #{RGN['VC_RGN_STAT'] + 8 * RGN['STAT_ENTERS']}]", "add x9, x9, #1",
+            f"str x9, [x25, #{RGN['VC_RGN_STAT'] + 8 * RGN['STAT_ENTERS']}]"]
+    head = ["ldp x27, x9, [x21]", "add x26, x26, x9"] + stat + ["mov x16, x22"]
+    b.add("rgn_enter", head + rgn_moves("ld") + ["br x16"])
+    b.add("rgn_enter_s", head + ["br x16"])
+    # An unresolved exit link of a binding whose target is an exit block: as
+    # `unresolved`, with the run loop told the target's key mode by the code.
+    b.add("unresolved_x", [
+        f"str x22, [x25, #{VC['VC_EXIT_LINK']}]",
+        f"ldr x9, [x22, #{LK['LK_PC']}]",
+        f"str x9, [x20, #{ST['ST_PC']}]",
+        f"mov w0, #{CODE['VC_EXIT_RGN_RESOLVE']}",
+        "b S(van_leave)"])
+    b.late.update({"rgn_enter", "rgn_enter_s", "unresolved_x"})
+
+
+def rgn_tails() -> list[str]:
+    st, vc = ST, VC
+    rh = {k: RGN["VC_RH"] + 8 * v for k, v in RH.items() if k != "RH_COUNT"}
+    spill = [f"stp x{2 * i}, x{2 * i + 1}, [x25, #{RGN['VC_RGN_SPILL'] + 16 * i}]" for i in range(8)]
+    reload = [f"ldp x{2 * i}, x{2 * i + 1}, [x25, #{RGN['VC_RGN_SPILL'] + 16 * i}]" for i in range(8)]
+    nzcv_save = ["mrs x9, nzcv", f"str x9, [x25, #{vc['VC_NZCV_SPILL']}]"]
+    nzcv_load = [f"ldr x9, [x25, #{vc['VC_NZCV_SPILL']}]", "msr nzcv, x9 // nzcv-restore"]
+    pc_of_word = [f"ldr x9, [x27, #{RGN['BND_VA']}]", "add x9, x9, w17, uxtw #2",
+                  f"str x9, [x20, #{st['ST_PC']}]"]
+    itab = f"ldr x28, [x25, #{vc['VC_ITAB']}]"
+    out = []
+
+    def fn(name: str, body: list[str], comment: str) -> None:
+        out.extend([f"VFUNC S({name})", f"// {comment}"] + body + [f"VEND S({name})", ""])
+
+    for sfx, wb in (("p", rgn_moves("st")), ("s", [])):
+        m = "pinned map" if sfx == "p" else "state map"
+        fn(f"van_rgn_exit_{sfx}", wb + rgn_stat("EXITS") + [itab, "mov x22, x17", "b S(van_follow)"],
+           f"RH_EXIT ({m}): x17 = exit link in the binding; continue in gadget code through it")
+        fn(f"van_rgn_step_{sfx}", wb + pc_of_word + rgn_stat("STEPS")
+           + [f"mov w0, #{CODE['VC_EXIT_RGN_STEP']}", "b S(van_leave)"],
+           f"RH_STEP ({m}): w17 = word; the run loop runs it in its exit block")
+        fn(f"van_rgn_poll_{sfx}", wb + pc_of_word + rgn_stat("POLLS")
+           + [f"mov w0, #{CODE['VC_EXIT_RGN_POLL']}", "b S(van_leave)"],
+           f"RH_POLL ({m}): w17 = word of the transfer not taken; pending bits or budget")
+        fn(f"van_rgn_insn_{sfx}", wb + pc_of_word + [f"str x16, [x25, #{vc['VC_EXIT_RAW']}]"]
+           + rgn_stat("INSN") + [f"mov w0, #{CODE['VC_EXIT_INSN']}", "b S(van_leave)"],
+           f"RH_INSN ({m}): x16 = exit raw, w17 = word of the instruction")
+        fn(f"van_rgn_indirect_{sfx}", wb + rgn_stat("INDIRECT") + ["mov x9, x16", itab, "b S(van_indirect)"],
+           f"RH_INDIRECT ({m}): x16 = BranchAddr target; the gadget path's indirect branch")
+        fn(f"van_rgn_link_gadgets_{sfx}", wb + rgn_stat("EXITS") + ["mov x22, x27", itab, "b S(van_follow)"],
+           f"RH_LINK_GADGETS ({m}): from a link slot, x27 = the owner's exit link")
+        fn(f"van_rgn_gadget_target_{sfx}", ["mov x16, x27", f"b S(van_rgn_indirect_{sfx})"],
+           f"entry of the record of an uncovered indirect target ({m}): x27 = the target; RH_INDIRECT")
+    # Trampolines (both maps): host x0-x15, x30 and NZCV saved in the vCPU
+    # block; the C helper keeps x19-x28 (AAPCS64).
+    fn("van_rgn_fill", spill + [f"str x30, [x25, #{RGN['VC_RGN_LR']}]",
+                                f"str x17, [x25, #{RGN['VC_RGN_X17']}]"] + nzcv_save
+       + ["mov x0, x25", "mov x1, x16", "mov x2, x17", "bl S(van_rgn_fill_c)", "mov x16, x0"]
+       + nzcv_load + [f"ldr x17, [x25, #{RGN['VC_RGN_X17']}]", f"ldr x30, [x25, #{RGN['VC_RGN_LR']}]"]
+       + reload + ["ret"],
+       "RH_FILL (call): x16 = untagged va, x17 = descriptor; x16 = 0 when the TLB holds the page now")
+    fn("van_rgn_spw", spill + [f"str x30, [x25, #{RGN['VC_RGN_LR']}]",
+                               f"str x17, [x25, #{RGN['VC_RGN_X17']}]"] + nzcv_save
+       + ["mov x0, x25", "mov x1, x16", "mov x2, x17", "bl S(van_rgn_spw_c)", "mov x16, x0"]
+       + nzcv_load + [f"ldr x17, [x25, #{RGN['VC_RGN_X17']}]", f"ldr x30, [x25, #{RGN['VC_RGN_LR']}]"]
+       + reload + ["ret"],
+       "RH_SPW (call): x16 = untagged va of an SP access, x17 = descriptor; x16 = 0 when the window covers it")
+    fn("van_rgn_resolve", spill + [f"str x30, [x25, #{RGN['VC_RGN_LR']}]",
+                                   f"str x16, [x25, #{RGN['VC_RGN_X16']}]"] + nzcv_save
+       + ["mov x0, x25", "mov x1, x16", "mov x2, x17", "mov x3, x27", "bl S(van_rgn_resolve_c)",
+          "mov x17, x0"]
+       + nzcv_load + [f"ldr x16, [x25, #{RGN['VC_RGN_X16']}]", f"ldr x30, [x25, #{RGN['VC_RGN_LR']}]"]
+       + reload + ["ret"],
+       "RH_RESOLVE (call): x16 = target, x17 = IC slot or 0; x17 = entry record or 0")
+    fn("van_rgn_link_resolve", spill + [f"str x30, [x25, #{RGN['VC_RGN_LR']}]"] + nzcv_save
+       + ["mov x0, x25", "mov x1, x27", "mov x2, x17", "bl S(van_rgn_link_resolve_c)", "mov x17, x0"]
+       + nzcv_load + [f"ldr x30, [x25, #{RGN['VC_RGN_LR']}]"] + reload
+       + ["ldp x16, x27, [x17]", "br x16"],
+       "RH_LINK_RESOLVE: an unresolved link slot, x17 = the slot, x27 = its owner; x30 kept")
+    # An empty region ring entry's host address: a RET matched it only if its
+    # register held VAN_RGN_NO_PC, whose BranchAddr is -4.
+    fn("van_rgn_ring_empty", [f"ldr x17, [x25, #{rh['RH_INDIRECT']}]", "mov x16, #-4", "br x17"],
+       "host return address of an empty region ring entry: the indirect path to BranchAddr(NO_PC)")
+    return out
+
+
+def check_region(tail: list[str]) -> list[str]:
+    """rgn_enter loads and the pinned tails store exactly the pinned map."""
+    errors = []
+    want = {(8 * g, h) for g, h in enumerate(RGN_MAP) if h is not None}
+
+    def moved(lines: list[str], op: str) -> set:
+        got = set()
+        for line in lines:
+            m = re.fullmatch(rf"{op}p x(\d+), x(\d+), \[x20, #0x([0-9a-f]+)\]", line)
+            if m:
+                off = int(m.group(3), 16)
+                got |= {(off, int(m.group(1))), (off + 8, int(m.group(2)))}
+            m = re.fullmatch(rf"{op}r x(\d+), \[x20, #0x([0-9a-f]+)\]", line)
+            if m:
+                got.add((int(m.group(2), 16), int(m.group(1))))
+        return got
+    if moved(rgn_moves("ld"), "ld") != want:
+        errors.append("rgn_enter: loads differ from the pinned map")
+    for name in ("exit", "step", "poll", "insn", "indirect", "link_gadgets"):
+        start = tail.index(f"VFUNC S(van_rgn_{name}_p)")
+        body = tail[start:tail.index(f"VEND S(van_rgn_{name}_p)")]
+        if moved(body, "st") != want:
+            errors.append(f"van_rgn_{name}_p: write-back differs from the pinned map")
+        sbody = tail[tail.index(f"VFUNC S(van_rgn_{name}_s)"):tail.index(f"VEND S(van_rgn_{name}_s)")]
+        if moved(sbody, "st"):
+            errors.append(f"van_rgn_{name}_s: the state map writes nothing back")
+    return errors
+
+
 def build() -> tuple[Bank, list[str]]:
     # New families go last: moving existing gadgets changes host branch
     # prediction (docs/optimization-history.md).
@@ -1950,20 +2236,32 @@ def build() -> tuple[Bank, list[str]]:
     gen_sp_access(b)
     b.add_forwards()
     b.add_pairs(PAIRS)
-    return b, tails()
+    gen_region(b)
+    return b, tails() + rgn_tails()
 
 
 def write_outputs(b: Bank, tail: list[str], out: Path, stubs: "Stubs") -> None:
     out.mkdir(parents=True, exist_ok=True)
-    asm = [PRELUDE]
-    asm += ["    " + line if line and not line.startswith(("VFUNC", "VEND", "//")) and not line.endswith(":") else line
-            for line in tail]
+
+    def indent(lines: list[str]) -> list[str]:
+        return ["    " + line if line and not line.startswith(("VFUNC", "VEND", "//")) and not line.endswith(":")
+                else line for line in lines]
+
+    def gadget(name: str, lines: list[str]) -> list[str]:
+        return ([f"VFUNC G({name})"] + [line if line.endswith(":") else "    " + line for line in lines]
+                + [f"VEND G({name})"])
+    # The region's gadgets and tails follow the stub table: the bank before
+    # it keeps its layout.
+    split = next((i for i, line in enumerate(tail) if line.startswith("VFUNC S(van_rgn_")), len(tail))
+    asm = [PRELUDE] + indent(tail[:split])
     for name, lines, _ in b.gadgets:
-        asm.append(f"VFUNC G({name})")
-        for line in lines:
-            asm.append(line if line.endswith(":") else "    " + line)
-        asm.append(f"VEND G({name})")
+        if name not in b.late:
+            asm += gadget(name, lines)
     asm += stubs.asm()
+    for name, lines, _ in b.gadgets:
+        if name in b.late:
+            asm += gadget(name, lines)
+    asm += indent(tail[split:])
     (out / "gadgets.S").write_text("\n".join(asm) + "\n")
     (out / "fp_tables.inc").write_text("\n".join(fp_tables(stubs)) + "\n")
 
@@ -1975,6 +2273,7 @@ def write_outputs(b: Bank, tail: list[str], out: Path, stubs: "Stubs") -> None:
            "#pragma once", ""]
     hdr += [f"#define VAN_{k} 0x{v:x}" for k, v in consts.items()]
     (out / "van_offsets.h").write_text("\n".join(hdr) + "\n")
+    (out / "van_unit_abi.h").write_text("\n".join(unit_abi_header()) + "\n")
 
     lst = ["// SPDX-License-Identifier: GPL-2.0-or-later",
            "// Generated by engine/gen/gen_gadgets.py. Do not edit."]
@@ -2003,13 +2302,14 @@ def main() -> int:
     args = ap.parse_args()
     b, tail = build()
     stubs = Stubs()
-    errors = check(b, tail, stubs)
+    errors = check(b, tail, stubs) + check_map() + check_region(tail)
     for e in errors:
         print(e, file=sys.stderr)
     if errors:
         return 1
     if args.check:
-        print(f"{len(b.gadgets)} gadgets, {len(stubs.words)} stubs, checks passed")
+        print(f"{len(b.gadgets)} gadgets, {len(stubs.words)} stubs, region map "
+              f"0x{map_hashes()['PINNED']:016x}, checks passed")
         return 0
     if not args.out:
         ap.error("--out is required")

@@ -2979,6 +2979,228 @@ def gpu_check(args, data: str) -> int:
         probe.close()
 
 
+
+# ---- runtime-vm-darwin-native: native code (README.md, Native code) ----
+
+NATIVE_WINDOW_S = 60   # each workload window of the native check
+
+
+def native_status(probe: Probe) -> dict[str, int | str]:
+    """van_vm_native_get_status() as the probe prints it"""
+    reply = probe.call("native-status")
+    out: dict[str, int | str] = {}
+    for kv in reply.split()[1:]:
+        k, v = kv.split("=", 1)
+        out[k] = bytes.fromhex(v).decode("utf-8", "replace") if k == "error" else int(v)
+    return out
+
+
+def kernel_log_text(logs: str) -> str:
+    """kernel.log of the start in progress: van_vm_start() empties the logs
+    (runtime/src/instance.cpp, empty_logs()), so the lines are this start's
+    runs' only"""
+    path = os.path.join(logs, "kernel.log")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def native_workload(probe: Probe, guest: Guest, seconds: float) -> None:
+    """Settings opened and scrolled, the launcher's home and all-apps list,
+    for about `seconds`"""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        guest.sh("am start -W -n com.android.settings/.Settings", timeout=120)
+        for _ in range(4):
+            probe.call("swipe 360 1000 360 300 300")
+            time.sleep(0.6)
+        for _ in range(2):
+            probe.call("swipe 360 300 360 1000 300")
+            time.sleep(0.6)
+        probe.call(f"key {KEY_HOME}")
+        time.sleep(1.5)
+        probe.call("swipe 360 1100 360 300 300")   # the all-apps list
+        time.sleep(1.5)
+        probe.call("swipe 360 400 360 1100 300")
+        time.sleep(1.5)
+        probe.call(f"key {KEY_HOME}")
+        time.sleep(1)
+
+
+def native_check(args, data: str) -> int:
+    """runtime-vm-darwin-native: the guest profiled, a pack generated from its
+    hot pages, signed ad hoc, written, loaded and registered while it runs;
+    its units entered with the guest healthy; the next start registers it
+    again; the next launch (a new process) loads it from disk; off and
+    forget"""
+    vm, logs = os.path.join(data, "vm"), os.path.join(data, "logs")
+    prep = subprocess.run([args.vanimg, "prepare", args.image, "--out", vm, "--skin", "720x1280", "--no-boot-anim",
+                           "--hw-timeout-multiplier", "20", "--selinux", "enforcing", "--reset-data"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          timeout=600)
+    if prep.returncode:
+        print(prep.stdout, file=sys.stderr)
+        return 1
+    def new_probe(name: str) -> Probe:
+        return Probe([args.probe, "--kernel", args.kernel, "--instance", vm, "--logs", logs, "--gfx", args.gfx,
+                      "--vcpus", str(args.vcpus)],
+                     os.path.join(args.scratch, name))
+
+    probe = new_probe("probe.err")
+    guest = Guest(probe)
+    native_dir = os.path.join(vm, "native")
+
+    def packs_on_disk() -> list[str]:
+        out = []
+        for root, _, files in os.walk(native_dir):
+            out += [os.path.join(root, f) for f in files if f.endswith(".dylib")]
+        return sorted(out)
+
+    def crashes() -> int:
+        return logcat_lines(logs, lambda line: "Fatal signal" in line or "*** *** ***" in line)
+
+    def healthy(when: str) -> None:
+        if guest.sh("getprop sys.boot_completed").strip() != "1":
+            raise Failure(f"{when}: sys.boot_completed is not 1")
+        before, _ = probe.frames()
+        guest.sh("am start -W -n com.android.settings/.Settings", timeout=120)
+        guest.wait(f"{when}: Settings focused", lambda: "com.android.settings/" in guest.focus(), 120, 2)
+        probe.call("swipe 360 1000 360 300 300")
+        guest.wait(f"{when}: frames", lambda: probe.frames()[0] > before, 60, 1)
+        probe.call(f"key {KEY_HOME}")
+
+    try:
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the probe did not start")
+        t0 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout)
+        guest.boot(600)
+        log(f"booted in {time.monotonic() - t0:.0f} s")
+        st = native_status(probe)
+        if st["enabled"] != 0 or st["activity"] != 0:
+            raise Failure(f"native code is not off by default: {st}")
+        crashes0 = crashes()
+
+        # on during the run: profiling at once
+        probe.call("native on 256")
+        st = native_status(probe)
+        if st["enabled"] != 1 or st["activity"] != 2 or st["budget"] != 256 << 20:
+            raise Failure(f"native on: {st}")
+        native_workload(probe, guest, NATIVE_WINDOW_S)
+        st = guest.wait("profile samples and hot pages",
+                        lambda: (s := native_status(probe))["samples"] > 200 and s["hot"] > 0 and s, 120, 2)
+        log(f"profiled: {st['samples']} samples, {st['hot']} hot pages, sampling {st['sampling_ns'] / 1e6:.1f} ms, "
+            f"the pipeline {st['pipeline_ns'] / 1e6:.1f} ms")
+
+        # generated now: a pack made, signed ad hoc, written, loaded, registered
+        t1 = time.monotonic()
+        probe.call("native-generate")
+        st = guest.wait("a pack registered",
+                        lambda: (s := native_status(probe))["loaded"] >= 1 and s["units"] > 0 and s["activity"] == 2
+                        and s, 600, 2)
+        if st["problem"] != 0:
+            raise Failure(f"generation: problem {st['problem']}: {st['error']}")
+        made = re.search(r"van-native: made (pack-\d+\.dylib): (\d+) units.*", kernel_log_text(logs))
+        if not made:
+            raise Failure("kernel.log: no 'van-native: made pack-...' line")
+        log(f"generated in {time.monotonic() - t1:.0f} s: {made.group(0).strip()}")
+        if len(packs_on_disk()) != st["packs"] or not st["packs"]:
+            raise Failure(f"{st['packs']} packs in the status, {packs_on_disk()} on disk")
+
+        # its units run, the guest is healthy
+        entries0, samples0, covered0 = st["entries"], st["samples"], st["covered"]
+        native_workload(probe, guest, NATIVE_WINDOW_S)
+        st = guest.wait("entries reported", lambda: (s := native_status(probe))["entries"] > entries0 and s, 60, 2)
+        share = (st["covered"] - covered0) / max(1, st["samples"] - samples0)
+        log(f"with native code: {st['entries'] - entries0} entries, {share:.1%} of {st['samples'] - samples0} "
+            f"samples at covered words, {st['units']} pages native")
+        if st["covered"] <= covered0:
+            raise Failure("no sample at a covered word after the pack")
+        healthy("with native code")
+        if crashes() != crashes0:
+            raise Failure(f"{crashes() - crashes0} crashes in logcat with native code")
+
+        # the next start of this process: the pack it loaded registered again
+        probe.call("stop 60000", timeout=90)
+        if probe.info()["state"] != "0":
+            raise Failure("not stopped")
+        if not re.search(r"van-native: the run ended: \d+ samples .* the vCPUs took \d+ samples in",
+                         kernel_log_text(logs)):
+            raise Failure("kernel.log: no 'the run ended' line with the sampling's cost")
+        t2 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout, t2)
+        guest.boot(600)
+        if not re.search(r"van-native: registered \d+ units of 1 packs", kernel_log_text(logs)):
+            raise Failure("the next start: no 'registered' line")
+        st = native_status(probe)
+        if st["loaded"] != 1 or st["units"] <= 0:
+            raise Failure(f"the next start: {st}")
+        log(f"the next start: {st['units']} pages native")
+        # (each start's logs are new: crashes counted from its boot)
+
+        # the next launch (a new process): the pack from disk, checked,
+        # loaded and registered before the boot
+        probe.call("stop 60000", timeout=90)
+        probe.close()
+        probe = new_probe("probe2.err")
+        guest = Guest(probe)
+        if probe.replies.get(timeout=60) != "ready":
+            raise Failure("the second probe did not start")
+        probe.call("native on 256")
+        t3 = time.monotonic()
+        probe.call("start")
+        probe.wait_state(3, args.timeout, t3)
+        guest.boot(600)
+        text = kernel_log_text(logs)
+        loaded = re.search(r"van-native: loaded (pack-\d+\.dylib): \d+ units.*", text)
+        if not loaded or not re.search(r"van-native: registered \d+ units of 1 packs", text):
+            raise Failure("the next launch: no 'loaded' and 'registered' lines")
+        log(f"the next launch: {loaded.group(0).strip()}")
+        crashes0 = crashes()
+        st = native_status(probe)
+        if st["loaded"] < 1 or st["units"] <= 0:
+            raise Failure(f"the next launch: {st}")
+        native_workload(probe, guest, NATIVE_WINDOW_S / 2)
+        st = guest.wait("entries after the next launch", lambda: (s := native_status(probe))["entries"] > 0 and s,
+                        60, 2)
+        healthy("after the next launch")
+        if crashes() != crashes0:
+            raise Failure(f"{crashes() - crashes0} crashes in logcat after the next launch")
+        log(f"the next launch: {st['entries']} entries, {st['units']} pages native")
+
+        # off: profiling stops, the units stay for the run; forget: the packs go
+        probe.call("native off")
+        st = native_status(probe)
+        if st["enabled"] != 0 or st["activity"] != 0:
+            raise Failure(f"native off: {st}")
+        reply = probe.result(probe.start("native-generate"), 60, "native-generate")
+        if not reply or not reply.startswith("err "):
+            raise Failure(f"native-generate while off was not refused: {reply}")
+        probe.call("native-forget")
+        st = native_status(probe)
+        if st["packs"] != 0 or packs_on_disk():
+            raise Failure(f"forget: {st['packs']} packs, {packs_on_disk()} on disk")
+        healthy("after forget")
+        probe.call("stop 60000", timeout=90)
+        log("PASS")
+        return 0
+    except Failure as e:
+        log(f"FAIL: {e}")
+        for name in ("runtime.log", "kernel.log"):
+            path = os.path.join(logs, name)
+            if os.path.exists(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    tail = f.readlines()[-15:]
+                log(f"{name} ends:\n" + "".join(tail))
+        return 1
+    finally:
+        probe.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", required=True)
@@ -3001,6 +3223,7 @@ def main() -> int:
     ap.add_argument("--metal-refuse", default="", help="gfx/tests' metal_refuse library (--gpu-cycles)")
     ap.add_argument("--no-gate", action="store_true", help="--gpu-cycles without the GPU gate (as before it)")
     ap.add_argument("--no-lost", action="store_true", help="--gpu-cycles without the lost GPU context at the end")
+    ap.add_argument("--native", action="store_true", help="runtime-vm-darwin-native's checks")
     args = ap.parse_args()
     if not args.scratch:
         print("vm-test: --scratch or VAN_TEST_SCRATCH is needed", file=sys.stderr)
@@ -3026,6 +3249,8 @@ def main() -> int:
         return ring_check(args, data)
     if args.webview:
         return webview_check(args, data)
+    if args.native:
+        return native_check(args, data)
     if args.gpu_cycles:
         if not args.metal_refuse:
             print("vm-test: --gpu-cycles needs --metal-refuse", file=sys.stderr)

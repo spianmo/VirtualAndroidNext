@@ -35,6 +35,8 @@ Simplified Chinese and follows the system's language (Localization).
 | `Tests/UI/` | XCUITest UI tests (iOS Simulator); `LibraryUITests.swift` the image library; `HomeUITests.swift` the Device tab in English and Chinese (Device screen); `GuestUITests.swift` boots the guest, on the Simulator (`scripts/test.sh --simulator-only` with `VAN_UI_GUEST_IMAGE`) and on an iPhone (`scripts/device-ui-test.sh`), and reads its state with `GuestAdb.swift` (an adb client of the guest's forward); `GuestBridgesUITests.swift` the host bridges in the guest (Simulator); `GuestKeyboardUITests.swift` the Android keyboard and back to the iOS keyboard, the app in Chinese (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestFilesUITests.swift` the settings sheet's Apps and file browser (the Simulator and an iPhone: `scripts/device-ui-test.sh`); `GuestAdbNetworkUITests.swift` ADB over the network with the guest running, a computer of the test's (`NetworkAdbComputer.swift`, adb's client side of the handshake with a key of its own) allowed always and revoked, and in Chinese denied; `GuestAdbNetworkDeviceUITests.swift` the iPhone's side of `scripts/device-adb-network-test.sh` (a Mac's adb on the network); `GuestPauseDeviceUITests.swift` the iPhone's side of `scripts/device-pause-test.sh` (Android paused in the background); `GuestStart.swift` the start they make, the permission prompts allowed |
 | `scripts/build-core.sh` | builds `van_images` with the CMake presets into `VanImages.xcframework`; with `--runtime` also the guest's frameworks for the device, the Simulator or both (The guest's frameworks) |
 | `scripts/install-device.sh` | the device build, signed and verified, installed on the connected iPhone; `--check-runtime` loads the embedded frameworks there |
+| `VirtualAndroidNext/App/NativeProbe.swift`, `scripts/native-probe-inputs.sh` | the native-code probe (Debug, iPhone: Native-code probe) and the Mac's dylibs for it |
+| `VirtualAndroidNext/UI/NativeCodeView.swift`, `Model/NativeCodeModel.swift`, `Model/NativeIdentity.swift`, `Model/NativeCertificate.swift`, `GuestVM/GuestNativeCode.swift`, `Bridges/GuestNativeSigning.swift` | native code (Native code): Settings > Native code and its certificate import sheet; the screen's model (the identity, a `.p12` opened in the app, the native code on disk); the identity in the app's keychain, its `.p12` import and its signer; a certificate's and the provisioning profile's facts and their check; the runtime's choice and status as values and words; `van_vm_host` version 9's signing callbacks |
 | `scripts/push-image.sh` | an installed image copied into the app's store on the connected iPhone (The guest on the iPhone) |
 | `scripts/device-ui-test.sh` | `GuestUITests` on the connected iPhone: the boot, the launcher, a tap on Phone; `HomeUITests`, `LibraryUITests`, `GuestFilesUITests`, `GuestKeyboardUITests` (The guest on the iPhone) |
 | `scripts/device-adb-network-test.sh` | ADB over the network on the connected iPhone with this Mac's adb as the computer (The guest on the iPhone) |
@@ -47,8 +49,11 @@ Simplified Chinese and follows the system's language (Localization).
 | `scripts/build-viewer.sh` | the macOS viewer from a CMake build tree (The macOS viewer) |
 | `scripts/check-key-table.py` | `app-key-table`: `GuestKeys.stock` is the virtio keyboard's list, and the host keys that are not text reach the Android keys qwerty2.kl gives their codes (only F4 reaches End Call, none the Home button) |
 
-The app depends on `images` only, through its C API
-(`images/include/van/images.h`, module `VanImages` from the xcframework).
+The app depends on `images` through its C API
+(`images/include/van/images.h`, module `VanImages` from the xcframework),
+and on the runtime through `VanVM.framework` (module `VanVM`: `van/vm.h`,
+and pack's `van/pack.h`, whose `van_pack_*` the framework exports: The
+guest's frameworks).
 `Images.swift` copies every string the library returns at once, serialises
 calls on a catalog handle, and runs installs and `prepare` off the main
 actor. The images profiles (`images/profiles/`) are bundled as the
@@ -291,7 +296,27 @@ states, the runtime's reasons in the shapes the runtime gives them in
 their kinds, the app's own failures, a prepare's, the images library's
 errors in their kinds and the licences' warnings, each in English and
 Simplified Chinese from the catalog the bundle carries, with the
-locale's numbers; the session log's English); the model tests compile `Core`,
+locale's numbers; the session log's English), `NativeCodeTests` (Native
+code with throwaway identities made at test time, never in a keychain: a
+certificate's facts from its DER (SHA-256, UTCTime and GeneralizedTime,
+common name, the team in its OU, issuer, RSA and its bits; EC; damaged DER
+refused), a provisioning profile's (CMS-wrapped, constructed content, a
+plist found in a CMS that cannot be walked, damaged ones refused), the
+certificate checked against the profile (each blocking issue, the 7-day
+warning, no profile, signing until the earlier end), each issue's and
+error's words in English and Chinese; on macOS a `.p12` of
+`/usr/bin/openssl` imported (a wrong password, no `.p12`, no key refused;
+its signature verified with the certificate's key; another identity
+replacing it; removal; the keychain read once; a keychain that cannot be
+read before the device's first unlock read again and said, not taken for
+none, and a removal that fails said to have failed), a `.p12` opened from
+another app waiting for its password and iOS's copy deleted, the native
+code on disk counted and forgotten; `van_vm_host` version 9's callbacks
+(only with a signer; a buffer too small, the signer gone); the runtime's
+status as values and words (unknown values, the coverage, the summary in
+the locale's numbers, the session log's line and what changes it); the
+setting off by default, its damaged fields falling back alone, kept in
+`settings.json`, the launch argument over it); the model tests compile `Core`,
 `Model`, `Guest`, `GuestVM` and `Bridges` (`van/vm.h`'s types through
 `Tests/VanVMTypes`, no guest) and carry `Support/Localizable.xcstrings`.
 
@@ -445,16 +470,195 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   (BSD-3-Clause `LICENSE`, `COPYRIGHT`, `MIT-NOTICES`: the notice of each
   of its MIT-licensed files, `SOURCE`: the pin) for the libslirp in
   `VanVM.framework`. The app does not show them yet.
+- `VanVM.framework` also carries `pack/` (pack/README.md: the dylib writer,
+  the code signer, the certificate and profile readers) and exports its C
+  API (`van_pack_*`, module `VanVM`'s `van/pack.h`), which the app's
+  native-code packs use (Native-code probe).
 - `install-device.sh` builds in a fresh derived-data directory, requires
   `codesign --verify --deep --strict`, every embedded item signed by the
   app's team and every embedded binary's notices (`notices.py check`),
   installs with `tools/dev/ios-device` and with
   `--check-runtime` (Debug) launches the app with
   `-VANCheckEmbeddedRuntime YES`: it loads each framework and library on
-  the device, looks up one symbol of each and exits 0 when all are there.
+  the device, looks up one symbol of each (`VanVM`'s `van_vm_create` and
+  `van_pack_sign`) and exits 0 when all are there.
   `--no-entitlements` builds without the kernel memory entitlements, under
   the bundle id `<VAN_BUNDLE_ID>.noentitlements` (the guest cannot run
   there: docs/architecture.md, Darwin host on iOS).
+
+## Native-code probe
+
+Whether this app may run native code that it, or a Mac, signed (the plan for
+packs of generated host code: a sideloaded app may `dlopen` a dylib in its
+container that a certificate of its provisioning profile signed). A Debug
+build on an iPhone launched with `-VANNativeProbe YES` (without
+`-VANAutoStart`: it never touches the guest or its data) runs these steps,
+each a line of standard error and of `Documents/logs/native-probe.log`
+(appended) with its time, and exits 0 when every expectation held (none
+failed, none skipped), else 1:
+
+0. The identity's files, before anything else (no dylib is tried before
+   them): when `Documents/native-probe/identity.p12` or `identity.pass` (its
+   password, one line) exists, both are read and deleted at once (whatever
+   follows; one alone is deleted and a failure), the identity imported
+   (`SecPKCS12Import`) and stored in the app's keychain
+   (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, label
+   `VirtualAndroidNext native-probe`, replacing an earlier one), its public
+   key hash (SHA-1 of the public key, the private key's
+   `kSecAttrApplicationLabel` and the certificate's `kSecAttrPublicKeyHash`)
+   recorded and the key and certificate looked up by it.
+1. The app's `embedded.mobileprovision` (pack's reader): the team's length
+   (never the team), the expiry and the days left, each developer
+   certificate's SHA-256 and expiry, `get-task-allow`.
+2. Every `Documents/native-probe/in/<name>.dylib` whose `<name>.json`
+   (`{"expect": "load", "seed": N, "text_size": N}`) says `load`: `dlopen`,
+   `dlsym` of `van_pack_probe` and `van_pack_probe_table`, a call, its result
+   against `van_pack_probe_expected` (pack/README.md, The probe dylib), with
+   the times of the `dlopen` and of the call.
+3. The keychain's identity, if any: its certificate's SHA-256, RSA size and
+   expiry, whether the profile lists it, whether its team is the profile's,
+   whether its issuer's name is Apple's WWDR G3 (names only), and until when
+   packs it signs can load (the earlier of its expiry and the profile's).
+4. The dylibs earlier launches generated
+   (`Library/Application Support/native-probe/`, which a reinstall over the
+   app keeps and a delete of the app removes), loaded and called as in 2.
+5. With an identity: a probe dylib of 16 KiB and one of 4 MiB of code
+   generated in the app (`van_pack_probe_dylib`), signed with pack and the
+   keychain's key (`van_pack_sign` with a `SecKeyCreateSignature` callback,
+   RSA PKCS#1 v1.5 SHA-256), read back, written to
+   `Library/Application Support/native-probe/` with their expectation (the
+   newest six kept), loaded and called as in 2, with the times of the build,
+   the signature and the write.
+6. Must be refused (`dlopen` fails, the process lives on): a probe signed in
+   the app with the identity's certificate and a throwaway key (when there is
+   an identity), one signed ad hoc, and every `Documents/native-probe/in`
+   dylib whose JSON says `refuse`.
+
+A dylib being tried is marked (`<dylib>.attempt` beside it, holding the
+file's SHA-256): a launch that dies in a `dlopen` or a call leaves the mark,
+the next launch reports that dylib as failed (the process was killed) and
+turns the mark into `<dylib>.killed`, and every later launch skips that
+dylib (counted as skipped) until its file changes or
+`-VANNativeProbeForget`; a negative the app makes anew each launch is
+skipped by its name. `-VANNativeProbeForget YES` deletes the probe's
+identity from the keychain (its key and certificate by reference, every
+item of its label, the key and certificate of the recorded public key
+hash), checks by that hash that neither is left and counts what is left in
+the app's keychain (the app keeps nothing else there), deletes the
+generated dylibs and `Documents/native-probe`, logs it and exits 0 when
+nothing is left. Keychain items may outlive a delete of the app: run
+`-VANNativeProbeForget YES` before one, or after reinstalling the app
+(same team and bundle id). The log holds no password, certificate, name or
+Team ID (fingerprints and "matches" only). Release builds ignore both.
+
+`scripts/native-probe-inputs.sh --van-pack <host build>/pack/van-pack --out
+<dir>` makes the Mac's dylibs for `in/` (each with its JSON): `mac-team`
+(expect load; `codesign` with this Mac's Apple Development identity of
+`DEVELOPMENT_TEAM`, found at run time and never printed), `neg-other-team`
+(expect refuse; `codesign` with an Apple Development identity of another
+team, when the Mac has one and its key may be used, which macOS may ask the
+user to allow; `--no-other-team` skips it: a valid Apple chain outside the
+app's profile),
+`neg-throwaway-team`, `neg-throwaway-other` and `neg-throwaway-noteam`
+(expect refuse; pack with a throwaway CA and leaf made then, the leaf's OU
+the team, another or none: the one macOS loads), `neg-adhoc` (expect
+refuse; `codesign -s -`). They reach the app with
+`tools/dev/ios-device push <bundle id> <dir>/in Documents/native-probe/in`.
+
+## Native code
+
+Settings > Native code ("原生代码"; `UI/NativeCodeView.swift`) turns on the
+runtime's native code (`runtime/README.md`, Native code): while Android
+runs, the runtime profiles its hot code, generates native host code for its
+pages in the background, signs it with the identity the user imported and
+loads it; Android itself is never changed. iOS loads that code only when a
+development certificate of the app's provisioning profile signed it, so the
+screen imports one.
+
+- The choice (`AppSettings.nativeCode`, every device's, in `settings.json`:
+  `{"enabled", "budgetMiB"}`; a damaged field falls back alone): on or off
+  (off by default) and the storage limit per image (64 MiB to 1 GiB,
+  default 256 MiB: the runtime deletes the least recently used packs past
+  it). Each start gives it to the runtime (`van_vm_native_configure()`,
+  `GuestConfiguration.nativeCode`); a change applies at once to the running
+  guest (`GuestSession.setNativeCode()`; off: profiling and generation
+  stop, the code loaded stays until the run ends). `-VANNativeCode YES|NO`
+  (Debug) overrides it for a launch; `-VANNativeGenerateAfter S` (Debug)
+  asks for Generate now S seconds after Android runs.
+- Status (`GuestSession.nativeStatus`, `van_vm_native_get_status()` read
+  every 2 s while a guest is made; `GuestNativeStatus`): what it does now
+  (off; on without Android running; finding the hot code; generating;
+  loading) with the pages that have native code, the last problem in the
+  user's words and the runtime's own reason (English) under it, packs loaded
+  and on disk with their size, pages with native code, the share of the
+  run's profile samples in native code, entries into native code, hot pages
+  waiting, the last generation. "Generate now" (`van_vm_native_generate()`,
+  only while Android runs) makes a pack from the profile so far; "Forget all
+  native code" deletes every device's `<instance>/native` (the running
+  guest's through `van_vm_native_forget()`, which also unregisters its
+  units). Each change of the status but its counters is a `session.log`
+  line (`native code: on, profiling, 2 packs on disk ...`), as is each
+  choice and its signer (`native code: on, budget 256 MiB per image,
+  signer: the app's identity`; `no usable identity` without one or with a
+  certificate iOS would refuse; `none ...` in the macOS viewer).
+- The certificate: "Import a certificate (.p12)…" (the Files picker), or a
+  `.p12` / `.pfx` opened in the app from Files, Mail or the share sheet
+  (Info.plist's document type for `com.rsa.pkcs-12`, "Signing certificate",
+  role Viewer, rank Alternate; the app switches to Settings and asks for the
+  password; iOS's copy in `Documents/Inbox` or `tmp/<bundle id>-Inbox` is
+  deleted as it is read, whatever follows, and copies a launch left in
+  `Documents/Inbox` go when the app goes to the background, so the key
+  never stays in the container or its backup; a copy the app cannot delete,
+  in a directory it does not own (devicectl's are root's), is said on the
+  sheet: certificates come through Files or the share sheet only). The
+  password is used once by `SecPKCS12Import` (in memory: macOS 15 and iOS
+  18's `kSecImportToMemoryOnly`) and never kept; the first identity of the
+  file whose key is RSA is kept in the app's keychain (label
+  `VirtualAndroidNext native code`,
+  `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`: never in a backup or
+  on another device), replacing an earlier one (the same certificate or
+  key kept under another label, the native-code probe's, is found by its
+  public key's hash and replaced). Errors in the user's
+  words: a wrong password, a file that is no `.p12`, a file without the
+  private key, an unreadable certificate, a key that is not RSA, the
+  keychain's status. The keychain is read once per process once it could
+  be read: a status other than "not found" (before the device's first
+  unlock: `errSecInteractionNotAllowed`) is no identity for now, read again
+  at the next use, and the screen says the keychain cannot be read until
+  the device is unlocked instead of "No certificate". "Remove the
+  certificate" deletes its certificate and key, and says it failed unless
+  every deletion succeeded (or found nothing) and nothing of it is found
+  afterwards (packs already signed keep loading until they expire).
+- The check (`NativeIdentityCheck`, `Model/NativeCertificate.swift`: the
+  certificate's DER read here, `embedded.mobileprovision`'s CMS-wrapped
+  plist read here): blocking, as iOS would refuse what it signs: a key that
+  is not RSA, not yet valid, expired, the profile expired, not among the
+  profile's developer certificates, another team than the profile's;
+  warnings: signing ends within 7 days (free accounts' profiles last 7 days:
+  import the new certificate after the app is refreshed), no profile to
+  check against (the Simulator, a Mac). "Signs until" is the earlier of the
+  certificate's and the profile's ends. The screen's footer says how to
+  export the identity: Keychain Access > My Certificates > the "Apple
+  Development" certificate the app is signed with, with its key > File >
+  Export Items (.p12, a password); SideStore and AltStore export theirs in
+  their settings.
+- The signer (`NativeUsableSigner` over `NativeIdentityStore`, a
+  `GuestNativeSigner`): the session's `nativeSigner` at every start of the
+  iOS app, the kept identity only while its check has no blocking issue (a
+  certificate iOS would refuse is never given to the runtime, so it neither
+  signs new packs nor signs the existing ones again), given to the runtime
+  as `van_vm_host` version 9's
+  `native_certificate` (the certificate's DER) and `native_sign`
+  (`SecKeyCreateSignature`, `.rsaSignatureMessagePKCS1v15SHA256`, of the
+  CMS signed attributes the runtime passes), both only when there is a
+  signer, asked for each pack on the runtime's native-code thread (an
+  identity imported or removed during a run counts from the next pack). The
+  macOS viewer has none: the runtime signs ad hoc there.
+- Nothing of the identity (its password, certificate, names, Team ID) goes
+  to a log; the screen shows the certificate's common name and dates.
+
+`NativeCodeTests` (model tests) cover it with throwaway identities made at
+test time (Native code's tests under Build and test).
 
 ## The guest on the iPhone
 
@@ -2657,6 +2861,10 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANRepositoryURL <url>` | repository base for this run (https, or file:// for a local mirror; a relative path is a directory below the app's temporary directory) |
 | `-VANDataRoot <path>` | all data (settings, store, instances, cache) below `<path>`; a relative path is below the app's temporary directory |
 | `-VANCheckEmbeddedRuntime YES` | (iPhone) loads the embedded guest's frameworks and libraries, reports each on standard error and exits (The guest's frameworks) |
+| `-VANNativeProbe YES` | (iPhone) the native-code probe: the Mac's and the app's own signed dylibs loaded and called, an imported identity kept in the keychain, refusals; `Documents/logs/native-probe.log`; exits (Native-code probe) |
+| `-VANNativeProbeForget YES` | (iPhone) deletes the native-code probe's keychain identity (and checks that its key and certificate are gone), its generated dylibs and `Documents/native-probe`, and exits (Native-code probe) |
+| `-VANNativeCode YES` | native code on (`NO`: off) for this launch's starts, whatever Settings > Native code says (Native code) |
+| `-VANNativeGenerateAfter S` | once Android of a start from the app runs (waited for an hour at most), native code is generated after S seconds, as Generate now (Native code) |
 | `-VANAutoStart YES` | boots the Device tab's image at launch and opens the guest screen |
 | `-VANVcpus N` | vCPUs offered to the kernel (default the runtime's: 4 where the device has at least 4 cores) |
 | `-VANAdbPort N` | the guest's adb forward on 127.0.0.1:N (default a free port; `session.log` names it) |
@@ -2678,6 +2886,7 @@ tabs), as on a phone whose whole screen is Android's:
 | `-VANAdbThisHost YES` | ADB over the network also takes computers at this host's own addresses (the Simulator's Mac; the key's approval still applies) |
 | `-VANOpenURL <file>` | once the installed images are listed, `<file>` (a path below Documents, or absolute) goes to the inbox as another app's open-in hands it over: a file in `Documents/Inbox` moved, any other copied (Open in); a script puts an APK there with `tools/dev/ios-device push <bundle id> <apk> Documents/Inbox/<name>` |
 | `-VANOpenURLInstall YES` | with `-VANOpenURL`: Install answered at once (the device checks, which cannot tap the sheet) |
+| `-VANOpenURL <file>.p12` | a `.p12` or `.pfx` goes to Settings > Native code's import instead, its password asked for on the device; a copy in `Documents/Inbox` is deleted as it is read (Native code). For checks with throwaway identities only: a user's certificate never goes by a devicectl push, whose directories are root's and keep the file (the sheet says so) |
 
 Release builds ignore them. The UI tests (Debug) use both: the synthetic
 repository of `images/fixtures`, bundled with the UI-test target, and a

@@ -63,6 +63,10 @@ final class AppModel: ObservableObject {
     /// The devices' snapshots (the Device tab's Snapshots row and sheet)
     let snapshots: DeviceSnapshots
     private var snapshotsChanges: AnyCancellable?
+    /// Native code's identity and the native code on disk (the Native code
+    /// screen: NativeCodeModel)
+    let native: NativeCodeModel
+    private var nativeChanges: AnyCancellable?
     private let catalogService: CatalogService
     private(set) var loadedCatalog: LoadedCatalog?
     private var started = false
@@ -77,7 +81,8 @@ final class AppModel: ObservableObject {
     /// `defaultSkin`: the display of settings without a chosen one
     /// (AppSettings.fitSkin on an iPhone)
     init(paths: AppPaths, profilesDirectory: URL?, launchOptions: LaunchOptions = LaunchOptions(),
-         defaultSkin: String = AppSettings.defaultSkin) {
+         defaultSkin: String = AppSettings.defaultSkin, nativeKeychain: any NativeKeychain = SystemNativeKeychain(),
+         nativeProfile: NativeProvisioningProfile? = NativeProvisioningProfile.embedded()) {
         self.paths = paths
         self.arguments = launchOptions
         var profiles: ProfileSet?
@@ -115,6 +120,7 @@ final class AppModel: ObservableObject {
         catalogService = CatalogService(cacheDir: paths.cache, profiles: profiles)
         downloads = DownloadManager(paths: paths, profiles: profiles)
         snapshots = DeviceSnapshots(paths: paths)
+        native = NativeCodeModel(paths: paths, keychain: nativeKeychain, profile: nativeProfile)
         alert = createError
         downloads.onInstalled = { [weak self] _ in
             self?.refreshInstalled()
@@ -124,6 +130,22 @@ final class AppModel: ObservableObject {
         snapshots.creator = "VirtualAndroidNext \(version) (\(build))"
         snapshots.onChange = { [weak self] in self?.refreshStorage() }
         snapshotsChanges = snapshots.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        nativeChanges = native.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    /// Native code for the starts from now on: the setting, or this
+    /// launch's -VANNativeCode (Debug)
+    var nativeCodeChoice: GuestNativeCodeChoice {
+        var c = settings.nativeCode
+        if let on = arguments.nativeCode { c.enabled = on }
+        return c
+    }
+
+    /// The Native code switch or budget: kept in the settings, and the
+    /// running guest gets it at once
+    func setNativeCode(_ choice: GuestNativeCodeChoice, session: GuestSession) {
+        settings.nativeCode = choice
+        session.setNativeCode(nativeCodeChoice)
     }
 
     /// The app's own model: data in Application Support (or -VANDataRoot in

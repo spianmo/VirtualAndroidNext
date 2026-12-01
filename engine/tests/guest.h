@@ -4,6 +4,7 @@
 // maps one 4 KiB guest page at a time, with per-page permissions.
 #pragma once
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -26,11 +27,11 @@ struct Guest {
     van_cpu* c = nullptr;
     van_cpu_state st{};
     van_exit ex{};
-    uint64_t translate_calls = 0;
+    std::atomic<uint64_t> translate_calls{0};  // several vCPUs may share the guest
 
     static int translate(void* ctx, uint64_t va, uint32_t, van_page* out) {
         auto* g = static_cast<Guest*>(ctx);
-        g->translate_calls++;
+        g->translate_calls.fetch_add(1, std::memory_order_relaxed);
         auto it = g->pages.find(va);
         if (it == g->pages.end()) return -1;
         out->host = it->second.host;

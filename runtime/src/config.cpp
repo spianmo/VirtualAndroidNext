@@ -603,6 +603,11 @@ bool parse_config(std::string_view options_text, const std::string* boot_json_te
             cfg.engine_profile = v == "none" ? std::string() : v;
         } else if (k == "engine_stats") {
             if (!parse_bool(v, cfg.engine_stats)) return bad("not a boolean");
+        } else if (k == "engine_units") {
+            cfg.engine_units = v == "none" ? std::string() : v;
+        } else if (k == "engine_units_map") {
+            if (v != "pinned" && v != "state") return bad("pinned or state");
+            cfg.engine_units_map = v;
         } else if (k == "extensions") {
             cfg.extensions = words(v);
         } else if (k.rfind("ext.", 0) == 0) {

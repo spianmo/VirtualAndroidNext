@@ -30,7 +30,9 @@
 // keydown CODE | keyup CODE | text HEX | paste HEX | clip HEX | footprint |
 // battery PERCENT CHARGING AC | fingerprint ID | keyboard VALUE |
 // incoming NUMBER | stop MS |
-// pause MS | resume | gpu-pause MS | gpu-resume | gpu | cpu | quit
+// pause MS | resume | gpu-pause MS | gpu-resume | gpu | cpu |
+// native on|off [BUDGET_MIB] | native-status | native-generate |
+// native-forget | quit
 // (readback: van_vm_read_screen()'s RGBA rows into the host file PATH
 // (hex), "ok readback WxH"; incoming: van_vm_modem_incoming_call();
 // gpu-pause: van_vm_gpu_pause() with MS, "ok gpu-paused in N ms" or "err
@@ -39,7 +41,10 @@
 // footprint in bytes; keyboard: van_vm_set_keyboard() with VALUE as given:
 // 0 default, 1 host, 2 guest; pause: van_vm_pause() with MS, "ok paused in
 // N ms" or "err pause <code> <reason hex>"; cpu: the process's CPU time,
-// user and system, in ns), and the guest's files (file_command(): paths
+// user and system, in ns; native: van_vm_native_configure(); native-status:
+// van_vm_native_get_status()'s fields as key=value, its error hex-encoded;
+// native-generate and native-forget: "ok", or "err <reason hex>"), and
+// the guest's files (file_command(): paths
 // and texts hex-encoded); "bg <file command>" runs one on a thread of its
 // own while the next commands are answered, its reply (with its own
 // sequence number) once it ended
@@ -686,6 +691,35 @@ int main(int argc, char** argv)
                                  static_cast<uint64_t>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec)) *
                                 1000ull;
             say("ok cpu " + std::to_string(ns));
+        } else if (cmd == "native") {
+            std::string onoff;
+            uint64_t budget_mib = 0;
+            in >> onoff >> budget_mib;
+            van_vm_native_config c{};
+            c.size = sizeof(c);
+            c.enabled = onoff == "on" ? 1 : 0;
+            c.budget = budget_mib << 20;
+            say(van_vm_native_configure(vm, &c) == 0 ? "ok" : "err native");
+        } else if (cmd == "native-status") {
+            van_vm_native_status st{};
+            st.size = sizeof(st);
+            if (van_vm_native_get_status(vm, &st) != 0) {
+                say("err native-status");
+            } else {
+                say("ok enabled=" + std::to_string(st.enabled) + " activity=" + std::to_string(st.activity) +
+                    " problem=" + std::to_string(st.problem) + " packs=" + std::to_string(st.packs) +
+                    " loaded=" + std::to_string(st.packs_loaded) + " units=" + std::to_string(st.units) +
+                    " bytes=" + std::to_string(st.bytes) + " budget=" + std::to_string(st.budget) +
+                    " last=" + std::to_string(st.last_generation) + " expiry=" + std::to_string(st.identity_expiry) +
+                    " samples=" + std::to_string(st.samples) + " covered=" + std::to_string(st.samples_covered) +
+                    " hot=" + std::to_string(st.hot_pages) + " entries=" + std::to_string(st.region_entries) +
+                    " sampling_ns=" + std::to_string(st.sampling_ns) + " pipeline_ns=" + std::to_string(st.pipeline_ns) +
+                    " error=" + hex(st.error, std::strlen(st.error)));
+            }
+        } else if (cmd == "native-generate" || cmd == "native-forget") {
+            const int rc = cmd == "native-generate" ? van_vm_native_generate(vm, error, sizeof(error))
+                                                    : van_vm_native_forget(vm, error, sizeof(error));
+            say(rc == 0 ? std::string("ok") : "err " + hex(error, std::strlen(error)));
         } else if (cmd == "quit") {
             say("ok");
             break;

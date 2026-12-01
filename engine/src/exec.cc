@@ -58,16 +58,9 @@ inline uint64_t read_fpsr() {
 }
 inline void write_fpsr(uint64_t v) { __asm__ volatile("msr fpsr, %0" ::"r"(v)); }
 
-// 16-byte single-copy-atomic store (FEAT_LSE2 on every supported host) so a
-// concurrent ldp of the pair sees either the old or the new value.
-inline void store_pair(void* p, uint64_t a, uint64_t b) {
-    __asm__ volatile("dmb ishst\n\tstp %1, %2, [%0]" ::"r"(p), "r"(a), "r"(b) : "memory");
-}
-
 inline van_cpu* cpu_of(VcpuAsm* a) { return reinterpret_cast<van_cpu*>(a); }
 
 // Cache key: the PC with the mode in bits 1:0 (a misaligned PC is never cached).
-constexpr uint64_t kModeStep = 1;  // one-instruction blocks for van_run_step
 inline uint64_t block_key(uint64_t pc, uint64_t mode) { return pc | mode; }
 inline uint64_t page_of(uint64_t pc) { return pc & kTagMask & kPageMask; }
 // The indirect table's slot of a target (van_indirect computes the same):
@@ -75,7 +68,9 @@ inline uint64_t page_of(uint64_t pc) { return pc & kTagMask & kPageMask; }
 // collide.
 inline uint32_t itab_index(uint64_t pc) { return uint32_t((pc ^ (pc >> 14)) >> 2) & (VAN_ITAB_ENTRIES - 1); }
 
-void link_reset(Link* l) {
+}  // namespace
+
+void van::link_reset(Link* l) {
     if (l->target) {
         Block* t = l->target;
         if (l->in_prev) l->in_prev->in_next = l->in_next;
@@ -85,11 +80,13 @@ void link_reset(Link* l) {
         l->target = nullptr;
     }
     l->ninsn = 0;
-    store_pair(l, reinterpret_cast<uint64_t>(kGadgetAddr[G_unresolved]),
+    // an exit link to an exit block keeps its own unresolved gadget (mutex
+    // held: its mode is read here, never by the run loop)
+    store_pair(l, reinterpret_cast<uint64_t>(kGadgetAddr[link_mode(l) == kModeExit ? G_unresolved_x : G_unresolved]),
                reinterpret_cast<uint64_t>(&l->self));
 }
 
-void link_patch(Link* l, Block* t) {
+void van::link_patch(Link* l, Block* t) {
     // Several vCPUs may leave through the same unresolved link before the
     // first one patches it: the later ones find it patched already.
     if (l->target == t) return;
@@ -103,6 +100,8 @@ void link_patch(Link* l, Block* t) {
     store_pair(l, reinterpret_cast<uint64_t>(t->self.gadget),
                reinterpret_cast<uint64_t>(t->self.op));
 }
+
+namespace {
 
 // TLB entries are written with single 16-byte stores: a gadget's ldp never
 // pairs a live tag with another page's addend.
@@ -170,9 +169,9 @@ std::vector<Block*> blocks_in(van_aspace* as, const PageRange& r) {
 
 void retire(van_engine* e, Block* b) {
     b->dead = true;
-    b->retire_gen = e->gen.fetch_add(1, std::memory_order_seq_cst) + 1;
+    b->retire_gen = retire_gen_next(e);
     e->dead.push_back(b);
-    e->ndead.store(e->dead.size() + e->dead_tables.size(), std::memory_order_seq_cst);
+    ndead_update(e);
 }
 
 // The tables a block map replaced (mutex held): retired like blocks, so
@@ -182,9 +181,9 @@ void retire_tables(van_engine* e, Map& m) {
     if (!m.has_retired()) return;
     std::vector<BlockTable*> v;
     m.take_retired(&v);
-    const uint64_t g = e->gen.fetch_add(1, std::memory_order_seq_cst) + 1;
+    const uint64_t g = retire_gen_next(e);
     for (BlockTable* t : v) e->dead_tables.push_back({g, t});
-    e->ndead.store(e->dead.size() + e->dead_tables.size(), std::memory_order_seq_cst);
+    ndead_update(e);
 }
 
 // Quiescent point of c (mutex held): c refers to no retired block from here
@@ -199,15 +198,6 @@ void quiesce(van_cpu* c) {
         c->qgen.store(g, std::memory_order_seq_cst);
     }
     if (!e->dead.empty() || !e->dead_tables.empty()) free_dead(e, &c->freeable);
-}
-
-// 16-byte single-copy-atomic load (FEAT_LSE2), the gadgets' read of a ring,
-// table or link entry.
-inline void load_pair(const void* p, uint64_t* a, uint64_t* b) {
-    uint64_t x, y;
-    __asm__ volatile("ldp %0, %1, [%2]" : "=r"(x), "=r"(y) : "r"(p) : "memory");
-    *a = x;
-    *b = y;
 }
 
 // The first block of a run without the mutex: c passes a quiescent point
@@ -244,6 +234,7 @@ bool enter_cached(van_cpu* c, van_aspace* as, uint64_t pc, FastEntry* out) {
 // vCPU that looks a block up without the mutex finds none of them once it
 // has seen their retirement).
 void kill_all(van_engine* e, van_aspace* as) {
+    rgn_kill_range(e, as, 0, ~0ull);
     as->blocks.clear([e](Block* b) { kill_block(e, b, true); });
     as->pages.clear();
     retire_tables(e, as->blocks);
@@ -257,6 +248,7 @@ void kill_all(van_engine* e, van_aspace* as) {
 // together with one generation; their links and self links are left as
 // they are.
 void evict_space(van_engine* e, van_aspace* as) {
+    rgn_kill_range(e, as, 0, ~0ull);
     std::vector<Block*> v;
     v.reserve(as->live_blocks);
     as->blocks.clear([&](Block* b) {
@@ -273,10 +265,10 @@ void evict_space(van_engine* e, van_aspace* as) {
     itab_clear(e, as->itab);
     as->live_blocks = 0;
     e->blocks_invalidated.fetch_add(v.size(), std::memory_order_relaxed);
-    const uint64_t g = e->gen.fetch_add(1, std::memory_order_seq_cst) + 1;
+    const uint64_t g = retire_gen_next(e);
     for (Block* b : v) b->retire_gen = g;
     e->dead.insert(e->dead.end(), v.begin(), v.end());
-    e->ndead.store(e->dead.size() + e->dead_tables.size(), std::memory_order_seq_cst);
+    ndead_update(e);
     retire_tables(e, as->blocks);
 }
 
@@ -306,6 +298,9 @@ void publish(van_cpu* c, van_aspace* as, Block* b) {
             c->stats.cache_evictions++;
         }
     }
+    // A head block enters its unit through the binding of its page in this
+    // space, found or made now, before any vCPU can find the block.
+    if (b->rgn_unit) rgn_attach(rgn_bind(e, c, as, page_of(b->pc), b->host_page, b->rgn_unit), b);
     as->blocks.insert(b);
     retire_tables(e, as->blocks);
     if (b->key == b->pc) {
@@ -388,6 +383,7 @@ void bank_flush(van_cpu* c, van_cpu::TlbBank& b) {
             tlb_set(&b.w[i], kInvalidTag, 0);
         }
     }
+    rgn_spw_drop(&c->a);
     b.log.clear();
     b.overflow = false;
     b.stale.store(false, std::memory_order_relaxed);
@@ -395,6 +391,7 @@ void bank_flush(van_cpu* c, van_cpu::TlbBank& b) {
 
 void bank_flush_range(van_cpu* c, van_cpu::TlbBank& b, uint64_t va, uint64_t len) {
     if (len == 0) return;
+    rgn_spw_drop(&c->a);
     const uint64_t first = va & kPageMask;
     const uint64_t last = (va + len - 1) & kPageMask;
     if (last < first || ((last - first) >> VAN_GUEST_PAGE_SHIFT) >= 64) {
@@ -479,6 +476,13 @@ uint8_t* tlb_page(van_cpu* c, uint64_t page, uint32_t access, uint32_t* fault) {
 void ring_clear(van_engine* e, VcpuAsm* a) {
     for (auto& r : a->ring) store_pair(&r, ~0ull, reinterpret_cast<uint64_t>(&e->sentinel));
     a->ring_top = 0;
+    rgn_ring_clear(e, a);
+}
+
+uint64_t retire_gen_next(van_engine* e) { return e->gen.fetch_add(1, std::memory_order_seq_cst) + 1; }
+
+void ndead_update(van_engine* e) {
+    e->ndead.store(e->dead.size() + e->dead_tables.size() + e->rgn_dead.size(), std::memory_order_seq_cst);
 }
 
 void itab_clear(van_engine* e, PcLink* itab) {
@@ -489,6 +493,7 @@ void itab_clear(van_engine* e, PcLink* itab) {
 bool kill_block(van_engine* e, Block* b, bool whole_space) {
     if (b->dead) return false;
     van_aspace* as = b->as;
+    rgn_detach(b);
     if (!whole_space) {
         as->blocks.erase(b->key);
         erase_block(as->pages, page_of(b->pc), b, &Block::page_idx);
@@ -532,7 +537,13 @@ void free_dead(van_engine* e, Freeable* out) {
         else BlockTable::destroy(e->dead_tables[m].second);
     }
     if (m) e->dead_tables.erase(e->dead_tables.begin(), e->dead_tables.begin() + long(m));
-    e->ndead.store(e->dead.size() + e->dead_tables.size(), std::memory_order_seq_cst);
+    size_t k = 0;
+    for (; k < e->rgn_dead.size() && e->rgn_dead[k]->retire_gen <= safe; ++k) {
+        if (out) out->bindings.push_back(e->rgn_dead[k]);
+        else free_binding(e->rgn_dead[k]);
+    }
+    if (k) e->rgn_dead.erase(e->rgn_dead.begin(), e->rgn_dead.begin() + long(k));
+    ndead_update(e);
 }
 
 void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
@@ -541,15 +552,21 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
     const uintptr_t first = host & pmask;
     const uintptr_t last = (len - 1 > UINTPTR_MAX - host ? UINTPTR_MAX : host + len - 1) & pmask;
     const uintptr_t npages = ((last - first) >> VAN_GUEST_PAGE_SHIFT) + 1;
-    // Translations being made without the mutex from these pages must not be
-    // cached (acquire() checks the generation of their bucket).
-    if (npages >= kCodeGenBuckets) {
-        for (auto& g : e->code_gen) g.fetch_add(1, std::memory_order_release);
-    } else {
-        for (uintptr_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
-            e->code_gen[code_bucket(p)].fetch_add(1, std::memory_order_release);
-            if (p == last) break;
+    {
+        // Translations being made without the mutex from these pages must not
+        // be cached (acquire() checks the generation of their bucket). The
+        // frame cache's entries of these pages go in the same hold of aux_mu:
+        // a match made after the raised generation is read reads the page.
+        std::lock_guard<std::mutex> aux(e->aux_mu);
+        if (npages >= kCodeGenBuckets) {
+            for (auto& g : e->code_gen) g.fetch_add(1, std::memory_order_release);
+        } else {
+            for (uintptr_t p = first;; p += VAN_GUEST_PAGE_SIZE) {
+                e->code_gen[code_bucket(p)].fetch_add(1, std::memory_order_release);
+                if (p == last) break;
+            }
         }
+        rgn_forget_frames(e, first, last);
     }
     std::vector<Block*> victims;
     if (npages <= e->frames.size()) {
@@ -563,6 +580,8 @@ void kill_code_host(van_engine* e, uintptr_t host, size_t len) {
             if (p >= first && p <= last) victims.insert(victims.end(), v.begin(), v.end());
     }
     for (Block* b : victims) kill_block(e, b);
+    VAN_TEST_POINT(kCodeKilled, nullptr, first);
+    rgn_kill_frames(e, first, last);
 }
 
 void drop_code_range(van_aspace* as, uint64_t va, uint64_t len) {
@@ -570,9 +589,12 @@ void drop_code_range(van_aspace* as, uint64_t va, uint64_t len) {
     const PageRange r = page_range(va, len);
     std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
-    if (r.all) kill_all(e, as);
-    else
+    if (r.all) {
+        kill_all(e, as);
+    } else {
+        rgn_kill_range(e, as, r.lo, r.hi);
         for (Block* b : blocks_in(as, r)) kill_block(e, b);
+    }
     free_dead(e);
 }
 
@@ -634,7 +656,17 @@ enum class Table { kNo, kYes, kIfCached };
 // links owned by live blocks; self links and the sentinel only redirect
 // one transition.
 bool patchable(const Link* via) {
-    return via && via->owner && !via->owner->dead && via != &via->owner->self;
+    if (!via) return false;
+    if (const Binding* bd = link_binding(via)) return !rgn_binding_dead(bd);
+    return via->owner && !via->owner->dead && via != &via->owner->self;
+}
+
+// The gadget table entry for a block (mutex held), and the native table's
+// for a head block.
+void table_enter(van_cpu* c, Block* b, uint64_t pc) {
+    store_pair(&c->as.load(std::memory_order_relaxed)->itab[itab_index(pc)], pc,
+               reinterpret_cast<uint64_t>(&b->self));
+    if (b->rgn) rgn_table_enter(c, b, pc);
 }
 
 // b, published and live, found without the mutex: 'via' is patched to it
@@ -652,9 +684,7 @@ bool enter_found(van_cpu* c, Block* b, uint64_t pc, Link* via, Table table) {
                 link_patch(via, b);
                 c->stats.links_patched++;
             }
-            if (table != Table::kNo)
-                store_pair(&c->as.load(std::memory_order_relaxed)->itab[itab_index(pc)], pc,
-                           reinterpret_cast<uint64_t>(&b->self));
+            if (table != Table::kNo) table_enter(c, b, pc);
             quiesce(c);
             lk.unlock();
             c->freeable.free_all();
@@ -687,6 +717,7 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
     van_aspace* as = c->as.load(std::memory_order_relaxed);
     const uint64_t key = block_key(pc, mode);
     bool no_copy = false;
+    bool no_region = false;  // a translation with a region head raced with an invalidation: none this time
     for (;;) {
         // read before the lookup: a flush after it makes a new block transient
         const uint64_t mg = as->map_gen.load(std::memory_order_acquire);
@@ -705,7 +736,7 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
         // PC is copied instead of translating again (zygote's children run
         // the code it ran); not with precompiled registrations, nor for
         // profiled spaces that declare files (their counters differ).
-        const bool may_copy = !no_copy && mode != kModeStep && e->pre_live.load(std::memory_order_acquire) == 0;
+        const bool may_copy = !no_copy && mode == 0 && e->pre_live.load(std::memory_order_acquire) == 0;
         van_page code{};
         const bool have_code = mode != kModeStep &&
                                as->ops.translate(as->ctx, pc & kPageMask, VAN_ACCESS_EXEC, &code) == 0 &&
@@ -716,8 +747,8 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
         if (!copy) {
             // translation time only in profiling engines (two clock reads per block)
             const auto t0 = e->profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0, mode != kModeStep,
-                                 have_code ? &code : nullptr);
+            nb = translate_block(e, as, c, pc, fx, mode == kModeStep ? 1 : 0, mode == 0,
+                                 have_code ? &code : nullptr, mode, !no_region);
             if (e->profile)
                 c->stats.translate_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                       std::chrono::steady_clock::now() - t0)
@@ -734,8 +765,11 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
         }
         if (copy) {
             Block* src = e->templates.find(template_key(key, host));
+            // a source made before the last (un)registration may have the
+            // wrong region head
             if (src && src->key == key && src->host_page == host && !src->dead &&
-                as->map_gen.load(std::memory_order_relaxed) == mg && (!e->profile || no_files(e, as, src->as))) {
+                as->map_gen.load(std::memory_order_relaxed) == mg && (!e->profile || no_files(e, as, src->as)) &&
+                src->rgn_gen == e->rgn_gen.load(std::memory_order_relaxed)) {
                 Block* cb = clone_block(as, c, src, e->code_gen[code_bucket(host)].load(std::memory_order_relaxed));
                 publish(c, as, cb);
                 return cb;
@@ -746,9 +780,19 @@ Block* acquire(van_cpu* c, EngineLock& lk, uint64_t pc, uint64_t mode,
         }
         if (!nb) return nullptr;
         nb->key = key;
-        if (as->map_gen.load(std::memory_order_relaxed) != mg ||
-            e->code_gen[code_bucket(nb->host_page)].load(std::memory_order_relaxed) != nb->code_gen ||
-            (nb->pre && e->pre_gen.load(std::memory_order_acquire) != nb->pre_gen)) {
+        const bool raced = as->map_gen.load(std::memory_order_relaxed) != mg ||
+                           e->code_gen[code_bucket(nb->host_page)].load(std::memory_order_relaxed) != nb->code_gen;
+        if (nb->rgn_unit && (raced || e->rgn_gen.load(std::memory_order_relaxed) != nb->rgn_gen)) {
+            // A head block runs only through a live binding: made again,
+            // without a region head after a race with the page's code or
+            // mapping (that one runs once, as transient blocks do, so the
+            // next dispatch here makes the head again).
+            free_block(nb);
+            no_region = no_region || raced;
+            lk.unlock();
+            continue;
+        }
+        if (raced || no_region || (nb->pre && e->pre_gen.load(std::memory_order_acquire) != nb->pre_gen)) {
             *transient = true;
             return nb;
         }
@@ -788,8 +832,7 @@ Block* select_block(van_cpu* c, uint64_t pc, uint64_t mode, van_exit* fx, Link* 
         }
         if (table == Table::kYes ||
             (table == Table::kIfCached && c->stats.blocks_translated + c->stats.blocks_cloned == made))
-            store_pair(&c->as.load(std::memory_order_relaxed)->itab[itab_index(pc)], pc,
-                       reinterpret_cast<uint64_t>(&b->self));
+            table_enter(c, b, pc);
     }
     quiesce(c);
     if (b && transient) retire(e, b);  // after quiesce: freed only after the next one
@@ -1085,6 +1128,7 @@ van_engine* van_engine_create(const van_engine_config* cfg) {
     s.op = reinterpret_cast<const uint64_t*>(&s.self);
     s.target_pc = ~0ull;
     s.self = &s;
+    rgn_init(e);
     return e;
 }
 
@@ -1093,6 +1137,7 @@ void van_engine_destroy(van_engine* e) {
     while (!e->spaces.empty()) van_aspace_destroy(e->spaces.back());
     while (!e->cpus.empty()) van_cpu_destroy(e->cpus.back());
     free_dead(e);  // no vCPU left: everything retired
+    rgn_destroy(e);
     delete e;
 }
 
@@ -1124,6 +1169,7 @@ void van_aspace_destroy(van_aspace* as) {
             if (c->as.load(std::memory_order_relaxed) == as) {
                 c->as.store(nullptr, std::memory_order_relaxed);
                 c->a.itab = nullptr;
+                c->a.ntab = e->rgn_empty_ntab;
                 ring_clear(e, &c->a);
             }
         for_banks_of(e, as, [](van_cpu* c, van_cpu::TlbBank& b) {
@@ -1132,6 +1178,11 @@ void van_aspace_destroy(van_aspace* as) {
         });
         as->destroying = true;
         kill_all(e, as);
+        // no vCPU has the space selected: its native table goes with it
+        std::free(as->ntab);
+        as->ntab = nullptr;
+        for (auto& [pc, r] : as->rgn_gadget_recs) delete r;
+        as->rgn_gadget_recs.clear();
         // Its retired blocks go like any others: a vCPU of another space may
         // have found one as a copy source without the mutex (they never
         // refer to the space).
@@ -1156,6 +1207,7 @@ void van_aspace_invalidate(van_aspace* as, uint64_t va, uint64_t len) {
     van_engine* e = as->e;
     std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
+    rgn_kill_range(e, as, r.lo, r.hi);
     for (Block* b : blocks_in(as, r)) kill_block(e, b);
     for_banks_of(e, as, [&](van_cpu* c, van_cpu::TlbBank& b) { bank_flush_range(c, b, r.lo, r.hi - r.lo); });
     free_dead(e);
@@ -1177,11 +1229,13 @@ void van_aspace_flush_tlb(van_aspace* as, uint64_t va, uint64_t len) {
     const PageRange r = page_range(va, len);
     std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
+    rgn_kill_range(e, as, r.lo, r.hi);  // bindings are killed, not verified
     for (Block* b : blocks_in(as, r)) mark_verify(b);
     if (r.all)
         flush_banks_for_all_of(e, as);
     else
         for_banks_of(e, as, [&](van_cpu* c, van_cpu::TlbBank& b) { bank_flush_range(c, b, r.lo, r.hi - r.lo); });
+    free_dead(e);
 }
 
 void van_aspace_flush_tlb_deferred(van_aspace* as, uint64_t va, uint64_t len) {
@@ -1190,7 +1244,9 @@ void van_aspace_flush_tlb_deferred(van_aspace* as, uint64_t va, uint64_t len) {
     const PageRange r = page_range(va, len);
     std::lock_guard<EngineMutex> lock(e->mu);
     as->map_gen.fetch_add(1, std::memory_order_release);
+    rgn_kill_range(e, as, r.lo, r.hi);
     for (Block* b : blocks_in(as, r)) mark_verify(b);
+    free_dead(e);
 }
 
 void van_engine_invalidate_code(van_engine* e, const void* host, size_t len) {
@@ -1235,7 +1291,10 @@ van_cpu* van_cpu_create(van_engine* e) {
     c->pre_env.tlb_mask = VAN_TLB_ENTRIES - 1;
     c->a.pre_env = &c->pre_env;
     ring_clear(e, &c->a);
+    rgn_spw_drop(&c->a);
+    c->a.ntab = e->rgn_empty_ntab;
     std::lock_guard<EngineMutex> lock(e->mu);
+    rgn_fill_tails(e, &c->a);
     e->cpus.push_back(c);
     return c;
 }
@@ -1269,6 +1328,8 @@ void van_cpu_set_aspace(van_cpu* c, van_aspace* as) {
     c->stats.aspace_switches++;
     c->as.store(as, std::memory_order_relaxed);
     c->a.itab = as ? as->itab : nullptr;
+    c->a.ntab = as && as->ntab ? as->ntab : c->e->rgn_empty_ntab;
+    rgn_spw_drop(&c->a);
     if (!as) {  // the banks stay
         ring_clear(c->e, &c->a);
         return;
@@ -1317,19 +1378,27 @@ void van_cpu_flush_tlb_range(van_cpu* c, van_aspace* as, uint64_t va, uint64_t l
     }
 }
 
+// The engine's own pending bit (VAN_RGN_PENDING_KILL) is never set, cleared
+// or reported through these.
 void van_cpu_post(van_cpu* c, uint32_t bits) {
     __atomic_fetch_or(&c->a.pending, bits & kKnownPending, __ATOMIC_SEQ_CST);
 }
 void van_cpu_clear(van_cpu* c, uint32_t bits) {
-    __atomic_fetch_and(&c->a.pending, ~bits, __ATOMIC_SEQ_CST);
+    __atomic_fetch_and(&c->a.pending, ~(bits & ~uint32_t(VAN_RGN_PENDING_KILL)), __ATOMIC_SEQ_CST);
 }
 uint32_t van_cpu_pending(const van_cpu* c) {
-    return __atomic_load_n(&c->a.pending, __ATOMIC_SEQ_CST);
+    return __atomic_load_n(&c->a.pending, __ATOMIC_SEQ_CST) & ~uint32_t(VAN_RGN_PENDING_KILL);
 }
 void van_cpu_get_stats(const van_cpu* c, van_stats* out) {
     *out = c->stats;
     out->blocks_invalidated = c->blocks_invalidated.load(std::memory_order_relaxed);
     out->tlb_flushes = c->tlb_flushes.load(std::memory_order_relaxed);
+    out->rgn_enters = c->a.rgn_stat[VAN_RGN_STAT_ENTERS];
+    out->rgn_exits = c->a.rgn_stat[VAN_RGN_STAT_EXITS];
+    out->rgn_steps = c->a.rgn_stat[VAN_RGN_STAT_STEPS];
+    out->rgn_polls = c->a.rgn_stat[VAN_RGN_STAT_POLLS];
+    out->rgn_indirect = c->a.rgn_stat[VAN_RGN_STAT_INDIRECT];
+    out->rgn_syscalls = c->a.rgn_stat[VAN_RGN_STAT_INSN];
 }
 
 uint64_t van_engine_blocks_invalidated(const van_engine* e) {
@@ -1387,7 +1456,14 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             ex.pc = st->pc;
             break;
         }
-        const uint32_t p = van_cpu_pending(c);
+        uint32_t p = __atomic_load_n(&a.pending, __ATOMIC_SEQ_CST);
+        if (p & VAN_RGN_PENDING_KILL) {
+            // a binding of this space was killed: leave nothing in the rings
+            // that may lead into it (engine-internal, never reported)
+            __atomic_fetch_and(&a.pending, ~uint32_t(VAN_RGN_PENDING_KILL), __ATOMIC_SEQ_CST);
+            ring_clear(e, &a);
+            p &= ~uint32_t(VAN_RGN_PENDING_KILL);
+        }
         if (p) {
             ex.kind = (p & VAN_PENDING_STOP) ? VAN_EXIT_STOP : VAN_EXIT_IRQ;
             ex.pc = st->pc;
@@ -1498,6 +1574,36 @@ uint32_t run(van_cpu* c, van_cpu_state* st, uint64_t budget, van_exit* out, bool
             break;
         case VAN_VC_EXIT_PENDING:
             break;  // the poll at the top reports it with st->pc = target
+        case VAN_VC_EXIT_RGN_POLL:
+            break;  // like PENDING; the budget check below reports an exhausted budget
+        case VAN_VC_EXIT_RGN_RESOLVE: {
+            // an unresolved exit link of a binding to an exit block (the
+            // link may belong to a binding killed meanwhile; select_block
+            // reads it only under the mutex)
+            c->stats.resolve_exits++;
+            van_exit fx{};
+            Block* t = select_block(c, st->pc, kModeExit, &fx, a.exit_link, Table::kNo);
+            if (!t) {
+                ex = fx;
+                done = true;
+                break;
+            }
+            next = t;
+            break;
+        }
+        case VAN_VC_EXIT_RGN_STEP: {
+            // region code left the instruction at st->pc to gadget code: its
+            // exit block, which ends before the next word the unit covers
+            van_exit fx{};
+            Block* t = select_block(c, st->pc, kModeExit, &fx, nullptr, Table::kNo);
+            if (!t) {
+                ex = fx;
+                done = true;
+                break;
+            }
+            next = t;
+            break;
+        }
         case VAN_VC_EXIT_BUDGET:
             ex = {};
             ex.kind = VAN_EXIT_BUDGET;

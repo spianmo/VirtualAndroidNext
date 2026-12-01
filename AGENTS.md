@@ -16,17 +16,19 @@ unrelated changes.
 
 ```text
 app/      iOS application (Xcode project)        -> runtime, images
-runtime/  kernel loader, host bridge, vCPUs      -> engine, devices, images
+runtime/  kernel loader, host bridge, vCPUs      -> engine, devices, images, pack
 engine/   A64 userspace engine                   -> (platform only)
 devices/  ranchu board device models             -> (platform only)
 images/   catalog, profiles, installer           -> (platform only)
+pack/     native-code packs: dylib, code signing -> (platform only)
 kernel/   pinned Linux + generated patch series  (Kbuild, built on the build server)
 tools/    developer tools; tools/lint repository checks
 tests/    repository-wide checks
 docs/     architecture, testing, roadmap, optimization history
 ```
 
-- No dependency cycles and no edges between `engine`, `devices` and `images`.
+- No dependency cycles and no edges between `engine`, `devices`, `images` and
+  `pack`.
 - Each component owns its CMake targets and source lists.
 - Test-only hooks live in test targets, never in production targets.
 

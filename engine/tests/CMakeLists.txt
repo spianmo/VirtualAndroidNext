@@ -2,8 +2,15 @@
 #
 # Engine tests:
 #   engine-unit            decoder, TLB, translation cache, chaining, exits, FP/SIMD,
-#                          exclusives and atomics, code hash, profile, file identity and
-#                          precompiled code with a test-only precompiled block (unit)
+#                          exclusives and atomics, code hash, profile, file identity,
+#                          precompiled code with a test-only precompiled block, and the
+#                          native units' identity functions and declarations (unit)
+#   engine-region          the region runtime: hand-written native units (rgn_units.S) run
+#                          against the gadget path, links, ring, inline cache, native table,
+#                          fills and faults, polls and budget, kills while vCPUs run (unit)
+#   engine-region-race     the region runtime's lookups of a page's unit against an
+#                          invalidation of the page, forced through the interleaving points
+#                          (unit, van_engine_hooked)
 #   engine-native-diff     random and exhaustive sequences against native execution (unit)
 #   engine-atomic-stress   threads on one address space; atomic counters must be exact (unit)
 #   engine-code-stress     IC IVAU and host-side code invalidation while vCPUs of one address
@@ -36,10 +43,22 @@ add_executable(engine_unit_tests
     test_exec.cc
     test_fpsimd.cc
     test_mmu.cc
-    test_sys.cc)
+    test_sys.cc
+    test_units.cc)
 target_link_libraries(engine_unit_tests PRIVATE van_engine_internal)
 van_target_defaults(engine_unit_tests)
 van_add_test(NAME engine-unit SUITE unit COMMAND engine_unit_tests)
+
+# engine-region: the region runtime with hand-written units (rgn_units.S,
+# its own object library so engine-gadget-bank checks its disassembly too).
+add_library(engine_rgn_units OBJECT rgn_units.S)
+add_dependencies(engine_rgn_units van_engine_generated)
+target_include_directories(engine_rgn_units PRIVATE "${VAN_ENGINE_GEN}")
+add_executable(engine_region_tests test_main.cc test_region.cc tsan_suppressions.cc
+    $<TARGET_OBJECTS:engine_rgn_units>)
+target_link_libraries(engine_region_tests PRIVATE van_engine_internal Threads::Threads)
+van_target_defaults(engine_region_tests)
+van_add_test(NAME engine-region SUITE unit COMMAND engine_region_tests)
 
 add_executable(engine_native_diff native_diff.cc)
 target_link_libraries(engine_native_diff PRIVATE van_engine_internal)
@@ -89,6 +108,14 @@ target_link_libraries(engine_code_race PRIVATE van_engine_hooked Threads::Thread
 van_target_defaults(engine_code_race)
 van_add_test(NAME engine-code-race SUITE unit COMMAND engine_code_race)
 
+# test_region.cc's hooked cases (VAN_ENGINE_TEST_HOOKS) with the same units.
+add_executable(engine_region_race test_main.cc test_region.cc tsan_suppressions.cc
+    $<TARGET_OBJECTS:engine_rgn_units>)
+target_link_libraries(engine_region_race PRIVATE van_engine_hooked Threads::Threads)
+van_target_defaults(engine_region_race)
+van_add_test(NAME engine-region-race SUITE unit
+    COMMAND engine_region_race rgn_race_head rgn_race_link rgn_race_indirect rgn_race_head_retry)
+
 # ThreadSanitizer builds (-fsanitize=thread in CMAKE_CXX_FLAGS) check the
 # suppressions' scope.
 if(CMAKE_CXX_FLAGS MATCHES "-fsanitize=([a-z,]*,)?thread")
@@ -107,7 +134,8 @@ van_add_python_test(NAME engine-gadget-bank SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/check_bank.py"
     ARGS --generator "${PROJECT_SOURCE_DIR}/engine/gen/gen_gadgets.py"
          --objdump "${CMAKE_OBJDUMP}"
-         --object "$<TARGET_OBJECTS:van_engine_gadgets>")
+         --object "$<TARGET_OBJECTS:van_engine_gadgets>"
+         --units "$<TARGET_OBJECTS:engine_rgn_units>")
 # engine-hotset: van_hotset.py reads, merges and checks the hot-set files the
 # engine and the van_hotset library write.
 add_executable(engine_hotset_writer hotset_writer.cc)

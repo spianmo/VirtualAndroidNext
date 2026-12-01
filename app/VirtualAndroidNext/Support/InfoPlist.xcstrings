@@ -180,6 +180,24 @@
           }
         }
       }
+    },
+    "Signing certificate" : {
+      "comment" : "The .p12 document type's name (Files, the share sheet): a certificate with its private key for Native code",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signing certificate"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "签名证书"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
