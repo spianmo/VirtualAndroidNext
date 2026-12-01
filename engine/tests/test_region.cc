@@ -753,18 +753,33 @@ TEST(rgn_resolver_busy) {
 
 // Bindings die while their vCPU runs their code: host invalidations from a
 // thread and IC IVAU from a second vCPU of the same space; the looping vCPU
-// leaves at its next poll, binds again and its count stays exact.
+// is bound before they start, leaves at its next poll, binds again and runs
+// unit code once they have ended (while they go on, a head translation that
+// races with one runs once without its head, so how often it binds
+// meanwhile depends on the host's speed) and its count stays exact.
 TEST(rgn_kill_while_running) {
     World u(true);
     u.g.load(kI, page_ivau());
     van_cpu* c2 = van_cpu_create(u.g.e);
     van_cpu_set_aspace(c2, u.g.as);
+    u.reset();
+    u.g.st.x[8] = 1ull << 40;
+    u.g.st.pc = kA + 68;
+    // bound and running before the invalidations start
+    uint32_t kind = van_run(u.g.c, &u.g.st, 200000, &u.g.ex);
+    bool exact = u.g.st.x[0] + u.g.st.x[8] == (1ull << 40);
+    const van_stats before = stats(u);
+    CHECK(kind == VAN_EXIT_BUDGET);
+    CHECK(before.rgn_bindings >= 1);
+    CHECK(before.rgn_enters >= 1);
     std::atomic<bool> stop{false};
+    std::atomic<int> ended{0};  // the killer and the IC IVAU vCPU done
     std::thread killer([&] {
         for (int i = 0; i < 200 && !stop.load(); ++i) {
             van_engine_invalidate_code(u.g.e, u.g.host(kA), 4096);
             std::this_thread::sleep_for(std::chrono::microseconds(500));
         }
+        ended++;
     });
     std::atomic<uint32_t> ivau_exit{0};
     std::thread ivau([&] {
@@ -775,22 +790,26 @@ TEST(rgn_kill_while_running) {
         st.pc = kI;
         van_exit ex{};
         ivau_exit = van_run(c2, &st, 0, &ex);
+        ended++;
     });
     std::thread watchdog([&] {
         for (int i = 0; i < 20000 && !stop.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!stop.load()) van_cpu_post(u.g.c, VAN_PENDING_STOP);
     });
-    u.reset();
-    u.g.st.x[8] = 1ull << 40;
-    u.g.st.pc = kA + 68;
-    uint32_t kind = 0;
-    bool exact = true;
-    const auto t0 = std::chrono::steady_clock::now();
-    for (int runs = 0; runs < 100000; ++runs) {
+    // runs go on until the invalidations have ended and three more runs
+    // followed them (bounded: the watchdog stops the vCPU after 20 s)
+    van_stats at_end{};
+    int after = -1;
+    for (int runs = 0; runs < 1000000 && after < 3; ++runs) {
         kind = van_run(u.g.c, &u.g.st, 200000, &u.g.ex);
         exact = exact && u.g.st.x[0] + u.g.st.x[8] == (1ull << 40);
         if (kind != VAN_EXIT_BUDGET) break;
-        if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(300)) break;
+        if (after >= 0) {
+            ++after;
+        } else if (ended.load() == 2) {
+            at_end = stats(u);
+            after = 0;
+        }
     }
     killer.join();
     ivau.join();
@@ -798,10 +817,13 @@ TEST(rgn_kill_while_running) {
     watchdog.join();
     CHECK(exact);
     CHECK(kind == VAN_EXIT_BUDGET);
+    CHECK_EQ(after, 3);
     CHECK_EQ(ivau_exit.load(), uint32_t(VAN_EXIT_SYSCALL));
     const van_stats s = stats(u);
-    CHECK(s.rgn_bindings > 1);
-    CHECK(s.rgn_enters > 1);
+    // the binding of the first run died and the vCPU bound the page again,
+    // and it ran unit code after the last invalidation
+    CHECK(s.rgn_bindings > before.rgn_bindings);
+    CHECK(s.rgn_enters > at_end.rgn_enters);
     van_cpu_destroy(c2);
 }
 
