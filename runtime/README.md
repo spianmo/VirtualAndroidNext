@@ -25,9 +25,9 @@ the fault hook).
 | `include/van/runtime/port_endpoint.h` | `PortEndpoint`, the host end of a named console port (Console ports) |
 | `include/van/runtime/config.h` | the option file and boot.json |
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
-| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, the instance's lock, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
+| `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, the instance's lock, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `native_*` its native code (Native code), `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its reader of Telecom's ring vibration (`ring_vibration.*`: Host bridges, the ring's end), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-android-gpu`, `runtime-vm-host`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-android-gpu`, `runtime-vm-host`, `runtime-native`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -2418,7 +2418,9 @@ callbacks refused, version 5's without `cellular`, a cellular past 1
 refused, version 6's without `outgoing_calls` and `call_handoff`,
 outgoing calls past `VAN_VM_OUTGOING_HOST` and `VAN_VM_OUTGOING_HOST`
 without `call_handoff` refused, version 7's without `notifications`,
-notifications past `ON` and `ON` without the callback refused), the
+notifications past `ON` and `ON` without the callback refused, version
+8's without `native_certificate` and `native_sign`, one of them alone
+refused), the
 Bluetooth pushes' values as the controller's (an advertisement, a GATT
 database, a reason, each bad one
 refused), the
@@ -3123,6 +3125,137 @@ asks again; allowed always, in again without a question; an
 `ADB_VENDOR_KEYS` key trusted, in without one; denied, `adb devices` shows
 it unauthorized and it never reaches adbd.
 
+## Native code (`van_vm_native_*`)
+
+The in-process guest makes native host code for the guest pages it runs
+most (`engine/README.md`, Native units), on the device, and runs it in
+place of the engine's gadgets: it profiles the guest, generates units
+with `van_codegen` from the bytes of the frames the engine translates,
+writes them as a pack (`pack/README.md`, Native-code packs), signs it
+with the application's identity (`van_vm_host` version 9), loads it with
+`dlopen` and registers its units with the engine. The guest is never
+changed: units match pages by their bytes, so whatever runs where a unit
+has no match, a mismatch or a failure runs on gadgets with the same
+result. Off by default (`van_vm_native_configure()`).
+`src/native_code.*` is the pipeline, `src/native_profile.*` its profile,
+`src/native_store.*` the packs' directory, `src/native_packs.*` making,
+signing and loading packs, `src/native_hooks.h` what the kernel's host
+tells it (`van_kernel_host_options.native`).
+
+- Profile: while native code is on, the kernel's host maps the guest pc
+  of every IRQ and budget exit of an engine run (the timer's ticks and
+  every 2^20 instructions: samples of where the vCPUs spend their time) to
+  its frame with the kernel's page walk, still in the run's state, and
+  puts the frame, the word and whether the page is writable into the
+  vCPU's ring (8192 events, no lock, no allocation; a full ring drops
+  them, counted). The pipeline's thread (`van-native`, utility QoS, every
+  250 ms, waiting while the guest is paused) counts each frame's samples
+  (halved every 5 minutes; at most 32768 frames, the coldest dropped) and
+  the words sampled, which are block starts, the generator's entry hints.
+  A frame the kernel frees or writes (its `engine_invalidate_code`)
+  starts again from nothing.
+- Examination: a sampled frame's bytes are copied (only RAM and the files
+  area's mapped part, while the run lasts) and its index and digest
+  computed: a loaded unit with them covers it (its samples at covered
+  words are counted: the status's covered share), else it is a candidate.
+- What is never generated: code the guest writes. A frame on which the
+  guest ran `IC IVAU` (the engine's `code_invalidated`: ART's JIT cache,
+  other JITs, self-modifying code) is left out until the kernel frees or
+  writes it; so is a page writable and executable at once. File-backed
+  code is generated wherever it comes from: the image's partitions and
+  APEX payloads, and the third-party apps' native libraries and their
+  `odex`/`oat` code under `/data` (their pages are page-cache frames like
+  the system's), since a unit matches a page by its bytes.
+- Generation (`van_vm_native_generate()`, or automatically): the hottest
+  candidates with at least 2 samples, up to 2048 units or 64 MiB of code
+  per pack, each from a fresh copy of its frame (a torn copy is bytes no
+  page has, which matches nothing; one whose bytes changed since its
+  examination waits for the next) with its sampled words as hints and the
+  pinned map, every emitted word checked (`VAN_CODEGEN_F_LINT`). The
+  automatic one waits until the run has lasted 60 s, 16 candidates are
+  hot, 120 s passed since the last, and the guest is idle (fewer than 150
+  samples a second over the last 10 s); a backlog older than 10 minutes
+  goes without idleness.
+- The pack: `pack-<n>.dylib` (the next number, above every pack this
+  process loaded) under `<instance>/native/<image key>/`, the key the first
+  16 hex digits of `van_code_hash()` of the image's build fingerprint
+  (boot.json's image's `build.prop`: `ro.build.fingerprint`, else
+  `ro.system.build.fingerprint`, else the store id and revision); its
+  header names the unit ABI, the map, the CPU profile, the fingerprint,
+  the generator (`van_codegen_abi_version()` and the build of the image
+  that holds the generator: its `LC_UUID`) and the signing certificate.
+  It is signed with the host's identity (macOS without one: ad hoc; an
+  iPhone without one makes nothing), written atomically (a temporary
+  file, `F_FULLFSYNC`, rename, the directory's sync) and only when at least
+  1 GiB of disk stays free, then loaded and registered at once.
+  `state.json` beside the packs keeps each pack's last use, the next
+  number and the last generation.
+- Loading (before each run, and a new pack at once): a pack's header is
+  read alone and compared first; then a marker `<pack>.attempt` is
+  written, the pack `dlopen`ed, every page of its code read once (the
+  system checks a page's hash as it maps it, so a page that fails does it
+  here), every unit checked (`van_pack_native_read_loaded()`), and the
+  marker removed. A marker found at the next start means the load ended
+  the process: that pack is deleted (`VAN_VM_NATIVE_KILLED`). A pack is
+  never closed while an engine may run its code; packs whose files went
+  are closed before the next run.
+- Invalidation, before each run: the directories of other images (an
+  image update changes the fingerprint) and leftovers go; a pack whose
+  header names another format, unit ABI, map, CPU profile, image or
+  generator is deleted; a pack signed with another certificate than the
+  identity's (a renewal, another account, the first identity after ad
+  hoc packs) has its header's certificate rewritten and is signed again
+  with the identity (no unit is made again), one that cannot be is
+  deleted; an expired identity signs nothing (`VAN_VM_NATIVE_IDENTITY_EXPIRED`,
+  its end in the status beforehand, so the application warns).
+- Budget: the image's packs take at most `van_vm_native_config.budget`
+  bytes (default 256 MiB); past it the least recently used packs (a
+  pack is used when one of its units covers a frame the profile finds)
+  are deleted and their units unregistered. More than 8 loaded packs are
+  merged into one (their units copied, signed again; the next run loads
+  it).
+- Fallback: no identity, an identity that cannot be read or has expired,
+  a pack the system refuses (deleted), a load that ended the process
+  (deleted), low disk (retried after 10 minutes), a generator or build
+  error, an unreadable image: each is the status's `problem` and `error`
+  and a log line; the guest runs on (on gadgets where no unit matches);
+  none ends the run.
+- The API (`van/vm.h`): `van_vm_native_configure()` (on or off, the
+  budget; on during a run loads the packs and starts the profile at once,
+  off stops profiling and generation, units registered stay until the
+  run ends), `van_vm_native_get_status()` (activity, problem and error,
+  packs on disk and loaded, units, bytes, budget, the last generation,
+  the identity's end, samples and covered samples of the run, hot pages
+  not covered, region entries), `van_vm_native_generate()` (now, from the
+  run's profile) and `van_vm_native_forget()` (every pack of the instance
+  deleted, the run's units unregistered). The identity is
+  `van_vm_host.native_certificate` and `native_sign` (version 9), taken
+  at each start.
+- Log lines (kernel.log, during runs): `van-native: on|off`, `loaded
+  <pack>: N units, M MiB of code, in T ms`, `registered N units of M
+  packs`, `made <pack>: N units (I guest instructions), M MiB of code, D
+  MiB on disk; generated in T ms, built and signed in T ms, written in T
+  ms, loaded and registered in T ms`, `signed <pack> again for the
+  current identity`, `deleted <pack>: <reason>`, `merged N packs ...`,
+  `the run ended: N samples (C at covered words, W in code the guest
+  writes, X in writable pages), F frames profiled`.
+- Platforms: macOS and iOS on arm64 make and load packs; Linux and the
+  iOS Simulator report `VAN_VM_NATIVE_UNSUPPORTED` (Linux's tests make
+  packs and keep the directory, but load none).
+- `runtime-native` (unit): on every host the profile (counts, hints, a
+  changed frame, decay, the frame limit, the bounded rings), the
+  directory (other images', leftovers, a load marker, headers of another
+  generator, image or number, damaged files, the budget's order kept in
+  `state.json`, low disk, forget) and the fingerprint; on macOS on arm64
+  the whole path on an engine of its own: a guest page's samples, a pack
+  made, signed ad hoc, written, loaded and registered, the guest's code
+  then run in units with the gadgets' result, the next launch loading it
+  from disk, on and off during a run, forget; code the guest writes not
+  generated until its frame changes; low disk, an unreadable or expired
+  identity, an unsigned pack (refused and deleted), a load marker, another
+  image, each leaving the gadgets' result; a throwaway identity made at
+  test time signing an ad hoc pack again.
+
 ## The freestanding kernel (`van-kernel`)
 
 ```sh
@@ -3469,6 +3602,14 @@ The bridge's errors are Linux errno values on both.
   `engine/tools/van_hotset.py` merges and shows them. `engine_stats = true`
   logs the same line (`van-kernel: engine stats at ...`) with an engine
   that does not profile, and writes no file.
+- Native code (`van_kernel_host_options.native`, the in-process guest's
+  pipeline: Native code): the host tells it the engine's creation (with
+  guest RAM and which frames may be read), sets the engine's
+  `code_invalidated` hook to it, and while it samples maps the guest pc of
+  each IRQ and budget exit of a run to its frame (the kernel's page walk,
+  before the run state ends, on the engine stack) and tells it; it tells
+  it the frames the kernel frees or writes and, once every carrier ended
+  and before the device runtime goes, the run's end.
 - Engine units (`engine_units = <page set>`; macOS and Linux builds only,
   for development and measurement, never iOS): when the host creates the
   engine it generates a native unit for every page of the page set with

@@ -261,6 +261,33 @@ TEST(host_copied_by_size)
     CHECK(copy_host(n8, &out, &why));
 }
 
+TEST(native_identity_of_version_9)
+{
+    // version 8's struct ends before native_certificate: a caller of it has
+    // no identity (packs ad hoc); version 9 takes both callbacks or neither
+    static_assert(kHostSizes[kHostNativeVersion - 1] == offsetof(van_vm_host, notification) + sizeof(void*));
+    van_vm_host h = one_camera_host();
+    h.native_certificate = [](void*, uint8_t*, size_t*) -> int32_t { return -1; };
+    h.native_sign = [](void*, const uint8_t*, size_t, const uint8_t*, uint8_t*, size_t*) -> int32_t { return -1; };
+    van_vm_host out{};
+    std::string why;
+    van_vm_host v8 = h;
+    v8.version = kHostNativeVersion - 1;
+    v8.size = kHostSizes[kHostNativeVersion - 1];
+    REQUIRE(copy_host(v8, &out, &why));
+    CHECK(out.native_certificate == nullptr && out.native_sign == nullptr);
+    REQUIRE(copy_host(h, &out, &why));
+    CHECK(out.native_certificate == h.native_certificate && out.native_sign == h.native_sign);
+    van_vm_host one = h;
+    one.native_sign = nullptr;
+    CHECK(refused(one, "both or neither"));
+    one = h;
+    one.native_certificate = nullptr;
+    CHECK(refused(one, "both or neither"));
+    one.native_sign = nullptr;
+    CHECK(copy_host(one, &out, &why));
+}
+
 TEST(vibrator_calls)
 {
     using van::devices::virtio::InputRumble;

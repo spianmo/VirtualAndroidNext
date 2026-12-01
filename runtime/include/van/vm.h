@@ -101,8 +101,10 @@ extern "C" {
  * 10: the modem's calls (van_vm_modem_*)
  * 11: notifications (van_vm_set_notifications, van_vm_notification_open)
  * 12: the renderer's GPU gate (van_vm_gpu_pause, van_vm_gpu_resume,
- *     van_vm_get_gpu_info); a lost GPU context fails the run */
-#define VAN_VM_ABI_VERSION 12u
+ *     van_vm_get_gpu_info); a lost GPU context fails the run
+ * 13: native code (van_vm_native_*; van_vm_host version 9's signing
+ *     identity) */
+#define VAN_VM_ABI_VERSION 13u
 
 enum van_vm_state {
 	VAN_VM_STOPPED = 0,	/* not running: before a start, after a stop or a halt (detail: the halt status) */
@@ -331,11 +333,12 @@ int van_vm_read_screen(van_vm *vm, uint8_t *rgba, size_t size, uint32_t *width, 
 
 /* ---- Host peripherals (see above; runtime/README.md, Host bridges) ---- */
 
-/* 8: notifications (notifications, notification); 7: calls
+/* 9: native code's signing identity (native_certificate, native_sign);
+ * 8: notifications (notifications, notification); 7: calls
  * (outgoing_calls, call_handoff); 6: cellular (each version's struct is
  * the next one's up to the fields that version adds; 5: bluetooth; 4:
  * keyboard; 3: fingerprint_request; 2: vibrate) */
-#define VAN_VM_HOST_VERSION 8u
+#define VAN_VM_HOST_VERSION 9u
 
 /* The guest's sensors (the stock emulator's qemud:sensors ids). Android's
  * units and axes: m/s^2, rad/s, uT, degrees, Celsius, cm, lux, hPa, %. A
@@ -824,6 +827,25 @@ typedef struct van_vm_host {
 	uint32_t notifications;
 	uint32_t reserved8;
 	void (*notification)(void *opaque, const struct van_vm_notification *notification);
+
+	/* Version 9. Native code's signing identity (runtime/README.md, Native
+	 * code): the packs the runtime makes are signed with it, so the system
+	 * loads them (an iPhone: a development certificate of the application's
+	 * provisioning profile). native_certificate copies the identity's leaf
+	 * certificate (DER) into der (capacity *len), sets *len and returns 0,
+	 * or returns -1 when there is none now. native_sign writes the
+	 * RSASSA-PKCS1-v1_5 SHA-256 signature of message (digest: its SHA-256)
+	 * with the identity's private key into signature (capacity
+	 * *signature_len; exactly the key's size), sets *signature_len and
+	 * returns 0, or -1. Both or neither. Called on the runtime's
+	 * native-code thread (utility QoS) or the boot thread before a run,
+	 * never a guest thread: they may take a moment (the keychain) but must
+	 * not call van_vm_stop() or van_vm_destroy(). NULL: packs are signed
+	 * ad hoc, which macOS loads (without the hardened runtime) and an
+	 * iPhone does not. */
+	int32_t (*native_certificate)(void *opaque, uint8_t *der, size_t *len);
+	int32_t (*native_sign)(void *opaque, const uint8_t *message, size_t message_len, const uint8_t digest[32],
+			       uint8_t *signature, size_t *signature_len);
 } van_vm_host;
 
 /* A fix as the guest's GNSS HAL shows it (API 37): latitude, longitude
@@ -946,6 +968,81 @@ int van_vm_modem_handoff_state(van_vm *vm, uint32_t id, int32_t state);
  * reaches the host only with the start's call_handoff (else the calls stay
  * simulated). 0, or -1 for another value */
 int van_vm_modem_set_outgoing_calls(van_vm *vm, uint32_t outgoing);
+
+/* ---- Native code (runtime/README.md, Native code) ---- */
+
+/*
+ * The runtime profiles the guest's hot code, makes native host code for its
+ * pages (packs: Mach-O dylibs it signs with van_vm_host's native identity,
+ * under <instance>/native), loads them and runs that code instead of the
+ * engine's gadgets. Off by default. Any failure (no identity, a pack the
+ * system refuses, low disk, a generator error) leaves the guest on gadgets
+ * and is told in the status; none ends the run.
+ */
+
+/* van_vm_native_status.activity */
+enum van_vm_native_activity {
+	VAN_VM_NATIVE_OFF = 0,		/* off */
+	VAN_VM_NATIVE_IDLE = 1,		/* on, no run in progress */
+	VAN_VM_NATIVE_PROFILING = 2,	/* on, a run: its profile is collected, packs made when due */
+	VAN_VM_NATIVE_GENERATING = 3,	/* a pack is being made */
+	VAN_VM_NATIVE_LOADING = 4,	/* the packs are checked and loaded (before a run) */
+};
+
+/* van_vm_native_status.problem: the last failure (0: none) */
+enum van_vm_native_problem {
+	VAN_VM_NATIVE_OK = 0,
+	VAN_VM_NATIVE_UNSUPPORTED = 1,		/* this build cannot load packs (the Simulator, Linux) */
+	VAN_VM_NATIVE_NO_IDENTITY = 2,		/* no signing identity (an iPhone loads no ad hoc pack) */
+	VAN_VM_NATIVE_IDENTITY_EXPIRED = 3,	/* the identity's certificate has expired */
+	VAN_VM_NATIVE_IDENTITY_INVALID = 4,	/* its certificate cannot be read, or its key is not RSA */
+	VAN_VM_NATIVE_REFUSED = 5,		/* the system refused a pack (its signature): deleted */
+	VAN_VM_NATIVE_KILLED = 6,		/* loading a pack ended the process before: deleted */
+	VAN_VM_NATIVE_DISK = 7,			/* not enough free disk */
+	VAN_VM_NATIVE_GENERATOR = 8,		/* the generator or a pack's build failed */
+	VAN_VM_NATIVE_IO = 9,			/* a pack could not be read or written */
+	VAN_VM_NATIVE_NO_IMAGE = 10,		/* the instance's image cannot be read */
+};
+
+typedef struct van_vm_native_config {
+	uint64_t size;		/* sizeof(struct van_vm_native_config) */
+	uint32_t enabled;	/* 1 on, 0 off */
+	uint32_t reserved;
+	uint64_t budget;	/* bytes of packs per image, least recently used deleted past it; 0: 256 MiB */
+} van_vm_native_config;
+
+typedef struct van_vm_native_status {
+	uint64_t size;			/* sizeof(struct van_vm_native_status), set by the caller */
+	uint32_t enabled;
+	int32_t activity;		/* enum van_vm_native_activity */
+	int32_t problem;		/* enum van_vm_native_problem */
+	uint32_t packs;			/* the image's packs on disk */
+	uint32_t packs_loaded;		/* registered with the run in progress */
+	uint32_t units;			/* guest pages with native code in the run in progress */
+	uint64_t bytes;			/* the image's packs on disk */
+	uint64_t budget;
+	int64_t last_generation;	/* Unix s of the last pack made; 0: never */
+	int64_t identity_expiry;	/* the signing certificate's end (Unix s); 0: none */
+	uint64_t samples;		/* profile samples of the run in progress */
+	uint64_t samples_covered;	/* of them, at a word native code covers */
+	uint32_t hot_pages;		/* hot pages not covered yet */
+	uint32_t reserved;
+	uint64_t region_entries;	/* entries into native code of the run in progress */
+	char error[256];		/* the last failure's reason (UTF-8; no name, no Team ID) */
+} van_vm_native_status;
+
+/* On or off, and the budget, from now on (on during a run: its packs load
+ * and its profile starts at once; off: profiling and generation stop, the
+ * native code loaded stays until the run ends); 0, or -1 for a bad config */
+int van_vm_native_configure(van_vm *vm, const van_vm_native_config *config);
+/* 0, or -1 for a size smaller than version 13's struct */
+int van_vm_native_get_status(van_vm *vm, van_vm_native_status *status);
+/* Makes a pack now from the run's profile so far (in the background; the
+ * status follows it); -1 when off or without a run */
+int van_vm_native_generate(van_vm *vm, char *error, size_t error_size);
+/* Deletes the instance's packs (every image's); the run's native code is
+ * unregistered (its code stays mapped until the run ends) */
+int van_vm_native_forget(van_vm *vm, char *error, size_t error_size);
 
 /* ---- The guest's files (runtime/README.md, The guest's files) ----
  *

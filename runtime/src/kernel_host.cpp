@@ -89,6 +89,7 @@
 #include "kernel_cmdline.h"
 #include "kernel_host_platform.h"
 #include "kernel_image.h"
+#include "native_hooks.h"
 #include "vcpu_qos.h"
 #include "van/engine.h"
 #include "van/kernel_bridge.h"
@@ -193,6 +194,7 @@ struct alignas(128) Vcpu {
     uint64_t synced_clock = 0;
     std::atomic<uint64_t> tlb_catchups{0};  // logged ranges it dropped before a run (owner writes)
     std::atomic<uint64_t> runs{0};          // engine runs of guest code (owner writes)
+    uint64_t native_samples = 0;            // native-code samples it took (its own thread)
 
     // the device models' stack (only this vCPU's thread uses it)
     char* device_stack = nullptr;
@@ -239,6 +241,7 @@ static_assert(sizeof(van_stats) % sizeof(uint64_t) == 0);
 // log holds (under log_lock)
 struct HostAspace {
     van_aspace* as = nullptr;
+    void* mm = nullptr;  // the kernel's, the page provider's context
     uint64_t id = 0;
     std::atomic<uint64_t> flushing{0};
     std::atomic<uint64_t> gen{0};
@@ -300,6 +303,8 @@ struct Host {
     // the tier that owns the units' code (outlives the engine)
     std::string units_path, units_map;
     void* units = nullptr;
+    // the in-process guest's native-code pipeline (options.native), or null
+    van::runtime::native::Hooks* native = nullptr;
     uint64_t profile_start = 0;
     std::atomic<bool> profile_due{false};
 
@@ -896,12 +901,32 @@ void units_tier_destroy(void* tier);
 
 namespace {
 
+// The native-code pipeline's frames: guest RAM and the files area's mapped part
+bool frame_readable(const void* page)
+{
+    const uint64_t p = reinterpret_cast<uint64_t>(page);
+    if (p & 0xfff) return false;
+    if (p >= addr_of(g_host.mem_start) && p < addr_of(g_host.ram_end)) return true;
+    std::lock_guard<std::mutex> lock(g_host.files_lock);
+    return p >= addr_of(g_host.ram_end) && p < addr_of(g_host.files_next);
+}
+
+// The engine's code_invalidated hook: the guest wrote code (IC IVAU)
+void code_written(void* ctx, uint64_t, const void* host_page)
+{
+    static_cast<van::runtime::native::Hooks*>(ctx)->code_written(host_page);
+}
+
 int64_t engine_init(van_bridge_translate_fn translate)
 {
     if (g_host.engine || !translate) return -plat::kEINVAL;
     g_host.translate = translate;
     van_engine_config cfg{};
     if (!g_host.profile_dir.empty()) cfg.flags |= VAN_ENGINE_F_PROFILE;
+    if (g_host.native) {
+        cfg.code_invalidated = code_written;
+        cfg.hook_ctx = g_host.native;
+    }
     g_host.engine = van_engine_create(&cfg);
     if (!g_host.engine) return -plat::kENOMEM;
 #if VAN_UNITS_TIER
@@ -916,6 +941,14 @@ int64_t engine_init(van_bridge_translate_fn translate)
         v.cpu = van_cpu_create(g_host.engine);
         if (!v.engine_stack) v.engine_stack = plat::make_stack(kEngineStack);
         if (!v.cpu || !v.engine_stack) return -plat::kENOMEM;
+        v.native_samples = 0;
+    }
+    if (g_host.native) {
+        van::runtime::native::Frames frames;
+        frames.ram = reinterpret_cast<const uint8_t*>(addr_of(g_host.mem_start));
+        frames.ram_size = g_host.ram_end - g_host.mem_start;
+        frames.readable = frame_readable;
+        g_host.native->engine_created(g_host.engine, g_host.ncpus, frames);
     }
     return 0;
 }
@@ -957,6 +990,7 @@ void* engine_aspace_create(void* mm)
         delete w;
         return nullptr;
     }
+    w->mm = mm;
     w->id = g_host.next_aspace_id.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lock(g_host.aspaces_lock);
     w->next = g_host.aspaces;
@@ -1128,7 +1162,11 @@ void engine_flush_cpu_tlb(uint64_t cpu)
     if (valid_cpu(cpu)) van_cpu_flush_tlb(g_host.vcpus[cpu].cpu);
 }
 
-void engine_invalidate_code(void* host, uint64_t len) { van_engine_invalidate_code(g_host.engine, host, len); }
+void engine_invalidate_code(void* host, uint64_t len)
+{
+    van_engine_invalidate_code(g_host.engine, host, len);
+    if (g_host.native && t_vcpu >= 0) g_host.native->frames_changed(static_cast<unsigned>(t_vcpu), host, len);
+}
 
 struct RunArgs {
     van_cpu* cpu;
@@ -1137,12 +1175,34 @@ struct RunArgs {
     bool step;
     uint32_t kind;
     van_exit ex;
+    unsigned vcpu;
+    void* mm;  // the space's, for the native-code sample (null: none)
 };
+
+// The native-code pipeline's sample of an IRQ or budget exit: the frame of
+// the guest pc's page (the kernel's page walk, still in the run state, so a
+// shootdown of the space waits for it as for the engine's own walks)
+void native_sample(RunArgs* a)
+{
+    Vcpu& v = g_host.vcpus[a->vcpu];
+    const uint64_t pc = a->st->pc;
+    void* host = nullptr;
+    uint64_t prot = 0;
+    if (g_host.translate(a->vcpu, a->mm, pc & ~uint64_t(0xfff), VAN_ACCESS_EXEC, &host, &prot) == 0 &&
+        (prot & VAN_PROT_EXEC))
+        g_host.native->sample(a->vcpu, host, static_cast<uint32_t>((pc >> 2) & 1023), static_cast<uint32_t>(prot));
+    if ((++v.native_samples & 255) == 0) {
+        van_stats s{};
+        van_cpu_get_stats(a->cpu, &s);
+        g_host.native->region_entries(a->vcpu, s.rgn_enters);
+    }
+}
 
 void run_on_engine_stack(void* p)
 {
     auto* a = static_cast<RunArgs*>(p);
     a->kind = a->step ? van_run_step(a->cpu, a->st, &a->ex) : van_run(a->cpu, a->st, a->budget, &a->ex);
+    if (a->mm && (a->kind == VAN_EXIT_IRQ || a->kind == VAN_EXIT_BUDGET)) native_sample(a);
 }
 
 // The profile's log line and hot-set file (on a vCPU between its runs, or
@@ -1310,7 +1370,8 @@ uint64_t engine_run(uint64_t cpu, void* aspace, void* regs, uint64_t budget, uin
     }
     if (w) run_enter(v, static_cast<unsigned>(cpu), w);
     else v.run_state.fetch_or(kRunning, std::memory_order_seq_cst);
-    RunArgs a{v.cpu, static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}};
+    RunArgs a{v.cpu, static_cast<van_cpu_state*>(regs), budget, step != 0, 0, {}, static_cast<unsigned>(cpu),
+              w && !step && g_host.native && g_host.native->sampling() ? w->mm : nullptr};
     v.run_pc.store(a.st->pc, std::memory_order_relaxed);
     v.in_guest.store(true, std::memory_order_release);
     // an interrupt raised before the run ends it at once
@@ -2129,6 +2190,7 @@ bool load(const van_kernel_host_options& o, std::string* why)
     g_host.cmdline = o.cmdline ? o.cmdline : "";
     g_host.log = o.log;
     g_host.log_opaque = o.log_opaque;
+    g_host.native = static_cast<van::runtime::native::Hooks*>(o.native);
 
     if (!o.image || !plat::open_image(o.image, g_host.image, why)) return false;
     Image image;
@@ -2583,6 +2645,9 @@ extern "C" int64_t van_kernel_host_run(const struct van_kernel_host_options* opt
         g_stop.ending = true;
     }
     if (g_host.stats && g_host.engine) profile_report("exit", true);
+    // the native-code pipeline reads no frame and registers no unit from
+    // here on (the files area goes with the device runtime, RAM after it)
+    if (g_host.native) g_host.native->run_ending();
     // the device runtime, which the kernel stops when it halts or reboots:
     // stopped and gone, so a later run makes its own; then the engine
     van::runtime::destroy_current();

@@ -29,8 +29,8 @@ namespace van::runtime::vm {
 // 1's before vibrate, version 2's before fingerprint_request,
 // kHostKeyboardVersion - 1's before keyboard, version 4's before
 // bluetooth, version 5's before cellular, kHostCallsVersion - 1's before
-// outgoing_calls, kHostNotificationsVersion - 1's before notifications),
-// the last one's is this runtime's
+// outgoing_calls, kHostNotificationsVersion - 1's before notifications,
+// version 8's before native_certificate), the last one's is this runtime's
 inline constexpr uint64_t kHostSizeV1 = offsetof(van_vm_host, vibrate);
 inline constexpr uint64_t kHostSizeV2 = offsetof(van_vm_host, fingerprint_request);
 inline constexpr uint64_t kHostSizeV3 = offsetof(van_vm_host, keyboard);
@@ -38,9 +38,10 @@ inline constexpr uint64_t kHostSizeV4 = offsetof(van_vm_host, bluetooth);
 inline constexpr uint64_t kHostSizeV5 = offsetof(van_vm_host, cellular);
 inline constexpr uint64_t kHostSizeV6 = offsetof(van_vm_host, outgoing_calls);
 inline constexpr uint64_t kHostSizeV7 = offsetof(van_vm_host, notifications);
-inline constexpr uint64_t kHostSizeV8 = sizeof(van_vm_host);
+inline constexpr uint64_t kHostSizeV8 = offsetof(van_vm_host, native_certificate);
+inline constexpr uint64_t kHostSizeV9 = sizeof(van_vm_host);
 inline constexpr uint64_t kHostSizes[] = {0,           kHostSizeV1, kHostSizeV2, kHostSizeV3, kHostSizeV4,
-                                          kHostSizeV5, kHostSizeV6, kHostSizeV7, kHostSizeV8};
+                                          kHostSizeV5, kHostSizeV6, kHostSizeV7, kHostSizeV8, kHostSizeV9};
 static_assert(std::size(kHostSizes) == VAN_VM_HOST_VERSION + 1, "a size for every version");
 // The version whose struct adds keyboard (van/vm.h), which is its first
 // field: a caller of the version before reads as VAN_VM_KEYBOARD_DEFAULT
@@ -63,6 +64,10 @@ static_assert(kHostSizes[kHostCallsVersion - 1] == offsetof(van_vm_host, outgoin
 // earlier one reads as VAN_VM_NOTIFICATIONS_DEFAULT without a callback
 inline constexpr uint32_t kHostNotificationsVersion = 8;
 static_assert(kHostSizes[kHostNotificationsVersion - 1] == offsetof(van_vm_host, notifications));
+// The version that adds native code's identity (native_certificate,
+// native_sign): a caller of an earlier one has none (packs signed ad hoc)
+inline constexpr uint32_t kHostNativeVersion = 9;
+static_assert(kHostSizes[kHostNativeVersion - 1] == offsetof(van_vm_host, native_certificate));
 inline constexpr uint64_t kBtAdvertisementSizeV1 = sizeof(van_vm_bt_advertisement);
 // A GATT database's attributes, at most (each takes a handle at least)
 inline constexpr uint32_t kMaxBtAttributes = 0xffff;

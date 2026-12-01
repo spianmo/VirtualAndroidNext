@@ -296,6 +296,18 @@ if(TARGET van_engine AND VAN_PLATFORM MATCHES "^(linux|macos|ios|ios-simulator)$
     van_target_defaults(van_kernel_host NO_EXCEPTIONS)
     target_compile_options(van_kernel_host PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-frtti>)
 
+
+    # the in-process guest's native-code pipeline (README.md, Native code):
+    # the profile of the kernel host's samples, units from van_codegen, packs
+    # from van_pack, their store, signature and loading; for libvan_vm (and
+    # its tests on every host: Linux makes packs but loads none)
+    if(TARGET van_codegen AND TARGET van_pack)
+        add_library(van_runtime_native STATIC src/native_code.cpp src/native_packs.cpp src/native_profile.cpp
+            src/native_store.cpp)
+        target_link_libraries(van_runtime_native PUBLIC van_runtime van_engine van_codegen van_pack
+            Threads::Threads ${CMAKE_DL_LIBS})
+        van_target_defaults(van_runtime_native NO_EXCEPTIONS)
+    endif()
 endif()
 if(TARGET van_kernel_host AND van_kernel_launchers)
     # The launcher; an extension is linked whole (its van_runtime_extensions()
@@ -355,7 +367,7 @@ if(TARGET van_kernel_host)
         target_include_directories(van_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/gfx/include")
         target_link_libraries(van_vm PRIVATE van_kernel_host van_runtime_instance van_runtime_adb_network
-            "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+            van_runtime_native "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
         # the network of van_vm_host.network (the Wi-Fi's uplink); without
         # libslirp the build refuses it
         if(TARGET van_runtime_net_slirp)
@@ -639,6 +651,21 @@ endif()
 
 # The in-process guest's host peripherals (src/vm_host.h): van_vm_host by
 # its size and version, the battery, a camera's latest frame
+# the native-code pipeline without a kernel (README.md, Native code): every
+# host the profile, the pack directory and the fingerprint; macOS on arm64
+# the whole path on an engine of its own (packs made, signed, loaded, run)
+if(TARGET van_runtime_native)
+    add_executable(van-runtime-test-native tests/test_native.cpp)
+    target_link_libraries(van-runtime-test-native PRIVATE van_runtime_native)
+    target_include_directories(van-runtime-test-native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(van-runtime-test-native PRIVATE VAN_PACK_DATA_DIR="${PROJECT_SOURCE_DIR}/pack/data")
+    if(APPLE)
+        target_link_libraries(van-runtime-test-native PRIVATE "-framework Security" "-framework CoreFoundation")
+    endif()
+    van_target_defaults(van-runtime-test-native)
+    van_add_test(NAME runtime-native SUITE unit COMMAND van-runtime-test-native)
+endif()
+
 add_executable(van-runtime-test-vm-host tests/test_vm_host.cpp)
 target_link_libraries(van-runtime-test-vm-host PRIVATE van_runtime)
 target_include_directories(van-runtime-test-vm-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

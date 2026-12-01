@@ -46,6 +46,7 @@
 #include "guest_files.h"
 #include "host_audio.h"
 #include "instance.h"
+#include "native_code.h"
 #include "van/devices/virtio/input.h"
 #include "van/kernel_bridge.h"
 #include "van/kernel_host.h"
@@ -96,6 +97,9 @@ struct van_vm {
     // (its callbacks may call van_vm_adb_network_answer())
     std::mutex adb_mu;
     std::shared_ptr<van::runtime::adbnet::Listener> adb_network;
+
+    // native code (runtime/README.md, Native code): the instance's pipeline
+    std::unique_ptr<van::runtime::native::NativeCode> native;
 };
 
 namespace {
@@ -230,6 +234,45 @@ void kernel_log(void*, const char* text, uint64_t len)
     }
 }
 
+// ---- native code ----
+
+// The pipeline's log lines go to kernel.log with the host's (dropped
+// between runs, when it is closed)
+void native_log(const std::string& line)
+{
+    const std::string text = line + "\n";
+    kernel_log(nullptr, text.data(), text.size());
+}
+
+// van_vm_host version 9's identity, as the pipeline asks for it
+class HostIdentity final : public van::runtime::native::Identity {
+public:
+    explicit HostIdentity(const van_vm_host& h) : host_(h) {}
+    bool certificate(std::vector<uint8_t>* der) override
+    {
+        der->assign(16384, 0);
+        size_t len = der->size();
+        if (!host_.native_certificate || host_.native_certificate(host_.opaque, der->data(), &len) != 0 ||
+            len > der->size() || !len)
+            return false;
+        der->resize(len);
+        return true;
+    }
+    bool sign(const uint8_t* message, size_t len, const uint8_t digest[32], std::vector<uint8_t>* signature) override
+    {
+        signature->assign(1024, 0);
+        size_t n = signature->size();
+        if (!host_.native_sign || host_.native_sign(host_.opaque, message, len, digest, signature->data(), &n) != 0 ||
+            n > signature->size() || !n)
+            return false;
+        signature->resize(n);
+        return true;
+    }
+
+private:
+    van_vm_host host_;
+};
+
 // ---- pauses ----
 
 // The pause in progress ends (its resume, its run's end): its time counted
@@ -237,6 +280,7 @@ void end_pause(van_vm* vm)
 {
     std::lock_guard lock(vm->mu);
     if (!vm->pause_held) return;
+    vm->native->set_paused(false);
     vm->pause_held = false;
     vm->paused.store(false, std::memory_order_release);
     vm->paused_ms += static_cast<uint64_t>(
@@ -283,8 +327,11 @@ void boot_loop(van_vm* vm, van::runtime::InstancePlan plan, int instance_lock)
             g_kernel_log.store(
                 ::open((plan.logs + "/kernel.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644),
                 std::memory_order_release);
+        // the native code of this run: its packs checked and loaded
+        vm->native->before_run();
         van_kernel_host_options o{};
         o.size = sizeof(o);
+        o.native = static_cast<van::runtime::native::Hooks*>(vm->native.get());
         o.image = vm->kernel.c_str();
         o.cmdline = cmdline.c_str();
         o.host_page_size = vm->options.host_page;
@@ -467,6 +514,9 @@ VAN_VM_EXPORT int van_vm_create(const van_vm_options* options, const van_vm_call
     if (callbacks) vm->callbacks = *callbacks;
     vm->kernel = van::runtime::absolute_path(options->kernel);
     vm->instance = options->instance;
+    vm->native = std::make_unique<van::runtime::native::NativeCode>(
+        van::runtime::absolute_path(options->instance), van::runtime::absolute_path(options->instance) + "/native",
+        native_log);
     vm->logs = options->logs;
     if (options->gfx) vm->gfx = options->gfx;
     if (options->working_set) vm->working_set = options->working_set;
@@ -593,6 +643,10 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
     // (van_vm_set_keyboard() changes it for the runs from then on)
     g_host = vm->host;
     g_embedder.host = vm->has_host ? &g_host : nullptr;
+    // native code's signing identity for the runs of this start
+    vm->native->set_identity(vm->has_host && vm->host.native_certificate
+                                 ? std::make_shared<HostIdentity>(vm->host)
+                                 : nullptr);
     android::set_keyboard(vm->has_host ? vm->host.keyboard : uint32_t{VAN_VM_KEYBOARD_DEFAULT});
     // and its outgoing calls (van_vm_modem_set_outgoing_calls() changes them)
     android::set_outgoing_calls(vm->has_host ? vm->host.outgoing_calls : uint32_t{VAN_VM_OUTGOING_SIMULATED});
@@ -757,6 +811,7 @@ VAN_VM_EXPORT int van_vm_pause(van_vm* vm, uint32_t timeout_ms, char* error, siz
         return VAN_VM_PAUSE_E_NOT_RUNNING;
     }
     vm->pause_held = true;
+    vm->native->set_paused(true);
     vm->paused.store(true, std::memory_order_release);
     vm->paused_at = std::chrono::steady_clock::now();
     vm->pauses++;
@@ -1211,4 +1266,77 @@ VAN_VM_EXPORT int van_vm_adb_network_disconnect(van_vm* vm, uint64_t id)
     if (!vm) return -1;
     const auto l = adb_listener(vm);
     return l && l->disconnect(id) ? 0 : -1;
+}
+
+// ---- native code (runtime/README.md, Native code) ----
+
+namespace nc = van::runtime::native;
+
+static_assert(int(nc::Activity::Off) == VAN_VM_NATIVE_OFF && int(nc::Activity::Idle) == VAN_VM_NATIVE_IDLE &&
+              int(nc::Activity::Profiling) == VAN_VM_NATIVE_PROFILING &&
+              int(nc::Activity::Generating) == VAN_VM_NATIVE_GENERATING &&
+              int(nc::Activity::Loading) == VAN_VM_NATIVE_LOADING);
+static_assert(int(nc::Problem::None) == VAN_VM_NATIVE_OK && int(nc::Problem::Unsupported) == VAN_VM_NATIVE_UNSUPPORTED &&
+              int(nc::Problem::NoIdentity) == VAN_VM_NATIVE_NO_IDENTITY &&
+              int(nc::Problem::IdentityExpired) == VAN_VM_NATIVE_IDENTITY_EXPIRED &&
+              int(nc::Problem::IdentityInvalid) == VAN_VM_NATIVE_IDENTITY_INVALID &&
+              int(nc::Problem::Refused) == VAN_VM_NATIVE_REFUSED && int(nc::Problem::Killed) == VAN_VM_NATIVE_KILLED &&
+              int(nc::Problem::Disk) == VAN_VM_NATIVE_DISK && int(nc::Problem::Generator) == VAN_VM_NATIVE_GENERATOR &&
+              int(nc::Problem::Io) == VAN_VM_NATIVE_IO && int(nc::Problem::NoImage) == VAN_VM_NATIVE_NO_IMAGE);
+
+VAN_VM_EXPORT int van_vm_native_configure(van_vm* vm, const van_vm_native_config* config)
+{
+    if (!vm || !config || config->size < sizeof(*config) || config->enabled > 1) return -1;
+    nc::Config c = vm->native->config();
+    c.enabled = config->enabled != 0;
+    c.budget = config->budget ? config->budget : nc::Config{}.budget;
+    vm->native->configure(c);
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_native_get_status(van_vm* vm, van_vm_native_status* status)
+{
+    if (!vm || !status || status->size < sizeof(*status)) return -1;
+    const uint64_t size = status->size;
+    const nc::Status s = vm->native->status();
+    std::memset(status, 0, sizeof(*status));
+    status->size = size;
+    status->enabled = s.enabled ? 1 : 0;
+    status->activity = static_cast<int32_t>(s.activity);
+    status->problem = static_cast<int32_t>(s.problem);
+    status->packs = s.packs;
+    status->packs_loaded = s.packs_loaded;
+    status->units = s.units;
+    status->bytes = s.bytes;
+    status->budget = s.budget;
+    status->last_generation = s.last_generation;
+    status->identity_expiry = s.identity_expiry;
+    status->samples = s.samples;
+    status->samples_covered = s.samples_covered;
+    status->hot_pages = s.hot_pages;
+    status->region_entries = s.region_entries;
+    std::snprintf(status->error, sizeof(status->error), "%s", s.error.c_str());
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_native_generate(van_vm* vm, char* error, size_t error_size)
+{
+    if (!vm) return -1;
+    std::string why;
+    if (!vm->native->generate_now(&why)) {
+        set_error(error, error_size, why);
+        return -1;
+    }
+    return 0;
+}
+
+VAN_VM_EXPORT int van_vm_native_forget(van_vm* vm, char* error, size_t error_size)
+{
+    if (!vm) return -1;
+    std::string why;
+    if (!vm->native->forget(&why)) {
+        set_error(error, error_size, why);
+        return -1;
+    }
+    return 0;
 }

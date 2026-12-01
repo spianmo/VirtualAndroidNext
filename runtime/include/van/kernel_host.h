@@ -59,6 +59,15 @@ struct van_kernel_host_options {
 	 * no room there (runtime/README.md, The freestanding kernel).
 	 */
 	uint64_t low_window;
+	/*
+	 * The in-process guest's native-code pipeline (a
+	 * van::runtime::native::Hooks of runtime/src/native_hooks.h; README.md,
+	 * Native code), or NULL: the host tells it the engine's creation, maps
+	 * the guest pc of every IRQ and budget exit to its frame while it
+	 * samples, and tells it frames the guest writes code in or the kernel
+	 * frees or writes, and the run's end.
+	 */
+	void *native;
 };
 
 /*
