@@ -126,7 +126,26 @@ struct RootView: View {
         // share sheet): asked about over whatever is on screen
         .onOpenURL { url in
             guard url.isFileURL else { return }
+            // a certificate with its key (.p12): Settings > Native code's
+            // import, its password asked for over the Settings tab
+            if NativeCodeModel.isCertificateFile(url) {
+                let covered = showGuest
+                showGuest = false
+                tab = .settings
+                Task { @MainActor in
+                    // after the guest screen's own dismissal
+                    if covered { try? await Task.sleep(nanoseconds: 600_000_000) }
+                    if !model.native.receive(url) {
+                        model.alert = String(localized: "The certificate file cannot be read.",
+                                             comment: "Native code: a .p12 opened in the app")
+                    }
+                }
+                return
+            }
             inbox.receive(url)
+        }
+        .sheet(item: Binding(get: { model.native.pendingFile }, set: { model.native.pendingFile = $0 })) { file in
+            NativeCertificateImportSheet(file: file).environmentObject(model)
         }
         .apkInstallPresenter(inbox) {
             tab = .device

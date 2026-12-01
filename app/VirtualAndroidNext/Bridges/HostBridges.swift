@@ -13,7 +13,8 @@
 // is BluetoothBridge's; the calls handed to the host (call_handoff, host
 // version 7) go to GuestCallBridge; Android's notifications
 // (notifications and notification, host version 8) go to
-// GuestNotifications.
+// GuestNotifications; native code's signing identity (native_certificate
+// and native_sign, host version 9) is GuestNativeSignerBox's.
 //
 // The app's host bridges behind van_vm_host: motion, location, battery,
 // camera, audio and haptics, as one plan of a start offers them. The
@@ -44,6 +45,9 @@ final class GuestBridges: @unchecked Sendable {
     /// The calls handed to the iPhone (van_vm_host version 7)
     let calls: GuestCallBridge
     let notifications = GuestNotifications()
+    /// Native code's signing identity (van_vm_host version 9); none: the
+    /// runtime signs ad hoc (macOS) or makes no native code (iOS)
+    let native = GuestNativeSignerBox()
     private let lock = NSLock()
     private var current: GuestPeripheralPlan?
 
@@ -247,6 +251,17 @@ final class GuestBridges: @unchecked Sendable {
             h.notification = { opaque, n in
                 guard let n, let e = GuestNotificationEvent.from(n.pointee) else { return }
                 GuestBridges.from(opaque).notifications.guestNotified(e)
+            }
+        }
+        // version 9: native code's identity, asked for each pack (an
+        // identity imported during the run counts from then on), where
+        // this host has a signer
+        if native.signer != nil {
+            h.native_certificate = { opaque, der, len in
+                GuestBridges.from(opaque).native.certificate(der, len)
+            }
+            h.native_sign = { opaque, message, messageLen, _, signature, signatureLen in
+                GuestBridges.from(opaque).native.sign(message, messageLen, signature, signatureLen)
             }
         }
         return h

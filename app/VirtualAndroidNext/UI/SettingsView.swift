@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The settings every device shares: the repository, the storage size of
-// new device data, the boot options and the bring-up options; the app's
-// storage use; about and licences. A device's own settings (vCPUs, RAM,
+// new device data, the boot options, native code (NativeCodeView) and the
+// bring-up options; the app's storage use; about and licences. A device's own settings (vCPUs, RAM,
 // backup) are on the Device tab.
 import SwiftUI
 
@@ -90,6 +90,22 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        NativeCodeView()
+                    } label: {
+                        NativeCodeRow()
+                    }
+                    .accessibilityIdentifier("settings.nativeCode")
+                } header: {
+                    Text("Performance")
+                } footer: {
+                    Text("""
+                        Native code runs Android's busiest code as native iPhone code, made on this device and \
+                        signed with your development certificate.
+                        """)
+                }
+
+                Section {
                     Toggle(isOn: $model.settings.selinuxPermissive) {
                         VStack(alignment: .leading, spacing: 2) {
                             TileLabel("SELinux permissive", systemImage: "lock.open.fill",
@@ -139,6 +155,7 @@ struct SettingsView: View {
                 LicenceSection()
             }
             .navigationTitle("Settings")
+            .onAppear { model.native.refresh() }
             .onChange(of: model.settings.repository.choice) { _, _ in
                 Task { await model.refreshCatalog() }
             }

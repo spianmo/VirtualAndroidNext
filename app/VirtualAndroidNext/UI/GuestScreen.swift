@@ -393,7 +393,27 @@ extension AppModel {
         config.keyboard = keyboard(for: image.dir.lastPathComponent)
         config.outgoingCalls = outgoingCalls(for: image.dir.lastPathComponent)
         config.webGPUOffInWebViews = webGPUOffInWebViews(for: image)
+        // native code with the app's identity (README.md, Native code)
+        config.nativeCode = nativeCodeChoice
+        native.refresh()
+        session.nativeSigner = native.identity
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
+        if let after = launchOptions.nativeGenerateAfter {
+            // -VANNativeGenerateAfter (Debug builds): Generate now once
+            // Android has run that long (an hour at most for the boot)
+            Task { @MainActor [weak session] in
+                for _ in 0..<3600 {
+                    guard let s = session, s.isActive else { return }
+                    if s.phase == .running {
+                        try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+                        guard let s = session, s.phase == .running else { return }
+                        _ = s.generateNativeCode()
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
         if let number = launchOptions.incomingCall {
             // -VANIncomingCall (Debug builds): once Android runs (an hour
             // at most), after the delay

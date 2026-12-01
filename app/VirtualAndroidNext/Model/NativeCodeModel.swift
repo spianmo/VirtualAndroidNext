@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// The Native code screen's model (README.md, Native code): the signing
+// identity (imported from a .p12 file with its password, kept in the
+// app's keychain, removed), its certificate checked against this app's
+// provisioning profile, a .p12 file another app opened in this one
+// waiting for its password, and the native code on disk (every device's
+// <instance>/native, the runtime's: runtime/README.md, Native code),
+// forgotten through the running guest or deleted directly.
+import Foundation
+
+/// A .p12 file another app handed over (Files, Mail, the share sheet),
+/// waiting for its password
+struct NativeCertificateFile: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    var name: String
+    var data: Data
+}
+
+@MainActor
+final class NativeCodeModel: ObservableObject {
+    /// The identity in the app's keychain (the runtime's signer)
+    let identity: NativeIdentityStore
+    /// This app's provisioning profile; nil without one (the Simulator, a
+    /// Mac) or when it cannot be read
+    let profile: NativeProvisioningProfile?
+    private let paths: AppPaths
+
+    /// The kept identity's certificate, nil without one (refresh())
+    @Published private(set) var certificate: NativeCertificateInfo?
+    /// An import is in progress
+    @Published private(set) var importing = false
+    /// A .p12 file another app opened in this one, waiting for its password
+    @Published var pendingFile: NativeCertificateFile?
+
+    init(paths: AppPaths, keychain: any NativeKeychain = SystemNativeKeychain(),
+         profile: NativeProvisioningProfile? = NativeProvisioningProfile.embedded()) {
+        self.paths = paths
+        identity = NativeIdentityStore(keychain: keychain)
+        self.profile = profile
+    }
+
+    /// The certificate checked against the profile now
+    var check: NativeIdentityCheck? {
+        certificate.map { NativeIdentityCheck.evaluate($0, profile: profile) }
+    }
+
+    /// Reads the kept identity (the keychain, once per process)
+    func refresh() {
+        let info = identity.current?.info
+        if info != certificate { certificate = info }
+    }
+
+    /// Imports a .p12 file's identity in place of the kept one (off the
+    /// main actor: SecPKCS12Import's key derivation takes a moment); nil,
+    /// or why it was not imported
+    func importIdentity(_ data: Data, password: String) async -> NativeIdentityError? {
+        importing = true
+        defer { importing = false }
+        let store = identity
+        let result: Result<NativeCertificateInfo, NativeIdentityError> = await Task.detached(priority: .userInitiated) {
+            do {
+                return .success(try store.importPKCS12(data, password: password).info)
+            } catch let e as NativeIdentityError {
+                return .failure(e)
+            } catch {
+                return .failure(.unreadableFile(errSecDecode))
+            }
+        }.value
+        switch result {
+        case .success(let info):
+            certificate = info
+            return nil
+        case .failure(let e):
+            return e
+        }
+    }
+
+    /// Deletes the kept identity; true when nothing of it is left
+    @discardableResult
+    func removeIdentity() -> Bool {
+        let gone = identity.remove()
+        refresh()
+        return gone
+    }
+
+    /// A file another app opened in this one: read (and iOS's copy in
+    /// Documents/Inbox deleted), then waiting for its password; false when
+    /// it cannot be read
+    @discardableResult
+    func receive(_ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty, data.count <= 1 << 20 else { return false }
+        if url.deletingLastPathComponent().lastPathComponent == "Inbox" { try? FileManager.default.removeItem(at: url) }
+        pendingFile = NativeCertificateFile(name: url.lastPathComponent, data: data)
+        return true
+    }
+
+    /// A file URL is a certificate with its key (.p12, .pfx)
+    nonisolated static func isCertificateFile(_ url: URL) -> Bool {
+        ["p12", "pfx"].contains(url.pathExtension.lowercased())
+    }
+
+    /// The native code directories of every device (<instance>/native)
+    private func directories() -> [URL] {
+        let fm = FileManager.default
+        let instances = (try? fm.contentsOfDirectory(at: paths.instances, includingPropertiesForKeys: nil)) ?? []
+        return instances.map { $0.appendingPathComponent("native", isDirectory: true) }
+            .filter { fm.fileExists(atPath: $0.path) }
+    }
+
+    /// Bytes of native code on disk, every device's
+    func bytesOnDisk() -> UInt64 {
+        directories().reduce(0) { $0 + StorageUsage.allocatedSize($1) }
+    }
+
+    /// Deletes every device's native code: the guest made forgets its own
+    /// (the runtime: its run's units unregistered), the others' directories
+    /// are deleted here
+    func forget(session: GuestSession?) {
+        var skip: URL?
+        if let session, session.forgetNativeCode(), let instance = session.configuration?.instance {
+            skip = instance.appendingPathComponent("native", isDirectory: true).standardizedFileURL
+        }
+        for dir in directories() where dir.standardizedFileURL != skip {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+}

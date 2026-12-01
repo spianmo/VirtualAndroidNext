@@ -173,6 +173,17 @@
         }
       }
     },
+    "%@ · %@ pages native" : {
+      "comment" : "Native code: the activity and the guest pages that have native code",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@ 个页面已原生化"
+          }
+        }
+      }
+    },
     "%@ · %u dpi" : {
       "comment" : "Resolution sheet: the fitted display's size and density",
       "localizations" : {
@@ -2572,6 +2583,17 @@
         }
       }
     },
+    "Certificate" : {
+      "comment" : "Native code: the signing certificate's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证书"
+          }
+        }
+      }
+    },
     "Change" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3316,6 +3338,17 @@
         }
       }
     },
+    "Entries" : {
+      "comment" : "Native code: entries into native code in this run",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "进入次数"
+          }
+        }
+      }
+    },
     "Erase device" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3342,6 +3375,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "要抹掉此设备吗？"
+          }
+        }
+      }
+    },
+    "Every device's native code is deleted; Android runs without it until new code is made." : {
+      "comment" : "Native code: Forget's confirmation",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有设备的原生代码都将被删除；在生成新代码之前，Android 不使用原生代码运行。"
           }
         }
       }
@@ -3449,6 +3493,17 @@
         }
       }
     },
+    "Finding the hot code" : {
+      "comment" : "Native code: activity (profiling the running Android)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在查找热点代码"
+          }
+        }
+      }
+    },
     "Fingerprint" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3524,6 +3579,39 @@
         }
       }
     },
+    "Forget" : {
+      "comment" : "Native code: Forget's button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除"
+          }
+        }
+      }
+    },
+    "Forget all native code" : {
+      "comment" : "Native code: button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除所有原生代码"
+          }
+        }
+      }
+    },
+    "Forget all native code?" : {
+      "comment" : "Native code: Forget's confirmation title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除所有原生代码？"
+          }
+        }
+      }
+    },
     "Frame rate" : {
       "comment" : "The guest's frames per second",
       "extractionState" : "manual",
@@ -3577,6 +3665,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在“文件”中选取"
+          }
+        }
+      }
+    },
+    "Generate now" : {
+      "comment" : "Native code: button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即生成"
+          }
+        }
+      }
+    },
+    "Generate now makes native code from what Android ran so far, instead of waiting until it is idle." : {
+      "comment" : "Native code: the status section's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“立即生成”会根据 Android 到目前为止运行的代码生成原生代码，而不必等到它空闲。"
+          }
+        }
+      }
+    },
+    "Generating native code…" : {
+      "comment" : "Native code: activity",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在生成原生代码…"
           }
         }
       }
@@ -3717,6 +3838,17 @@
         }
       }
     },
+    "Hot pages waiting" : {
+      "comment" : "Native code: hot pages without native code yet",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待生成的热点页面"
+          }
+        }
+      }
+    },
     "Image" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3768,6 +3900,39 @@
         }
       }
     },
+    "Import a certificate" : {
+      "comment" : "Native code: the import sheet's title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入证书"
+          }
+        }
+      }
+    },
+    "Import a certificate (.p12)…" : {
+      "comment" : "Native code: button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入证书（.p12）…"
+          }
+        }
+      }
+    },
+    "Import another certificate…" : {
+      "comment" : "Native code: button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入其他证书…"
+          }
+        }
+      }
+    },
     "Import files from this device with Import." : {
       "comment" : "File browser",
       "localizations" : {
@@ -3786,6 +3951,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已导入"
+          }
+        }
+      }
+    },
+    "Imported, but iOS would refuse native code signed with it." : {
+      "comment" : "Native code: import result",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已导入，但 iOS 会拒绝用它签名的原生代码。"
+          }
+        }
+      }
+    },
+    "Imported: native code will be signed with it." : {
+      "comment" : "Native code: import result",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已导入：原生代码将用它签名。"
           }
         }
       }
@@ -3830,6 +4017,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在 iPhone 上与 %@ 通话"
+          }
+        }
+      }
+    },
+    "In this app's profile" : {
+      "comment" : "Native code: whether the provisioning profile lists the certificate",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在本应用的描述文件中"
           }
         }
       }
@@ -4116,6 +4314,17 @@
         }
       }
     },
+    "Last made" : {
+      "comment" : "Native code: the last generation's date",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次生成"
+          }
+        }
+      }
+    },
     "Length" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4174,6 +4383,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "可用空间不足：Android 的写入可能失败"
+          }
+        }
+      }
+    },
+    "Loading native code ended the app last time; that code was deleted." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上次加载原生代码时应用意外退出；该代码已删除。"
+          }
+        }
+      }
+    },
+    "Loading native code…" : {
+      "comment" : "Native code: activity",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在加载原生代码…"
           }
         }
       }
@@ -4293,6 +4524,83 @@
         }
       }
     },
+    "Native code" : {
+      "comment" : "Native code: the screen's and the setting's name",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生代码"
+          }
+        }
+      }
+    },
+    "Native code already made keeps working until the certificate expires; new code needs a certificate." : {
+      "comment" : "Native code: Remove's confirmation",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已生成的原生代码在证书过期前仍可使用；生成新代码需要证书。"
+          }
+        }
+      }
+    },
+    "Native code can be signed until %@. Free developer accounts sign apps for 7 days: when the app is refreshed with a new certificate, import that one." : {
+      "comment" : "Native code: certificate check; a date",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生代码可签名至 %@。免费开发者账户签名的应用有效期为 7 天：应用用新证书刷新后，请导入新证书。"
+          }
+        }
+      }
+    },
+    "Native code cannot be made now: %@" : {
+      "comment" : "Native code: Generate now refused; the runtime's reason",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在无法生成原生代码：%@"
+          }
+        }
+      }
+    },
+    "Native code could not be generated." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法生成原生代码。"
+          }
+        }
+      }
+    },
+    "Native code could not be read or written." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取或写入原生代码。"
+          }
+        }
+      }
+    },
+    "Native code runs Android's busiest code as native iPhone code, made on this device and signed with your development certificate." : {
+      "comment" : "Settings: the Performance section's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生代码会把 Android 最繁忙的代码以 iPhone 原生代码运行；这些代码在本设备上生成，并用你的开发证书签名。"
+          }
+        }
+      }
+    },
     "New Folder" : {
       "comment" : "File browser",
       "localizations" : {
@@ -4320,6 +4628,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新大小"
+          }
+        }
+      }
+    },
+    "No" : {
+      "comment" : "A no answer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "否"
           }
         }
       }
@@ -4375,6 +4694,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 未获答复：1 分钟后可再次请求"
+          }
+        }
+      }
+    },
+    "No certificate" : {
+      "comment" : "Native code: no signing certificate imported",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无证书"
+          }
+        }
+      }
+    },
+    "No certificate: import a development certificate (.p12) to make native code." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有证书：请导入开发证书（.p12）以生成原生代码。"
           }
         }
       }
@@ -4531,6 +4872,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 Android %@ 上不可用：其电话服务需要应用为 Android 16 及更高版本提供的调制解调器，因此 Android 没有 SIM 卡，也无法拨打电话。"
+          }
+        }
+      }
+    },
+    "Not enough free storage for native code." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可用存储空间不足，无法存放原生代码。"
           }
         }
       }
@@ -4695,6 +5047,17 @@
         }
       }
     },
+    "Now" : {
+      "comment" : "Native code: what it does now",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前"
+          }
+        }
+      }
+    },
     "OK" : {
       "comment" : "Dismisses an alert",
       "localizations" : {
@@ -4806,6 +5169,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已在网络上监听："
+          }
+        }
+      }
+    },
+    "On this device" : {
+      "comment" : "Native code: bytes of native code on this device",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本设备上"
+          }
+        }
+      }
+    },
+    "On, Android is not running" : {
+      "comment" : "Native code: activity",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启，Android 未运行"
+          }
+        }
+      }
+    },
+    "On, no certificate" : {
+      "comment" : "Settings: the Native code row",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启，无证书"
+          }
+        }
+      }
+    },
+    "On, the certificate needs attention" : {
+      "comment" : "Settings: the Native code row",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启，证书需要处理"
           }
         }
       }
@@ -4947,6 +5354,39 @@
         }
       }
     },
+    "Packs" : {
+      "comment" : "Native code: packs loaded / on disk",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代码包"
+          }
+        }
+      }
+    },
+    "Pages with native code" : {
+      "comment" : "Native code: guest pages with native code",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已原生化的页面"
+          }
+        }
+      }
+    },
+    "Password" : {
+      "comment" : "Native code: the .p12 file's password",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密码"
+          }
+        }
+      }
+    },
     "Paste the clipboard" : {
       "comment" : "Types this device's copied text into Android",
       "extractionState" : "manual",
@@ -4991,6 +5431,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已暂停"
+          }
+        }
+      }
+    },
+    "Performance" : {
+      "comment" : "Settings: section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "性能"
           }
         }
       }
@@ -5330,6 +5781,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重新载入目录"
+          }
+        }
+      }
+    },
+    "Remove" : {
+      "comment" : "Native code: Remove's button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除"
+          }
+        }
+      }
+    },
+    "Remove the certificate" : {
+      "comment" : "Native code: button",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除证书"
+          }
+        }
+      }
+    },
+    "Remove the certificate?" : {
+      "comment" : "Native code: Remove's confirmation title",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除证书？"
           }
         }
       }
@@ -5704,6 +6188,17 @@
         }
       }
     },
+    "Set for this run by the -VANNativeCode launch argument." : {
+      "comment" : "Native code: a launch argument overrides the switch",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次运行由启动参数 -VANNativeCode 设置。"
+          }
+        }
+      }
+    },
     "Set for this run by the -VANRepositoryURL launch argument." : {
       "localizations" : {
         "zh-Hans" : {
@@ -5849,6 +6344,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示不支持的镜像"
+          }
+        }
+      }
+    },
+    "Signing certificate" : {
+      "comment" : "Native code: section",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "签名证书"
+          }
+        }
+      }
+    },
+    "Signs until" : {
+      "comment" : "Native code: the end of signing",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "签名有效至"
           }
         }
       }
@@ -6259,6 +6776,17 @@
         }
       }
     },
+    "Storage limit" : {
+      "comment" : "Native code: the disk budget per image",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储上限"
+          }
+        }
+      }
+    },
     "Storage size" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6619,6 +7147,116 @@
         }
       }
     },
+    "The certificate and its key were removed from this device." : {
+      "comment" : "Native code: certificate removed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证书及其密钥已从本设备移除。"
+          }
+        }
+      }
+    },
+    "The certificate belongs to another team than this app's provisioning profile." : {
+      "comment" : "Native code: certificate check",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该证书属于与本应用描述文件不同的团队。"
+          }
+        }
+      }
+    },
+    "The certificate cannot be used: its key must be RSA." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该证书无法使用：其密钥必须是 RSA。"
+          }
+        }
+      }
+    },
+    "The certificate could not be removed completely." : {
+      "comment" : "Native code: certificate removal failed",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证书未能完全移除。"
+          }
+        }
+      }
+    },
+    "The certificate expired on %@. Import the renewed one." : {
+      "comment" : "Native code: certificate check; a date",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该证书已于 %@ 过期。请导入续期后的证书。"
+          }
+        }
+      }
+    },
+    "The certificate file cannot be read." : {
+      "comment" : "Native code: a .p12 opened in the app",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取证书文件。"
+          }
+        }
+      }
+    },
+    "The certificate has expired: import the renewed one." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "证书已过期：请导入续期后的证书。"
+          }
+        }
+      }
+    },
+    "The certificate in this file cannot be read." : {
+      "comment" : "Native code: certificate import",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取此文件中的证书。"
+          }
+        }
+      }
+    },
+    "The certificate is valid only from %@." : {
+      "comment" : "Native code: certificate check; a date",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该证书自 %@ 起才有效。"
+          }
+        }
+      }
+    },
+    "The certificate's key is not RSA. Import an Apple Development identity: its key is RSA." : {
+      "comment" : "Native code: certificate check",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该证书的密钥不是 RSA。请导入 Apple Development 身份：其密钥为 RSA。"
+          }
+        }
+      }
+    },
     "The computer's RSA key fingerprint:" : {
       "comment" : "ADB prompt: above the key's fingerprint",
       "localizations" : {
@@ -6659,6 +7297,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设备当前的存储空间将被“%@”替换，现有的应用和数据会丢失。如需保留，请先拍摄一个快照。"
+          }
+        }
+      }
+    },
+    "The device's image cannot be read." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取设备的映像。"
           }
         }
       }
@@ -6930,6 +7579,17 @@
         }
       }
     },
+    "The keychain did not keep the identity: status %@." : {
+      "comment" : "Native code: certificate import; an OSStatus",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "钥匙串未能保存该身份：状态 %@。"
+          }
+        }
+      }
+    },
     "The name or its folder's path is too long for Android." : {
       "comment" : "File browser",
       "localizations" : {
@@ -6937,6 +7597,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对 Android 而言，名称或其所在文件夹的路径太长。"
+          }
+        }
+      }
+    },
+    "The password does not open this file." : {
+      "comment" : "Native code: certificate import",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密码无法打开此文件。"
+          }
+        }
+      }
+    },
+    "The password the certificate was exported with. It is used once and not kept." : {
+      "comment" : "Native code: the password's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出证书时设置的密码。它只使用一次，不会被保存。"
           }
         }
       }
@@ -7208,6 +7890,39 @@
         }
       }
     },
+    "This app's provisioning profile does not list this certificate, so iOS would refuse the code it signs. Import the certificate this app is signed with." : {
+      "comment" : "Native code: certificate check",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本应用的描述文件未包含此证书，因此 iOS 会拒绝它签名的代码。请导入为本应用签名的证书。"
+          }
+        }
+      }
+    },
+    "This app's provisioning profile expired on %@. Refresh the app (SideStore, AltStore or Xcode)." : {
+      "comment" : "Native code: certificate check; a date",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本应用的描述文件已于 %@ 过期。请刷新应用（SideStore、AltStore 或 Xcode）。"
+          }
+        }
+      }
+    },
+    "This build cannot load native code." : {
+      "comment" : "Native code: problem (the Simulator)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本无法加载原生代码。"
+          }
+        }
+      }
+    },
     "This build cannot run Android" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7260,6 +7975,17 @@
         }
       }
     },
+    "This build has no provisioning profile to check the certificate against." : {
+      "comment" : "Native code: certificate check (the Simulator, a Mac)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此版本没有可用于核对证书的描述文件。"
+          }
+        }
+      }
+    },
     "This device cannot run so many vCPUs." : {
       "comment" : "Android's start failed; the runtime's reason follows",
       "localizations" : {
@@ -7289,6 +8015,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此下载无法继续，请重新开始。"
+          }
+        }
+      }
+    },
+    "This file has no certificate with its private key. Export the identity (the certificate with its key), not the certificate alone." : {
+      "comment" : "Native code: certificate import",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件中没有带私钥的证书。请导出身份（证书及其密钥），而不只是证书。"
+          }
+        }
+      }
+    },
+    "This file is not a certificate with its private key (.p12): status %@." : {
+      "comment" : "Native code: certificate import; an OSStatus",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件不是带私钥的证书（.p12）：状态 %@。"
           }
         }
       }
@@ -7451,6 +8199,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "等级 %1$lld（配置 %2$@）"
+          }
+        }
+      }
+    },
+    "Time in native code" : {
+      "comment" : "Native code: the share of profile samples in native code",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原生代码时间占比"
           }
         }
       }
@@ -7984,6 +8743,17 @@
         }
       }
     },
+    "While Android runs, the app finds the code it runs most, makes native iPhone code for it in the background when Android is idle, signs it with your development certificate and uses it at once and at every start. Android itself is never changed: code without native code runs as before. The storage limit is per Android image; the least recently used code goes first." : {
+      "comment" : "Native code: the switch's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Android 运行时，应用会找出它运行最多的代码，在 Android 空闲时于后台为其生成 iPhone 原生代码，用你的开发证书签名，并立即以及在每次启动时使用。Android 本身不会被修改：没有原生代码的部分照常运行。存储上限按 Android 映像计算；最久未使用的代码最先删除。"
+          }
+        }
+      }
+    },
     "Wi-Fi network" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8000,6 +8770,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "关闭开机动画后，Android 无需花时间绘制它。下次启动时生效；Android 13 和 14 会保留开机动画，因为没有它，它们的显示合成器会崩溃。"
+          }
+        }
+      }
+    },
+    "Yes" : {
+      "comment" : "A yes answer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "是"
           }
         }
       }
@@ -8179,6 +8960,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iOS 键盘"
+          }
+        }
+      }
+    },
+    "iOS refused native code signed with this certificate; it was deleted. Import the certificate this app is signed with." : {
+      "comment" : "Native code: problem",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iOS 拒绝了用此证书签名的原生代码，该代码已删除。请导入为本应用签名的证书。"
+          }
+        }
+      }
+    },
+    "iOS runs native code only when it is signed with a development certificate of this app's provisioning profile. On a Mac: Keychain Access, My Certificates, the \"Apple Development\" certificate this app is signed with (with its private key), File > Export Items as a .p12 file with a password. SideStore or AltStore: export the certificate in its settings. Then open the file in this app from Files or the share sheet, or tap Import. The password is not kept; the key stays in this device's keychain and never leaves it." : {
+      "comment" : "Native code: the certificate section's footer",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有用本应用描述文件中的开发证书签名的原生代码，iOS 才会运行。在 Mac 上：打开“钥匙串访问”，在“我的证书”中选中为本应用签名的“Apple Development”证书（连同其私钥），选择“文件 > 导出项目”，存为带密码的 .p12 文件。SideStore 或 AltStore：在其设置中导出证书。然后从“文件”或共享菜单用本应用打开该文件，或轻点“导入”。密码不会被保存；密钥保存在本设备的钥匙串中，永不离开本设备。"
           }
         }
       }

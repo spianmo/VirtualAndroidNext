@@ -154,6 +154,9 @@ struct GuestConfiguration: Equatable, Sendable {
     /// chosen (the file left as it is: the macOS viewer); the guest is made
     /// with it (its option line)
     var webGPUOffInWebViews: Bool?
+    /// Native code (GuestNativeCode.swift): each start's, changed at once
+    /// with setNativeCode(); off by default
+    var nativeCode = GuestNativeCodeChoice()
 
     /// The kernel package and the renderer embedded in this application,
     /// nil when it has none
@@ -265,6 +268,13 @@ final class GuestSession: ObservableObject {
     /// van_vm_notification STATE), .none without one
     @Published private(set) var notificationsLink = GuestNotificationsLink.none
     @Published private(set) var notificationsDetail = ""
+    /// Native code's status (van_vm_native_get_status()) while a guest is
+    /// made, read every 2 s; nil without one
+    @Published private(set) var nativeStatus: GuestNativeStatus?
+    /// Native code from now on: the last start's, then each change
+    private(set) var nativeCode = GuestNativeCodeChoice()
+    private var nativeWatch: Task<Void, Never>?
+    private var nativeLogged: GuestNativeStatus?
     /// The host's peripherals (README.md, Host bridges)
     let bridges: GuestBridges
     /// The guest's files (GuestStorage.swift): the guest's while it is made
@@ -437,6 +447,7 @@ final class GuestSession: ObservableObject {
         configuration = config
         keyboard = config.keyboard
         outgoingCalls = config.outgoingCalls
+        nativeCode = config.nativeCode
         bootSeconds = nil
         presentedSinceStart = false
         vibrations = 0
@@ -583,6 +594,13 @@ final class GuestSession: ObservableObject {
         log("keyboard: " + (keyboard?.logName ?? "the iOS keyboard, not chosen (the guest's setting left as it is)"))  // i18n-verbatim: the session log
         log("calls: outgoing \(outgoingCalls.logName); emergency numbers with the iPhone")
         log(GuestWebViews.logLine(webGPUOff: config.webGPUOffInWebViews))
+        // native code as it is now (its packs load before the first run)
+        var native = GuestNativeStatus.config(nativeCode)
+        if van_vm_native_configure(vm.pointer, &native) != 0 {
+            log("native code: the runtime refused \(nativeCode.logText)")
+        }
+        log("native code: \(nativeCode.logText), signer: \(bridges.native.signer == nil ? "none" : "the app's identity")")  // i18n-verbatim: the session log
+        watchNativeCode()
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {
             fail(GuestFailure(runtime: Self.text(error)))
@@ -600,6 +618,7 @@ final class GuestSession: ObservableObject {
         c.peripherals = GuestPeripheralSwitches()
         c.keyboard = nil
         c.outgoingCalls = .appDefault
+        c.nativeCode = GuestNativeCodeChoice()
         return c
     }
 
@@ -677,10 +696,104 @@ final class GuestSession: ObservableObject {
         gpuPauser?.invalidate()
         gpuPauser = nil
         gpu.attach(nil)
+        nativeWatch?.cancel()
+        nativeWatch = nil
+        nativeStatus = nil
+        nativeLogged = nil
         van_vm_destroy(handle.pointer)
         vm = nil
     }
 #endif
+
+    // ---- native code (GuestNativeCode.swift; runtime/README.md, Native code) ----
+
+    /// Native code's signing identity from the next pack on (van_vm_host
+    /// version 9: a start takes the callbacks when there is a signer)
+    var nativeSigner: (any GuestNativeSigner)? {
+        get { bridges.native.signer }
+        set { bridges.native.signer = newValue }
+    }
+
+    /// Native code from now on: the guest made gets it at once (on during
+    /// a run loads its packs and starts its profile; off stops profiling
+    /// and generation, the code loaded stays until the run ends); before
+    /// the boot, the boot takes it
+    func setNativeCode(_ choice: GuestNativeCodeChoice) {
+        guard choice != nativeCode else { return }
+        nativeCode = choice
+#if canImport(VanVM)
+        if let vm {
+            var c = GuestNativeStatus.config(choice)
+            let ok = van_vm_native_configure(vm.pointer, &c) == 0
+            log("native code: \(choice.logText)" + (ok ? "" : " refused by the runtime"))  // i18n-verbatim: the session log
+            refreshNativeStatus()
+        }
+#endif
+    }
+
+    /// Generates native code now from the run's profile (in the
+    /// background; the status follows it); the runtime's reason when it
+    /// cannot (no run, off), nil when it started
+    func generateNativeCode() -> String? {
+#if canImport(VanVM)
+        guard let vm else { return "no guest" }  // i18n-verbatim: the runtime's own words
+        var error = [CChar](repeating: 0, count: 512)
+        let rc = van_vm_native_generate(vm.pointer, &error, error.count)
+        let why = rc == 0 ? nil : Self.text(error)
+        log("native code: generate now" + (why.map { ": refused: \($0)" } ?? ""))  // i18n-verbatim: the session log
+        refreshNativeStatus()
+        return why
+#else
+        return "no guest"  // i18n-verbatim: the runtime's own words
+#endif
+    }
+
+    /// Deletes the guest's instance's native code (every image's; the
+    /// run's units unregistered). False when there is no guest made: the
+    /// caller deletes the directory itself
+    @discardableResult
+    func forgetNativeCode() -> Bool {
+#if canImport(VanVM)
+        guard let vm else { return false }
+        var error = [CChar](repeating: 0, count: 512)
+        let rc = van_vm_native_forget(vm.pointer, &error, error.count)
+        log("native code: forgotten" + (rc == 0 ? "" : ": \(Self.text(error))"))  // i18n-verbatim: the session log
+        refreshNativeStatus()
+        return true
+#else
+        return false
+#endif
+    }
+
+    /// Reads the status now (the screen's refresh)
+    func refreshNativeStatus() {
+#if canImport(VanVM)
+        guard let vm else {
+            nativeStatus = nil
+            return
+        }
+        var s = GuestNativeStatus.request()
+        guard van_vm_native_get_status(vm.pointer, &s) == 0 else { return }
+        let status = GuestNativeStatus(s)
+        if status != nativeStatus { nativeStatus = status }
+        // the session log: each change of what it has or what went wrong
+        if nativeLogged?.logKey != status.logKey {
+            nativeLogged = status
+            log(status.logText)
+        }
+#endif
+    }
+
+    /// The status read every 2 s while the guest is made
+    private func watchNativeCode() {
+        guard nativeWatch == nil else { return }
+        nativeWatch = Task { [weak self] in
+            while !Task.isCancelled, let session = self {
+                session.refreshNativeStatus()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
 
     /// Stops the guest; a restart asked for before (restart()) is cancelled:
     /// the guest stays stopped
