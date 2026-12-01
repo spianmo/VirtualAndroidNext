@@ -3193,7 +3193,8 @@ tells it (`van_kernel_host_options.native`).
   (boot.json's image's `build.prop`: `ro.build.fingerprint`, else
   `ro.system.build.fingerprint`, else the store id and revision); its
   header names the unit ABI, the map, the CPU profile, the fingerprint,
-  the generator (`van_codegen_abi_version()` and the build of the image
+  the generator (`van_codegen_abi_version()`, `van_codegen_version()` and
+  the build of the image
   that holds the generator: its `LC_UUID`; on Linux, whose tests make
   packs, its GNU build id) and the signing certificate.
   It is signed with the host's identity (macOS without one: ad hoc; an

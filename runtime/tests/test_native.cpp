@@ -264,6 +264,18 @@ TEST(image_fingerprint_from_boot_json)
     CHECK_EQ(image_key("a").size(), size_t(16));
 }
 
+TEST(the_header_names_the_unit_abi_and_the_generator_version)
+{
+    const van_pack_native_info i = expected_info(VAN_UNIT_MAP_PINNED, "Test/fp");
+    CHECK_EQ(i.unit_abi, uint32_t(VAN_UNIT_ABI_VERSION));
+    CHECK_EQ(i.map_hash, van_unit_map_hash(VAN_UNIT_MAP_PINNED));
+    char want[64];
+    std::snprintf(want, sizeof(want), "codegen abi %u version %u build ", unsigned(VAN_UNIT_ABI_VERSION),
+                  van_codegen_version());
+    CHECK(std::strncmp(i.generator, want, std::strlen(want)) == 0);
+    CHECK(std::strlen(i.generator) > std::strlen(want));    // the build follows
+}
+
 TEST(store_keeps_what_matches)
 {
     Instance in;

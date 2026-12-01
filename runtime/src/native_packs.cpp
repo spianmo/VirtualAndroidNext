@@ -250,8 +250,8 @@ const std::string& generator_identity()
 {
     static const std::string id = [] {
         char b[128];
-        std::snprintf(b, sizeof(b), "codegen abi %u build %s", van_codegen_abi_version(),
-                      build_of(reinterpret_cast<const void*>(&van_codegen_generate)).c_str());
+        std::snprintf(b, sizeof(b), "codegen abi %u version %u build %s", van_codegen_abi_version(),
+                      van_codegen_version(), build_of(reinterpret_cast<const void*>(&van_codegen_generate)).c_str());
         return std::string(b);
     }();
     return id;
