@@ -1264,6 +1264,28 @@ TEST(a_pack_is_never_larger_than_the_budget)
         std::fprintf(stderr, "  one unit's pack: %llu bytes, estimated at most %llu\n",
                      static_cast<unsigned long long>(s.bytes), static_cast<unsigned long long>(kPackFixedBytes + ua));
     }
+    {
+        // signed with an identity (the CMS with the leaf and Apple's chain):
+        // the bound holds for the pack of both pages too
+        NativeCode nc(in.dir, in.root, collect());
+        Config c = test_config();
+        nc.configure(c);
+        auto id = std::make_shared<TestIdentity>(std::time(nullptr) + 7 * 86400);
+        nc.set_identity(id);
+        nc.forget(nullptr);
+        Run r(nc);
+        r.samples();
+        sample_b(nc);
+        REQUIRE(r.generate());
+        const Status s = nc.status();
+        CHECK(s.problem == Problem::None);
+        CHECK_EQ(s.units, 2u);
+        CHECK(id->signs >= 1);
+        CHECK(s.bytes <= kPackFixedBytes + ua + ub);
+        std::fprintf(stderr, "  two units' pack signed with an identity: %llu bytes, estimated at most %llu\n",
+                     static_cast<unsigned long long>(s.bytes),
+                     static_cast<unsigned long long>(kPackFixedBytes + ua + ub));
+    }
     g_lines = nullptr;
 }
 
