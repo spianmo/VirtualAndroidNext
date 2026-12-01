@@ -556,6 +556,32 @@ CPU reads of GPU buffers (`screencap`) work.
   the renewal check needs (`pack/README.md`).
 - Signed code is immutable: everything that depends on where a pack lands
   or what it links to is read from data at run time.
+- Format 1 (`pack/README.md`, Native-code packs): one image's packs are
+  chosen by its build fingerprint; units are keyed by the page's
+  `van_code_hash()` and a 128-bit digest, so a pack holds no guest byte;
+  the header names the unit ABI and register map, the CPU profile, the
+  generator and the signing certificate, and a pack that does not match the
+  running engine, image, CPU or identity is set aside before `dlopen`.
+- The pipeline (`runtime/README.md`, Native code; `van_vm_native_*`, off by
+  default): the kernel's host samples the guest pc of each vCPU's IRQ and
+  budget exits to its frame (a page walk per sample, no engine change); a
+  utility-QoS thread counts the samples, generates units for the hot frames
+  with `van_codegen` from the bytes the engine translates, builds the pack,
+  has the host sign it (`van_vm_host` version 9: the certificate and an
+  RSA PKCS#1 v1.5 SHA-256 signature; ad hoc on macOS), writes it
+  atomically under `<instance>/native/<image key>/`, loads and registers it
+  at once and at every start. Packs of another image, unit ABI, map, CPU
+  profile or generator go; a new identity signs them again; a disk budget
+  per image keeps the most recently used; every failure leaves the guest on
+  gadgets with a status. The guest is never changed: file-backed code of the
+  image and of third-party apps (their native libraries, their `odex`)
+  is covered as it runs, code the guest writes (a frame it ran `IC IVAU`
+  on: JIT caches) and writable executable pages never are.
+- The app (`app/README.md`, Native code): Settings > Native code turns it
+  on, shows its status, generates now and forgets; the user's development
+  identity is imported from a `.p12` into the app's keychain (this device
+  only), checked against the app's provisioning profile, and signs for the
+  runtime through `SecKeyCreateSignature`.
 
 ## Platforms and products
 
