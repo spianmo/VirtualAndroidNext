@@ -373,7 +373,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     int dummy;
     if (!err) err = &dummy;
     *err = 0;
-    if (map > VAN_UNIT_MAP_STATE || (flags & ~127u)) {
+    if (map > VAN_UNIT_MAP_STATE || (flags & ~255u)) {
         *err = VAN_CODEGEN_E_ARG;
         return nullptr;
     }

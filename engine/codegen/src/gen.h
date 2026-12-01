@@ -113,12 +113,14 @@ struct Gen {
     std::vector<std::vector<Label>> split;
 
     // the page memo (lower_mem.cc plan_memo): per word, before it, where each
-    // guest register's value (x0-x30, SP) points: a memo slot (0-31: the page
-    // that register's value reached, kept through ADD/SUB/MOV), kProvLoad (a
-    // pointer loaded from memory: no memo, the TLB) or kProvAdr (a PC-relative
-    // address: the TLB)
-    static constexpr uint8_t kProvLoad = 0x40, kProvAdr = 0x41, kProvTop = 0xff;
+    // guest register's value (x0-x30, SP) points (the memo slot 0-31 of the
+    // register its value came from through ADD/SUB/MOV, else its own), and
+    // the slots this run has written on every path to it (bit s: read memo
+    // slot s, bit 32 + s: write memo slot s): a warm slot is checked first,
+    // a cold one gets the TLB probe and the entry it read
     std::vector<std::array<uint8_t, 32>> prov;
+    std::vector<uint64_t> warm;
+    uint64_t memo_used = 0;  // the slots some access checks warm (a cold probe copies its entry only to these)
 
     // per-instruction state while lowering
     uint32_t cur = 0;           // word being lowered
@@ -249,6 +251,10 @@ void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t desc_extra =
 // The memo slot of an access through guest base register r (31 = SP), or
 // kNoMemo when the unit is made without the memo.
 uint32_t memo_slot(const Gen& g, uint32_t r);
+// Whether the current word checks slot (of the read or write memo) before
+// the TLB: the run wrote it on every path here (VAN_CODEGEN_F_MEMO_ALL:
+// always).
+bool memo_warm(const Gen& g, uint32_t slot, bool write);
 // SP alignment check (once per path; X2 at the current word); sp_test emits
 // the check without recording it (entry stubs).
 void sp_check(Gen& g);

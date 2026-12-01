@@ -54,23 +54,30 @@ x27) at run time. It never names x18.
   gadgets through an exit): LDXP/STXP, CASP, MRS of CTR, DCZID and the ID
   space, IC IVAU, BRK, HLT, UDF, unallocated and out-of-profile encodings,
   and the architecture's UNPREDICTABLE writeback and pair forms.
-- Memory: every access untags its address and checks a page memo slot in
-  the read or write memo: one `ldp` from x23 or x24 that does not depend on
-  the address, then the access hits when its first and last byte lie in the
-  slot's page (`((va ^ page) + size - 1) >> 12 == 0`). A miss probes the
-  read or write TLB out of line (index by the first byte's page, accept when
-  the entry's tag is the last byte's page) and on a hit writes the entry's
-  translation to the slot; a TLB miss calls the fill helper and retries, or
-  leaves through X2 at the instruction with nothing done. The slot is chosen
-  by where the base points, from the unit's control flow (`plan_memo`): the
-  slot of the register its value came from through ADD/SUB, logical
-  immediates and MOV (SP's slot 31 for SP and frame pointers made from it),
-  its own slot where origins meet, none (the TLB probe inline) for a pointer
-  loaded from memory on some path to it (a list walk would miss its slot at
-  every page change) and for PC-relative addresses; literal loads probe the
-  TLB. Only speed depends on the choice: every slot is checked.
+- Memory: every access untags its address. Its page memo slot (of the read
+  or write memo) is chosen by where the base points, from the unit's control
+  flow (`plan_memo`): the slot of the register its value came from through
+  ADD/SUB, logical immediates and MOV (SP's slot 31 for SP and frame pointers
+  made from it), else the base's own slot; a register that gets a new
+  pointer (a load, an ADR, any other result, a join of different origins)
+  takes its own slot, and registers that used that slot take theirs. A slot
+  the run has written on every path to the access (`Gen::warm`: an earlier
+  access through it in this unit, not across a call except SP's, not across
+  an SVC, not at a call's target or where the unit is entered from outside;
+  at a loop's head on every backward edge, so only a loop's first iteration
+  may miss) is checked first: one `ldp` from x23 or x24 that does not depend
+  on the address, then the access hits when its first and last byte lie in
+  the slot's page (`((va ^ page) + size - 1) >> 12 == 0`); a miss probes the
+  TLB out of line. Any other access probes the read or write TLB inline
+  (index by the first byte's page, accept when the entry's tag is the last
+  byte's page). A TLB probe copies the entry it read to the slot (one `stp`
+  before its compare) when some access of the unit checks that slot warm; a
+  TLB miss calls the fill helper and retries, or leaves through X2 at the
+  instruction with nothing done. Literal loads probe the
+  TLB only. Only speed depends on the choices: every slot is checked.
   `VAN_CODEGEN_F_NO_MEMO` makes the v1 code (the TLB probe inline, the SP
-  window for SP), `VAN_CODEGEN_F_NO_PROV` gives every base its own slot. SP-based accesses check SP's alignment once per basic block
+  window for SP), `VAN_CODEGEN_F_NO_PROV` gives every base its own slot and
+  checks every slot first, `VAN_CODEGEN_F_MEMO_ALL` checks every slot first. SP-based accesses check SP's alignment once per basic block
   and after anything that may misalign SP. Ordered, exclusive and atomic
   accesses check their alignment first. A run of loads or stores with one
   unchanged base in one basic block whose window fits 256 bytes is probed

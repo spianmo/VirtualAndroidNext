@@ -434,9 +434,9 @@ owns the code, the engine never writes or frees it).
   `{untagged page, addend}` just below each TLB array of a bank (the read
   memo below the read TLB, the write memo below the write TLB, slot k at
   `-16 * (k + 1)` from it), one per guest base register (x0-x30, SP in slot
-  31). Unit code checks an access's slot first and, when the TLB holds the
-  page, writes the TLB entry's translation there, so a slot holds only a
-  translation its bank's TLB held; every flush of a bank drops its memo (a
+  31). Unit code checks an access's slot or the TLB and writes a slot only
+  with a copy of an entry of the same TLB array it has just read, so a slot
+  holds only a translation its bank's TLB held; every flush of a bank drops its memo (a
   range flush the slots of the range's pages), and a bank's memo goes with
   the bank across selections. The SP window caches the stack page's
   translation for SP-based accesses of units without the memo; every flush

@@ -41,6 +41,7 @@ int van_codegen_host_reg(uint32_t map, uint32_t guest);
 #define VAN_CODEGEN_F_NARROW_MERGE 16u  /* merged runs hold only consecutive accesses */
 #define VAN_CODEGEN_F_NO_PROV 32u  /* every base uses its own memo slot, loaded pointers too */
 #define VAN_CODEGEN_F_NO_VCACHE 64u  /* every FP/SIMD instruction loads its V registers from the state */
+#define VAN_CODEGEN_F_MEMO_ALL 128u  /* every access with a slot checks it first, written by this run or not */
 
 /* van_codegen_generate() errors (*err) */
 #define VAN_CODEGEN_E_EMPTY (-1)  /* no hint reaches a coverable instruction */

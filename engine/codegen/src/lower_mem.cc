@@ -2,15 +2,15 @@
 //
 // Integer loads and stores (abi.md §14, §19.1-§19.2, §20 v2). The address
 // goes to x16 and is untagged (TBI); the page memo slot of where the base
-// points (plan_memo) accepts it when the access lies in the slot's page,
-// else (and for bases without a slot) a probe of the read or write TLB
-// accepts it when the entry at the first byte's page is tagged with the last
-// byte's page (one compare, no flags; a page-crossing access never hits) and
-// refills the slot; the access is the host instruction of the same kind at
-// [x16, x17] (x17 the addend). SP-based accesses use SP's slot (the SP window
-// without the memo) and check SP's alignment once per path. A TLB miss
-// calls RH_FILL and retries, or leaves through X2 at
-// the instruction with nothing done: probes precede every effect, including
+// points (plan_memo), when this run wrote it on every path here, accepts it
+// when the access lies in the slot's page; else a probe of the read or write
+// TLB accepts it when the entry at the first byte's page is tagged with the
+// last byte's page (one compare, no flags; a page-crossing access never hits)
+// and copies the entry to the slot; the access is the host instruction of
+// the same kind at [x16, x17] (x17 the addend). SP-based accesses use SP's
+// slot (the SP window without the memo) and check SP's alignment once per
+// path. A TLB miss calls RH_FILL and retries, or leaves through X2 at the
+// instruction with nothing done: probes precede every effect, including
 // base writeback, so the gadget path's fault is precise. Encodings the
 // architecture leaves UNPREDICTABLE (writeback into the transfer register,
 // LDP to one register) stay on gadgets.
@@ -179,19 +179,40 @@ uint32_t memo_slot(const Gen& g, uint32_t r) {
     if (r == 31) return VAN_RGN_TLB_MEMO_SP;
     if (g.prov.empty()) return r;
     const uint8_t p = g.prov[g.cur][r];
-    if (p == Gen::kProvLoad || p == Gen::kProvAdr) return kNoMemo;
     return p < 32 ? p : r;
+}
+
+bool memo_warm(const Gen& g, uint32_t slot, bool write) {
+    if (slot == kNoMemo) return false;
+    if ((g.flags & VAN_CODEGEN_F_MEMO_ALL) || g.warm.empty()) return true;
+    return (g.warm[g.cur] >> (slot + (write ? 32 : 0))) & 1;
 }
 
 namespace {
 
+// Whether a cold probe copies its TLB entry to slot: some access of the unit
+// checks the slot warm.
+bool memo_copy(const Gen& g, uint32_t slot, bool write) {
+    if (slot == kNoMemo) return false;
+    if (g.warm.empty()) return true;
+    return (g.memo_used >> (slot + (write ? 32 : 0))) & 1;
+}
+
+}  // namespace
+
+namespace {
+
 // x30 = 0 when the TLB entry of x16's page holds the page of the access's
-// last byte; x17 = its addend.
-void tlb_lookup(Gen& g, uint32_t size, bool write) {
+// last byte; x17 = its addend. With a memo slot the entry is copied to the
+// slot before the compare, whether it matches or not (abi.md §20: a slot
+// holds only what its TLB held).
+void tlb_lookup(Gen& g, uint32_t size, bool write, uint32_t slot = kNoMemo) {
     Asm& a = g.a;
+    const Reg tlb = write ? kWtlb : kRtlb;
     a.ubfx(kS17, kS16, 12, VAN_TLB_BITS);
-    a.add_reg(true, kS17, write ? kWtlb : kRtlb, kS17, LSL, 4);
+    a.add_reg(true, kS17, tlb, kS17, LSL, 4);
     a.ldp(true, kS30, kS17, kS17, 0);
+    if (slot != kNoMemo) a.stp(true, kS30, kS17, tlb, VAN_RGN_TLB_MEMO(int32_t(slot)));
     a.sub_reg(true, kS30, kS16, kS30);
     if (size > 1) a.add_imm(true, kS30, kS30, size - 1);
     a.lsr(kS30, kS30, 12);
@@ -213,8 +234,12 @@ void fill_call(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, L
 void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const Label* refuse, uint32_t slot) {
     Asm& a = g.a;
     const Label fail = refuse ? *refuse : g.step(g.cur);  // made before the cold code below
-    if (slot == kNoMemo) {
-        tlb_lookup(g, size, write);
+    if (!memo_warm(g, slot, write)) {
+        // No slot, or one this run has not written on every path to here
+        // (it likely holds another object's page, and a slot miss is a
+        // mispredicted branch): the TLB probe inline, and with a slot the
+        // entry it read is copied there for the accesses after it.
+        tlb_lookup(g, size, write, memo_copy(g, slot, write) ? slot : kNoMemo);
         const Label miss = a.label();
         a.cbnz(true, kS30, miss);
         ColdScope c(a);
@@ -228,8 +253,7 @@ void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const
     // (va is untagged, so the sum never wraps; the invalid page 1 << 63
     // fails it). The slot's load does not depend on the address.
     const Reg tlb = write ? kWtlb : kRtlb;
-    const int32_t moff = VAN_RGN_TLB_MEMO(int32_t(slot));
-    a.ldp(true, kS30, kS17, tlb, moff);
+    a.ldp(true, kS30, kS17, tlb, VAN_RGN_TLB_MEMO(int32_t(slot)));
     a.eor_reg(true, kS30, kS16, kS30);
     if (size > 1) a.add_imm(true, kS30, kS30, size - 1);
     a.lsr(kS30, kS30, 12);
@@ -238,11 +262,9 @@ void probe(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, const
     a.bind(hit);
     ColdScope c(a);
     a.bind(miss);
-    tlb_lookup(g, size, write);
+    tlb_lookup(g, size, write, slot);
     const Label fill = a.label();
     a.cbnz(true, kS30, fill);
-    a.and_imm(true, kS30, kS16, ~uint64_t(0xfff));
-    a.stp(true, kS30, kS17, tlb, moff);
     a.b(hit);
     a.bind(fill);
     fill_call(g, start, size, write, extra, fail);
@@ -350,90 +372,162 @@ bool may_misalign_sp(const Insn& i) {
 namespace {
 
 using Prov = std::array<uint8_t, 32>;
+constexpr uint8_t kTop = 0xff;  // not reached yet
 
-// The guest registers an instruction writes and what each then points to.
-void transfer_prov(const Gen& g, const Insn& i, Prov& p) {
+// Where every register points and which memo slots this run has written.
+struct MState {
+    Prov p;
+    uint64_t warm;  // bit s: read slot s, bit 32 + s: write slot s (written on every path here)
+};
+constexpr uint64_t slot_bits(uint32_t s) { return (1ull << s) | (1ull << (32 + s)); }
+constexpr uint64_t kSpWarm = slot_bits(31);
+
+// Register r holds a new pointer: it takes its own slot, which then holds
+// another object's page (cold); registers that used slot r take their own,
+// cold as well, and so on.
+void claim(MState& m, uint32_t r) {
+    if (r >= 31) return;
+    uint32_t todo = 1u << r, done = 0;
+    m.p[r] = uint8_t(r);
+    while (todo) {
+        const uint32_t q = uint32_t(__builtin_ctz(todo));
+        todo &= todo - 1;
+        done |= 1u << q;
+        m.warm &= ~slot_bits(q);
+        for (uint32_t x = 0; x < 31; ++x)
+            if (x != q && m.p[x] == q) {
+                m.p[x] = uint8_t(x);
+                if (!(done & (1u << x))) todo |= 1u << x;
+            }
+    }
+}
+
+// The base register and direction of the probe an instruction makes through
+// a base register (not a literal), as its lowering makes it.
+bool access_of(const Gen& g, uint32_t word, uint32_t* base, bool* write) {
+    const Insn& i = g.in[word];
     const uint32_t w = i.w;
-    auto own = [&](uint32_t r) {
-        if (r < 31) p[r] = uint8_t(r);
-    };
-    auto loaded = [&](uint32_t r) {
-        if (r < 31) p[r] = Gen::kProvLoad;
-    };
+    switch (i.cls) {
+    case Cls::kMem: {
+        Acc a;
+        if (!decode_acc(i, &a) || a.prefetch || a.mode == Mode::kLit) return false;
+        *base = a.rn;
+        *write = a.store;
+        return true;
+    }
+    case Cls::kFpMem:
+        if (form_id(i.f) == F_LDR_v_lit) return false;
+        *base = bits(w, 9, 5);
+        *write = !bits(w, 22, 22);
+        return true;
+    case Cls::kExcl:
+        if (emitter_is(i.f, emit_clrex)) return false;
+        *base = bits(w, 9, 5);
+        *write = !emitter_is(i.f, emit_ldxr);
+        return true;
+    case Cls::kLse:
+        *base = bits(w, 9, 5);
+        *write = true;
+        return true;
+    case Cls::kSys:
+        if (!emitter_is(i.f, emit_sys_dc) || bits(w, 4, 0) == 31) return false;
+        *base = bits(w, 4, 0);
+        *write = bits(w, 11, 8) == 0x4;  // DC ZVA
+        return true;
+    default: return false;
+    }
+}
+
+// One instruction: its probe writes its slot; then the registers it writes
+// point where their source did (ADD/SUB, logical immediates, MOV: the same
+// slot) or somewhere new (their own slot, cold).
+void transfer_memo(const Gen& g, uint32_t word, MState& m) {
+    const Insn& i = g.in[word];
+    const uint32_t w = i.w;
+    uint32_t base;
+    bool write;
+    if (access_of(g, word, &base, &write)) {
+        const uint32_t s = base == 31 ? 31 : (m.p[base] < 32 ? m.p[base] : base);
+        m.warm |= 1ull << (s + (write ? 32 : 0));
+    }
     switch (i.cls) {
     case Cls::kDp: {
         DpRegs d;
         if (!dp_regs(g, i, &d)) break;
-        const uint8_t from = d.from >= 0 ? p[uint32_t(d.from)] : Gen::kProvTop;
-        for (uint32_t r = 0; r < 32; ++r)
-            if (d.write & (1u << r)) {
-                if (r == 31) continue;  // SP keeps its slot
-                p[r] = d.from >= 0 ? from : uint8_t(r);
-            }
+        const uint8_t from = d.from >= 0 ? m.p[uint32_t(d.from)] : kTop;
+        for (uint32_t r = 0; r < 31; ++r) {
+            if (!(d.write & (1u << r)) || (d.from >= 0 && uint32_t(d.from) == r)) continue;
+            if (d.from >= 0) m.p[r] = from;  // the users of r's own slot keep it
+            else claim(m, r);
+        }
         break;
     }
     case Cls::kAdr:
-        if (bits(w, 4, 0) != 31) p[bits(w, 4, 0)] = Gen::kProvAdr;
+        claim(m, bits(w, 4, 0));
         break;
     case Cls::kMem: {
         Acc a;
         if (!decode_acc(i, &a) || a.prefetch || a.store) break;
-        loaded(a.rt);
-        if (a.pair) loaded(a.rt2);
+        claim(m, a.rt);
+        if (a.pair) claim(m, a.rt2);
         break;
     }
     case Cls::kExcl:
-        if (emitter_is(i.f, emit_ldxr)) loaded(bits(w, 4, 0));
-        else own(bits(w, 20, 16));
+        if (emitter_is(i.f, emit_ldxr)) claim(m, bits(w, 4, 0));
+        else if (!emitter_is(i.f, emit_clrex)) claim(m, bits(w, 20, 16));
         break;
     case Cls::kLse:
-        loaded(bits(w, 4, 0));
-        if (emitter_is(i.f, emit_cas)) loaded(bits(w, 20, 16));
+        claim(m, bits(w, 4, 0));
+        if (emitter_is(i.f, emit_cas)) claim(m, bits(w, 20, 16));
         break;
     case Cls::kSys:
-        if ((w >> 20) == 0xD53) own(bits(w, 4, 0));  // MRS
+        if ((w >> 20) == 0xD53) claim(m, bits(w, 4, 0));  // MRS
         break;
     case Cls::kFp:
     case Cls::kFpMem:
         if (const int fi = kFpInfoOf(form_id(i.f)); fi >= 0)
             for (const FpRole& r : kFpInfo[fi].roles)
-                if (r.width && r.kind == 3) own((w >> r.lsb) & 31);
+                if (r.width && r.kind == 3) claim(m, (w >> r.lsb) & 31);
         break;
     case Cls::kBranch:
-        if (i.flow == Flow::kCall) own(30);
+        if (i.flow == Flow::kCall) claim(m, 30);
         break;
     case Cls::kInd:
-        if (i.flow == Flow::kCallInd) own(30);
+        if (i.flow == Flow::kCallInd) claim(m, 30);
         break;
     case Cls::kNone: break;
     }
 }
 
-uint8_t join_prov(uint8_t a, uint8_t b, uint32_t r) {
-    if (a == Gen::kProvTop) return b;
-    if (b == Gen::kProvTop || a == b) return a;
-    if (a == Gen::kProvLoad || b == Gen::kProvLoad) return Gen::kProvLoad;
-    return uint8_t(r);
-}
-
 }  // namespace
 
-// Forward over the unit's basic blocks: a block entered only from outside
-// the unit starts with every register pointing where its own slot does; a
-// call's return point keeps the callee-saved registers and SP (x0-x18 and x30
-// their own slots), an SVC's x0. A join of different origins takes the
-// register's own slot, unless one is a loaded pointer: such bases (a list
-// walk) probe the TLB, since their memo would miss whenever the pointer moves
-// to another page. Only speed depends on it: every slot is checked.
+// Forward over the unit's basic blocks (Gen::prov, Gen::warm). A block no
+// block of the unit reaches (and one of each cycle no such block reaches, in
+// word order: entered from outside) and a call's target start with every
+// register pointing where its own slot does and no slot written; a call's
+// return point keeps the callee-saved registers, SP and SP's slot only (the
+// callee may write any other), an SVC's next word no slot. Where origins
+// meet a register takes its own slot, cold. A slot is warm where every edge
+// in writes it, but at a loop's head (a block reached by a backward branch)
+// where every backward edge does: the first iteration may miss, the others
+// find the page the iteration before used. Only speed depends on it: every
+// slot is checked, a warm one first, a cold one after the TLB probe.
 void plan_memo(Gen& g) {
     if (g.flags & (VAN_CODEGEN_F_NO_MEMO | VAN_CODEGEN_F_NO_PROV)) return;
-    Prov top;
-    top.fill(Gen::kProvTop);
-    std::vector<Prov> in(kWords, top);
-    std::vector<uint8_t> preds(kWords, 0);
+    MState top;
+    top.p.fill(kTop);
+    top.warm = ~0ull;
+    MState own;
+    for (uint32_t r = 0; r < 32; ++r) own.p[r] = uint8_t(r);
+    own.warm = 0;
+    // in[s].warm: what the forward edges write; back[s]: the backward edges;
+    // kill[s]: slots a join gave to another pointer
+    std::vector<MState> in(kWords, top);
+    std::vector<uint64_t> back(kWords, ~0ull), kill(kWords, 0);
+    std::vector<uint8_t> preds(kWords, 0), has_back(kWords, 0), reached(kWords, 0);
     struct Edge {
         uint32_t to;
-        uint8_t kind;  // 0 plain, 1 after a call, 2 after an SVC
+        uint8_t kind;  // 0 plain, 1 after a call, 2 after an SVC, 3 a call's target
     };
     auto succ = [&](uint32_t last, std::vector<Edge>& out) {
         out.clear();
@@ -454,7 +548,7 @@ void plan_memo(Gen& g) {
             if (tgt) out.push_back({uint32_t(t / 4), 0});
             break;
         case Flow::kCall:
-            if (tgt) out.push_back({uint32_t(t / 4), 0});
+            if (tgt) out.push_back({uint32_t(t / 4), 3});
             if (next) out.push_back({last + 1, 1});
             break;
         case Flow::kCallInd:
@@ -474,58 +568,120 @@ void plan_memo(Gen& g) {
     std::vector<Edge> es;
     for (uint32_t s = 0; s < kWords; ++s) {
         if (!g.in[s].covered || !g.in[s].start) continue;
-        succ(block_last(s), es);
-        for (const Edge& e : es) preds[e.to] = 1;
+        const uint32_t l = block_last(s);
+        succ(l, es);
+        for (const Edge& e : es) {
+            preds[e.to] = 1;
+            if (e.to <= l) has_back[e.to] = 1;
+        }
     }
-    std::vector<uint32_t> work;
-    for (uint32_t s = 0; s < kWords; ++s) {
-        if (!g.in[s].covered || !g.in[s].start) continue;
-        if (!preds[s])
-            for (uint32_t r = 0; r < 32; ++r) in[s][r] = uint8_t(r);
-        work.push_back(s);
-    }
+    // entered from outside: blocks without predecessors, then in word order
+    // the first block of each part of the unit those do not reach
+    std::vector<uint32_t> work, stack;
+    auto reach = [&](uint32_t s0) {
+        stack.assign(1, s0);
+        reached[s0] = 1;
+        while (!stack.empty()) {
+            const uint32_t s = stack.back();
+            stack.pop_back();
+            succ(block_last(s), es);
+            for (const Edge& e : es)
+                if (!reached[e.to]) {
+                    reached[e.to] = 1;
+                    stack.push_back(e.to);
+                }
+        }
+    };
+    for (uint32_t s = 0; s < kWords; ++s)
+        if (g.in[s].covered && g.in[s].start && !preds[s]) {
+            in[s] = own;
+            reach(s);
+        }
+    for (uint32_t s = 0; s < kWords; ++s)
+        if (g.in[s].covered && g.in[s].start && !reached[s]) {
+            in[s] = own;
+            reach(s);
+        }
+    auto entry_state = [&](uint32_t s) {
+        MState m = in[s];
+        m.warm = (has_back[s] ? back[s] : in[s].warm) & ~kill[s];
+        return m;
+    };
+    for (uint32_t s = 0; s < kWords; ++s)
+        if (g.in[s].covered && g.in[s].start) work.push_back(s);
     std::vector<uint8_t> queued(kWords, 0);
     for (uint32_t s : work) queued[s] = 1;
-    while (!work.empty()) {
+    // A register's origin only goes from unknown to a slot to its own, a
+    // warm bit only goes and a kill bit only comes, so this ends; the bound
+    // is a guard (past it no slot is taken as warm).
+    size_t steps = 0;
+    while (!work.empty() && ++steps < 64 * size_t(kWords)) {
         const uint32_t s = work.back();
         work.pop_back();
         queued[s] = 0;
-        Prov p = in[s];
+        MState m = entry_state(s);
         const uint32_t l = block_last(s);
-        for (uint32_t w = s; w <= l; ++w) transfer_prov(g, g.in[w], p);
+        for (uint32_t w = s; w <= l; ++w) transfer_memo(g, w, m);
         succ(l, es);
         for (const Edge& e : es) {
-            Prov q = p;
+            MState q = m;
             if (e.kind == 1) {
-                for (uint32_t r = 0; r <= 18; ++r) q[r] = uint8_t(r);
-                q[30] = 30;
+                for (uint32_t r = 0; r <= 18; ++r) claim(q, r);
+                claim(q, 30);
+                q.warm &= kSpWarm;
             } else if (e.kind == 2) {
-                q[0] = 0;
+                claim(q, 0);
+                q.warm = 0;
+            } else if (e.kind == 3) {
+                q.warm = 0;
             }
-            bool changed = false;
-            for (uint32_t r = 0; r < 32; ++r) {
-                const uint8_t j = join_prov(in[e.to][r], q[r], r);
-                if (j != in[e.to][r]) {
-                    in[e.to][r] = j;
-                    changed = true;
+            MState& d = in[e.to];
+            MState j = d;
+            j.warm = ~0ull;  // the join's claims: the slots they clear
+            for (uint32_t r = 0; r < 31; ++r) {
+                if (q.p[r] == kTop || q.p[r] == j.p[r]) continue;
+                if (j.p[r] == kTop) j.p[r] = q.p[r];
+                else claim(j, r);
+            }
+            const uint64_t k = kill[e.to] | ~j.warm;
+            const bool backward = e.to <= l;
+            const uint64_t f = backward ? d.warm : d.warm & q.warm;
+            const uint64_t b = backward ? back[e.to] & q.warm : back[e.to];
+            if (j.p != d.p || f != d.warm || b != back[e.to] || k != kill[e.to]) {
+                d.p = j.p;
+                d.warm = f;
+                back[e.to] = b;
+                kill[e.to] = k;
+                if (!queued[e.to]) {
+                    queued[e.to] = 1;
+                    work.push_back(e.to);
                 }
-            }
-            if (changed && !queued[e.to]) {
-                queued[e.to] = 1;
-                work.push_back(e.to);
             }
         }
     }
-    g.prov.assign(kWords, top);
+    const bool settled = work.empty();
+    g.prov.assign(kWords, top.p);
+    g.warm.assign(kWords, 0);
+    g.memo_used = 0;
     for (uint32_t s = 0; s < kWords; ++s) {
         if (!g.in[s].covered || !g.in[s].start) continue;
-        Prov p = in[s];
+        MState m = entry_state(s);
         for (uint32_t r = 0; r < 32; ++r)
-            if (p[r] == Gen::kProvTop) p[r] = uint8_t(r);
+            if (m.p[r] == kTop) m.p[r] = uint8_t(r);
+        if (!settled || m.warm == ~0ull) m.warm = 0;
         const uint32_t l = block_last(s);
         for (uint32_t w = s; w <= l; ++w) {
-            g.prov[w] = p;
-            transfer_prov(g, g.in[w], p);
+            g.prov[w] = m.p;
+            g.warm[w] = m.warm;
+            uint32_t base;
+            bool write;
+            const bool member = g.run_of[w] >= 0 && g.runs[size_t(g.run_of[w])].first != w;  // no probe
+            if (!member && access_of(g, w, &base, &write)) {
+                const uint32_t slot = base == 31 ? 31 : (m.p[base] < 32 ? m.p[base] : base);
+                const uint64_t bit = 1ull << (slot + (write ? 32 : 0));
+                if (m.warm & bit) g.memo_used |= bit;
+            }
+            transfer_memo(g, w, m);
         }
     }
 }

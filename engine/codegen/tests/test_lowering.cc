@@ -69,7 +69,7 @@ size_t branch_target(const uint32_t* code, size_t at) {
 }  // namespace
 
 void run_lowering_tests() {
-    // ---- the page memo (abi.md §20, v2): ldr w0, [x2, #12] and ldr x8, [sp, #16] ----
+    // ---- the page memo (abi.md §20, v2): ldr w0, [x2, #12] and ldr x8, [sp, #16], every slot checked ----
     {
         Page p;
         p.w[0] = 0xB9400C40u;  // ldr w0, [x2, #12]
@@ -77,7 +77,8 @@ void run_lowering_tests() {
         p.w[2] = 0xD65F03C0u;  // ret
         const uint16_t hint = 0;
         int err = 0;
-        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        van_codegen_unit* u =
+            van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_MEMO_ALL, &err);
         CHECK(u && err == 0);
         if (u) {
             const uint32_t* c = van_codegen_code(u);
@@ -92,16 +93,16 @@ void run_lowering_tests() {
                 "ADD_imm rd=16 rn=28 imm12=16", "AND_imm rd=16 rn=16", "LDP_x_off rt=30 rt2=17 rn=23 imm7=64",
                 "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=7", "UBFM rd=30 rn=30 immr=12",
                 "CBNZ rt=30", "LDR_x_reg rt=8 rn=16 rm=17"}));
-            // a memo miss probes the TLB out of line and refills the slot on a hit
+            // a memo miss probes the TLB out of line and copies the entry it read to the slot
             const size_t miss = branch_target(c, 7);
             CHECK(expect_list(c, n, miss, {
                 "UBFM rd=17 rn=16 immr=12 imms=24", "ADD_reg rd=17 rn=23 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17",
-                "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3", "UBFM rd=30 rn=30 immr=12 imms=63",
-                "CBNZ rt=30", "AND_imm rd=30 rn=16 N=1 immr=52 imms=51", "STP_x_off rt=30 rt2=17 rn=23 imm7=122", "B"}));
-            if (miss + 9 < n) CHECK(branch_target(c, miss + 9) == 8);  // back to the access
+                "STP_x_off rt=30 rt2=17 rn=23 imm7=122", "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3",
+                "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30", "B"}));
+            if (miss + 8 < n) CHECK(branch_target(c, miss + 8) == 8);  // back to the access
             // the fill helper's call when the TLB misses too
-            if (miss + 6 < n) {
-                const size_t fill = branch_target(c, miss + 6);
+            if (miss + 7 < n) {
+                const size_t fill = branch_target(c, miss + 7);
                 CHECK(expect_list(c, n, fill, {"MOVZ rd=17 imm16=3", "LDR_x_uimm rt=30 rn=25 imm12=100", "BLR rn=30",
                                                "CBZ rt=16"}));
                 if (fill + 3 < n) CHECK(branch_target(c, fill + 3) == 1);  // the probe again
@@ -110,11 +111,89 @@ void run_lowering_tests() {
         }
         // a store uses the write memo
         p.w[0] = 0xB9000C40u;  // str w0, [x2, #12]
-        u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_MEMO_ALL, &err);
         CHECK(u);
         if (u) {
             CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 3,
                               {"LDP_x_off rt=30 rt2=17 rn=24 imm7=122"}));
+            van_codegen_free(u);
+        }
+        // without VAN_CODEGEN_F_MEMO_ALL a slot the run has not written is cold: the TLB probe
+        // inline (here the write TLB), no copy to a slot no access checks warm
+        u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 1, {
+                "ADD_imm rd=16 rn=2 imm12=12", "AND_imm rd=16 rn=16 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24",
+                "ADD_reg rd=17 rn=24 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17", "SUB_reg rd=30 rn=16 rm=30",
+                "ADD_imm rd=30 rn=30 imm12=3", "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30",
+                "STR_w_reg rt=0 rn=16 rm=17"}));
+            van_codegen_free(u);
+        }
+    }
+    // ---- warm slots: written by this run on every path (plan_memo) ----
+    {
+        Page p;
+        p.w[0] = 0xB9400C40u;  // ldr w0, [x2, #12]    cold: TLB, the entry copied to slot 2
+        p.w[1] = 0x34000060u;  // cbz w0, 1f
+        p.w[2] = 0xB9404041u;  // ldr w1, [x2, #64]    warm: slot 2 first
+        p.w[3] = 0xB9000041u;  // str w1, [x2]         the write memo: cold, no copy (no warm user)
+        p.w[4] = 0x91010042u;  // 1: add x2, x2, #64
+        p.w[5] = 0xF9400043u;  //    ldr x3, [x2]      x2 kept its slot, cold: the back edge loaded x2
+        p.w[6] = 0xF9400062u;  //    ldr x2, [x3]      x2 loaded: its slot is cold after it
+        p.w[7] = 0xB5FFFFA2u;  //    cbnz x2, 1b       the loop's head: slot 2 cold on the back edge
+        p.w[8] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            auto first_after = [&](size_t at, uint32_t word, uint32_t mask) {
+                while (at < n && (c[at] & mask) != word) ++at;
+                return at;
+            };
+            // word 0: the TLB, the entry copied to read slot 2 (word 2 checks it warm)
+            size_t at = first_after(1, 0x92400000u, 0xFFC00000u);
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=16 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24",
+                                         "ADD_reg rd=17 rn=23 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17",
+                                         "STP_x_off rt=30 rt2=17 rn=23 imm7=122", "SUB_reg rd=30 rn=16 rm=30"}));
+            // word 2: the memo first (slot 2 of the read memo)
+            at = van_codegen_entry(u, 2);
+            at = first_after(at, 0x92400000u, 0xFFC00000u);  // and x16, ..., #untag
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=16 N=1 imms=55", "LDP_x_off rt=30 rt2=17 rn=23 imm7=122",
+                                         "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3",
+                                         "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30",
+                                         "LDR_w_reg rt=1 rn=16 rm=17"}));
+            // word 3: the write TLB
+            at = first_after(at + 7, 0x92400000u, 0xFFC00000u);
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=2 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24",
+                                         "ADD_reg rd=17 rn=24 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17",
+                                         "SUB_reg rd=30 rn=16 rm=30"}));
+            // the loop's head (word 4) is reached with slot 2 written (word 0) and from the back
+            // edge with x2 loaded: cold, the TLB
+            at = van_codegen_entry(u, 4);
+            at = first_after(at, 0x92400000u, 0xFFC00000u);
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=2 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24"}));
+            van_codegen_free(u);
+        }
+        // a loop's head takes its back edge's slots: the post-indexed base is checked warm in
+        // every iteration (only the first may miss)
+        Page q;
+        q.w[0] = 0xF8408443u;  // 1: ldr x3, [x2], #8
+        q.w[1] = 0xF1000484u;  //    subs x4, x4, #1
+        q.w[2] = 0x54FFFFC1u;  //    b.ne 1b
+        q.w[3] = 0xD65F03C0u;  // ret
+        u = van_codegen_generate(q.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            size_t at = 0;
+            while (at < n && (c[at] & 0xFFC00000u) != 0x92400000u) ++at;
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=2 N=1 imms=55", "LDP_x_off rt=30 rt2=17 rn=23 imm7=122",
+                                         "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=7"}));
             van_codegen_free(u);
         }
     }
@@ -136,10 +215,12 @@ void run_lowering_tests() {
             const uint32_t* c = van_codegen_code(u);
             const size_t n = van_codegen_code_size(u) / 4;
             CHECK(van_codegen_unit_stats(u)->merged_accesses == 1);
-            // x19's slot (-320 from the read TLB: imm7 -40)
+            // x19's slot, cold at the unit's entry: the TLB (no copy: no access checks it warm)
             CHECK(expect_list(c, n, 1, {"ADD_imm rd=8 rn=19 imm12=16", "AND_imm rd=16 rn=8 N=1 imms=55",
-                                        "LDP_x_off rt=30 rt2=17 rn=23 imm7=88"}));
-            // the loop's base was loaded on the back edge: the TLB, one probe of the window [x0, +16) for both
+                                        "UBFM rd=17 rn=16 immr=12 imms=24", "ADD_reg rd=17 rn=23 rm=17 imm6=4",
+                                        "LDP_x_off rt=30 rt2=17 rn=17", "SUB_reg rd=30 rn=16 rm=30"}));
+            // the loop's base was loaded on the back edge: cold, the TLB, one probe of the window
+            // [x0, +16) for both
             size_t at = van_codegen_entry(u, 2);
             while (at < n && c[at] != 0x9240DC10u) ++at;  // the run's probe: and x16, x0, #untag
             CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=0 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24",
@@ -173,7 +254,8 @@ void run_lowering_tests() {
         p.w[5] = 0xD65F03C0u;  // ret
         const uint16_t hint = 0;
         int err = 0;
-        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        van_codegen_unit* u =
+            van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_MEMO_ALL, &err);
         CHECK(u && err == 0);
         if (u) {
             const uint32_t* c = van_codegen_code(u);
@@ -194,7 +276,7 @@ void run_lowering_tests() {
                                          "CBNZ rt=30", "STR_v_reg rt=5 rn=16 rm=17"}));
             // the fill helper's return loads the held registers again before the probe runs again
             const size_t miss = branch_target(c, 14);
-            const size_t fill = branch_target(c, miss + 6);
+            const size_t fill = branch_target(c, miss + 7);
             CHECK(expect_list(c, n, fill, {"MOVZ rd=17 imm16=15", "LDR_x_uimm rt=30 rn=25 imm12=100", "BLR rn=30",
                                            "LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
                                            "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=3 rn=20 imm12=35",
