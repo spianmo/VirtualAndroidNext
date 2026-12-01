@@ -38,7 +38,9 @@ on a stand-in probe and guest with a simulated clock:
     that comes first is its own, the earlier one's is there once it came
     and not before;
   - native_status(): runtime-vm-darwin-native's reading of the probe's
-    native-status reply (numbers, the error hex-decoded);
+    native-status reply (numbers, the error hex-decoded); its kernel.log
+    read from a mark on (the log is appended across runs and processes:
+    an earlier run's lines never satisfy a later step);
   - lanes_verdict(): listings beside a push pass with a few slow ones of a
     loaded host (2 of 62 at 1.6 s), fail behind the push (none ended
     before it), with more than one in ten over a second, or with one of
@@ -824,6 +826,20 @@ def native_statuses() -> None:
     check(got["error"] == error, f"native status error decoded ({got['error']!r})")
     got = vt.native_status(NativeProbe("ok enabled=0 activity=0 problem=0 error="))
     check(got["error"] == "" and got["enabled"] == 0, f"native status without an error ({got!r})")
+    with tempfile.TemporaryDirectory() as logs:
+        check(vt.kernel_log_size(logs) == 0 and vt.kernel_log_text(logs, 5) == "", "no kernel.log: empty")
+        path = os.path.join(logs, "kernel.log")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("van-native: registered 2041 units of 1 packs\n")
+        mark = vt.kernel_log_size(logs)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("van-native: on\n")
+        got = vt.kernel_log_text(logs, mark)
+        check(got == "van-native: on\n", f"kernel.log from the mark: the earlier run's line left out ({got!r})")
+        check("registered" in vt.kernel_log_text(logs), "kernel.log from its start")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("x\n")
+        check(vt.kernel_log_text(logs, mark) == "x\n", "a log shorter than the mark: all of it")
 
 
 def main() -> int:
