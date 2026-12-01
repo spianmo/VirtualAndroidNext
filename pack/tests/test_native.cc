@@ -220,6 +220,13 @@ TEST(native, build_refuses)
         refused(u, "a link to a STEP exit");
     }
     {
+        // link 0's exit made a STEP exit with the link's target: only the
+        // mode rule refuses it
+        TestUnit u = t;
+        u.exits[1] = native::EXIT_STEP;
+        refused(u, "a link to an exit of mode STEP with its target");
+    }
+    {
         TestUnit u = t;
         u.links[0] = 0x2000;   // its exit's target is 0x1000
         refused(u, "a link whose target differs from its exit's");
@@ -339,6 +346,16 @@ TEST(native, read_refuses)
         const std::uint64_t t = get_le64(f.data() + r0 + native::R_TABLES);
         set_le32(f.data() + t + 4, 1);
         expect_refused(f, "a link to a STEP exit");
+    }
+    {
+        // the first link's exit (its target unchanged) made a STEP exit
+        Bytes f = good;
+        const std::uint64_t t = get_le64(f.data() + r0 + native::R_TABLES);
+        const std::uint32_t nlinks = get_le32(f.data() + r0 + native::R_NLINKS);
+        const std::uint32_t exit = get_le32(f.data() + t + 4);
+        CHECK_EQ(get_le32(f.data() + t + 8 * nlinks + 8 * exit), get_le32(f.data() + t));
+        set_le32(f.data() + t + 8 * nlinks + 8 * exit + 4, native::EXIT_STEP);
+        expect_refused(f, "a link to an exit of mode STEP with its target");
     }
     // a cut file and another file
     expect_refused(Bytes(good.begin(), good.begin() + long(h) + 100), "a cut header");
