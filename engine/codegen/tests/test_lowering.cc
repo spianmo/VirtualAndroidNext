@@ -296,6 +296,37 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- every LSE form is covered (LD<op>, ST<op>, SWP, CAS; all sizes and orderings); CASP is not ----
+    {
+        Page p;
+        uint32_t k = 0;
+        for (uint32_t size = 0; size < 4; ++size)
+            for (uint32_t ar = 0; ar < 4; ++ar) {
+                for (uint32_t op = 0; op < 9; ++op) {  // LDADD .. LDUMIN, SWP
+                    const uint32_t o3 = op == 8, opc = op == 8 ? 0 : op;
+                    const uint32_t rt = (k % 3) == 2 ? 31 : 2;  // ST<op> aliases among them
+                    p.w[k++] = 0x38200000u | (size << 30) | (ar << 22) | (1u << 16) | (o3 << 15) | (opc << 12) |
+                               (3u << 5) | rt;
+                }
+                p.w[k++] = 0x08A07C00u | (size << 30) | ((ar & 1) << 22) | (1u << 16) | ((ar >> 1) << 15) |
+                           (3u << 5) | 2;  // CAS, CASA, CASL, CASAL
+            }
+        const uint32_t ncov = k;
+        p.w[k++] = 0x48207C82u;  // casp x0, x1, x2, x3, [x4]
+        p.w[k++] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        for (uint32_t map = 0; map < 2; ++map) {
+            int err = 0;
+            van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, map, VAN_CODEGEN_F_LINT, &err);
+            CHECK(u && err == 0);
+            if (!u) continue;
+            uint32_t covered = 0;
+            for (uint32_t w = 0; w < ncov; ++w) covered += van_codegen_word_state(u, w) == 2;
+            CHECK(covered == ncov);
+            CHECK(van_codegen_word_state(u, ncov) == 1);  // CASP: reached, on gadgets
+            van_codegen_free(u);
+        }
+    }
     // ---- the hot sequences of abi.md §19 with the pinned map (v1 probes: no memo) ----
     {
         Page p;
