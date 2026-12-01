@@ -503,17 +503,18 @@ void transfer_memo(const Gen& g, uint32_t word, MState& m) {
 
 }  // namespace
 
-// Forward over the unit's basic blocks (Gen::prov, Gen::warm). A block no
-// block of the unit reaches (and one of each cycle no such block reaches, in
-// word order: entered from outside) and a call's target start with every
-// register pointing where its own slot does and no slot written; a call's
-// return point keeps the callee-saved registers, SP and SP's slot only (the
-// callee may write any other), an SVC's next word no slot. Where origins
-// meet a register takes its own slot, cold. A slot is warm where every edge
-// in writes it, but at a loop's head (a block reached by a backward branch)
-// where every backward edge does: the first iteration may miss, the others
-// find the page the iteration before used. Only speed depends on it: every
-// slot is checked, a warm one first, a cold one after the TLB probe.
+// Forward over the unit's basic blocks (Gen::prov, Gen::warm), a must
+// analysis: a block no block of the unit reaches (and one of each cycle no
+// such block reaches, in word order: entered from outside) and a call's
+// target start with every register pointing where its own slot does and no
+// slot written; a call's return point keeps the callee-saved registers and
+// SP's slot only (the callee may write any other), an SVC's next word no
+// slot. Where origins meet a register takes its own slot, cold. A slot is
+// warm where every edge in writes it; then a loop's head (a block reached by
+// a backward branch) takes what its backward edges write, so the iterations
+// after the first find the page the iteration before used. Only speed
+// depends on it: every slot is checked, a warm one first, a cold one after
+// the TLB probe.
 void plan_memo(Gen& g) {
     if (g.flags & (VAN_CODEGEN_F_NO_MEMO | VAN_CODEGEN_F_NO_PROV)) return;
     MState top;
@@ -522,11 +523,8 @@ void plan_memo(Gen& g) {
     MState own;
     for (uint32_t r = 0; r < 32; ++r) own.p[r] = uint8_t(r);
     own.warm = 0;
-    // in[s].warm: what the forward edges write; back[s]: the backward edges;
-    // kill[s]: slots a join gave to another pointer
     std::vector<MState> in(kWords, top);
-    std::vector<uint64_t> back(kWords, ~0ull), kill(kWords, 0);
-    std::vector<uint8_t> preds(kWords, 0), has_back(kWords, 0), reached(kWords, 0);
+    std::vector<uint8_t> preds(kWords, 0), has_back(kWords, 0), reached(kWords, 0), seed(kWords, 0);
     struct Edge {
         uint32_t to;
         uint8_t kind;  // 0 plain, 1 after a call, 2 after an SVC, 3 a call's target
@@ -567,6 +565,34 @@ void plan_memo(Gen& g) {
         while (g.in[l].flow == Flow::kNext && l + 1 < kWords && g.in[l + 1].covered && !g.in[l + 1].start) ++l;
         return l;
     };
+    // The state an edge carries out of a block (q: the state at its end).
+    auto along = [&](const Edge& e, MState q) {
+        if (e.kind == 1) {
+            for (uint32_t r = 0; r <= 18; ++r) claim(q, r);
+            claim(q, 30);
+            q.warm &= kSpWarm;
+        } else if (e.kind == 2) {
+            claim(q, 0);
+            q.warm = 0;
+        } else if (e.kind == 3) {
+            q.warm = 0;
+        }
+        return q;
+    };
+    // Into d: its slots warm on every edge so far, a register's origin
+    // where they agree (else its own slot, cold).
+    auto join = [&](MState& d, const MState& q) {
+        MState j = d;
+        j.warm &= q.warm;
+        for (uint32_t r = 0; r < 31; ++r) {
+            if (q.p[r] == kTop || q.p[r] == j.p[r]) continue;
+            if (j.p[r] == kTop) j.p[r] = q.p[r];
+            else claim(j, r);
+        }
+        const bool changed = j.p != d.p || j.warm != d.warm;
+        d = j;
+        return changed;
+    };
     std::vector<Edge> es;
     for (uint32_t s = 0; s < kWords; ++s) {
         if (!g.in[s].covered || !g.in[s].start) continue;
@@ -581,6 +607,8 @@ void plan_memo(Gen& g) {
     // the first block of each part of the unit those do not reach
     std::vector<uint32_t> work, stack;
     auto reach = [&](uint32_t s0) {
+        seed[s0] = 1;
+        in[s0] = own;
         stack.assign(1, s0);
         reached[s0] = 1;
         while (!stack.empty()) {
@@ -595,79 +623,81 @@ void plan_memo(Gen& g) {
         }
     };
     for (uint32_t s = 0; s < kWords; ++s)
-        if (g.in[s].covered && g.in[s].start && !preds[s]) {
-            in[s] = own;
-            reach(s);
-        }
+        if (g.in[s].covered && g.in[s].start && !preds[s]) reach(s);
     for (uint32_t s = 0; s < kWords; ++s)
-        if (g.in[s].covered && g.in[s].start && !reached[s]) {
-            in[s] = own;
-            reach(s);
-        }
-    auto entry_state = [&](uint32_t s) {
-        MState m = in[s];
-        m.warm = (has_back[s] ? back[s] : in[s].warm) & ~kill[s];
-        return m;
-    };
+        if (g.in[s].covered && g.in[s].start && !reached[s]) reach(s);
+    // Pass 1: every edge. A register's origin only goes from unknown to a
+    // slot to its own and a warm bit only goes, so this ends; the bound is a
+    // guard (past it no slot is taken as warm).
     for (uint32_t s = 0; s < kWords; ++s)
         if (g.in[s].covered && g.in[s].start) work.push_back(s);
     std::vector<uint8_t> queued(kWords, 0);
     for (uint32_t s : work) queued[s] = 1;
-    // A register's origin only goes from unknown to a slot to its own, a
-    // warm bit only goes and a kill bit only comes, so this ends; the bound
-    // is a guard (past it no slot is taken as warm).
-    size_t steps = 0;
-    while (!work.empty() && ++steps < 64 * size_t(kWords)) {
-        const uint32_t s = work.back();
-        work.pop_back();
-        queued[s] = 0;
-        MState m = entry_state(s);
-        const uint32_t l = block_last(s);
-        for (uint32_t w = s; w <= l; ++w) transfer_memo(g, w, m);
-        succ(l, es);
-        for (const Edge& e : es) {
-            MState q = m;
-            if (e.kind == 1) {
-                for (uint32_t r = 0; r <= 18; ++r) claim(q, r);
-                claim(q, 30);
-                q.warm &= kSpWarm;
-            } else if (e.kind == 2) {
-                claim(q, 0);
-                q.warm = 0;
-            } else if (e.kind == 3) {
-                q.warm = 0;
-            }
-            MState& d = in[e.to];
-            MState j = d;
-            j.warm = ~0ull;  // the join's claims: the slots they clear
-            for (uint32_t r = 0; r < 31; ++r) {
-                if (q.p[r] == kTop || q.p[r] == j.p[r]) continue;
-                if (j.p[r] == kTop) j.p[r] = q.p[r];
-                else claim(j, r);
-            }
-            const uint64_t k = kill[e.to] | ~j.warm;
-            const bool backward = e.to <= l;
-            const uint64_t f = backward ? d.warm : d.warm & q.warm;
-            const uint64_t b = backward ? back[e.to] & q.warm : back[e.to];
-            if (j.p != d.p || f != d.warm || b != back[e.to] || k != kill[e.to]) {
-                d.p = j.p;
-                d.warm = f;
-                back[e.to] = b;
-                kill[e.to] = k;
-                if (!queued[e.to]) {
+    auto run = [&](auto&& edge_ok, auto&& state_of) {
+        size_t steps = 0;
+        while (!work.empty() && ++steps < 64 * size_t(kWords)) {
+            const uint32_t s = work.back();
+            work.pop_back();
+            queued[s] = 0;
+            MState m = state_of(s);
+            if (m.warm == ~0ull && m.p == top.p) continue;  // not reached yet
+            const uint32_t l = block_last(s);
+            for (uint32_t w = s; w <= l; ++w) transfer_memo(g, w, m);
+            succ(l, es);
+            for (const Edge& e : es) {
+                if (!edge_ok(e, l)) continue;
+                if (join(in[e.to], along(e, m)) && !queued[e.to]) {
                     queued[e.to] = 1;
                     work.push_back(e.to);
                 }
             }
         }
+        return work.empty();
+    };
+    bool settled = run([](const Edge&, uint32_t) { return true; }, [&](uint32_t s) { return in[s]; });
+    // Pass 2: a loop's head takes the slots its backward edges write (pass 1's
+    // states), less those its joins gave to other pointers; the other blocks
+    // join their forward edges again from there.
+    std::vector<uint64_t> head(kWords, ~0ull);
+    if (settled) {
+        for (uint32_t s = 0; s < kWords; ++s) {
+            if (!g.in[s].covered || !g.in[s].start) continue;
+            MState m = in[s];
+            const uint32_t l = block_last(s);
+            for (uint32_t w = s; w <= l; ++w) transfer_memo(g, w, m);
+            succ(l, es);
+            for (const Edge& e : es) {
+                if (e.to > l) continue;
+                MState q = along(e, m);
+                MState h = in[e.to];
+                h.warm = ~0ull;
+                join(h, q);  // the claims a differing origin makes
+                head[e.to] &= q.warm & h.warm;
+            }
+        }
+        std::vector<MState> first = in;
+        for (uint32_t s = 0; s < kWords; ++s) {
+            if (!g.in[s].covered || !g.in[s].start) continue;
+            if (seed[s] && !has_back[s]) continue;
+            in[s].warm = has_back[s] ? head[s] : ~0ull;
+            if (!seed[s] && !has_back[s]) in[s].p = top.p;
+        }
+        for (uint32_t s = 0; s < kWords; ++s)
+            if (g.in[s].covered && g.in[s].start && !queued[s]) {
+                queued[s] = 1;
+                work.push_back(s);
+            }
+        // heads stay as set; the others take their forward edges
+        settled = run([&](const Edge& e, uint32_t l) { return e.to > l && !has_back[e.to]; },
+                      [&](uint32_t s) { return in[s]; });
+        if (!settled) in = first;
     }
-    const bool settled = work.empty();
     g.prov.assign(kWords, top.p);
     g.warm.assign(kWords, 0);
     g.memo_used = 0;
     for (uint32_t s = 0; s < kWords; ++s) {
         if (!g.in[s].covered || !g.in[s].start) continue;
-        MState m = entry_state(s);
+        MState m = in[s];
         for (uint32_t r = 0; r < 32; ++r)
             if (m.p[r] == kTop) m.p[r] = uint8_t(r);
         if (!settled || m.warm == ~0ull) m.warm = 0;

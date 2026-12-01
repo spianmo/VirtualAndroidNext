@@ -196,6 +196,30 @@ void run_lowering_tests() {
                                          "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=7"}));
             van_codegen_free(u);
         }
+        // a loop entered from a block before it (memset's shape): the head's slots come from its
+        // backward edge, not from what is warm on entry (nothing): the stored-through base (x3
+        // from x0: slot 0) is warm, a base the loop reloads (x8) is cold
+        Page r;
+        r.w[0] = 0x927CEC03u;  // and x3, x0, #~15
+        r.w[1] = 0xAD010060u;  // 1: stp q0, q0, [x3, #32]
+        r.w[2] = 0xF9400108u;  //    ldr x8, [x8]
+        r.w[3] = 0x91010063u;  //    add x3, x3, #64
+        r.w[4] = 0xF1010042u;  //    subs x2, x2, #64
+        r.w[5] = 0x54FFFF88u;  //    b.hi 1b
+        r.w[6] = 0xD65F03C0u;  // ret
+        u = van_codegen_generate(r.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            size_t at = van_codegen_entry(u, 1);
+            while (at < n && (c[at] & 0xFFC00000u) != 0x92400000u) ++at;  // and x16, ..., #untag
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=16 N=1 imms=55", "LDP_x_off rt=30 rt2=17 rn=24 imm7=126"}));
+            ++at;  // the next access in the body: ldr x8, [x8]
+            while (at < n && (c[at] & 0xFFC00000u) != 0x92400000u) ++at;
+            CHECK(expect_list(c, n, at, {"AND_imm rd=16 rn=8 N=1 imms=55", "UBFM rd=17 rn=16 immr=12 imms=24"}));
+            van_codegen_free(u);
+        }
     }
     // ---- the memo slot from where the base points (plan_memo) and runs across data processing ----
     {
