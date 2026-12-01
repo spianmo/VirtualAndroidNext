@@ -597,6 +597,8 @@ final class NativeCodeTests: XCTestCase {
         raw.samples_covered = 250
         raw.hot_pages = 17
         raw.region_entries = 99_999
+        raw.sampling_ns = 1_500_000
+        raw.pipeline_ns = 42_000_000
         withUnsafeMutableBytes(of: &raw.error) { buf in
             let text = Array("not enough free disk: 1 GiB must stay free".utf8)
             buf.copyBytes(from: text)
@@ -618,6 +620,8 @@ final class NativeCodeTests: XCTestCase {
         XCTAssertEqual(s.coverage, 0.25)
         XCTAssertEqual(s.hotPages, 17)
         XCTAssertEqual(s.regionEntries, 99_999)
+        XCTAssertEqual(s.samplingNs, 1_500_000)
+        XCTAssertEqual(s.pipelineNs, 42_000_000)
 
         // nothing yet; values this build does not know
         let none = status { _ in }
@@ -703,14 +707,17 @@ final class NativeCodeTests: XCTestCase {
         s.packs = 2
         s.problem = .refused
         s.error = "deleted pack-3.dylib: the system refused it"
+        s.samplingNs = 2_340_000
         XCTAssertEqual(s.logText, "native code: on, profiling, 2 packs on disk (0 bytes), 0 loaded, 12345 pages, 0 samples "
-                       + "(0 covered), 0 hot pages not covered, 0 entries; problem: refused: deleted pack-3.dylib: the "
-                       + "system refused it")
+                       + "(0 covered), 0 hot pages not covered, 0 entries, sampling 2.3 ms, the pipeline 0.0 ms; problem: "
+                       + "refused: deleted pack-3.dylib: the system refused it")
         var t = s
         t.samples = 100
         t.samplesCovered = 10
         t.regionEntries = 1000
         t.hotPages = 4
+        t.samplingNs = 9_000_000
+        t.pipelineNs = 1
         XCTAssertEqual(t.logKey, s.logKey, "the profile's counters alone are no change")
         t.units += 1
         XCTAssertNotEqual(t.logKey, s.logKey)

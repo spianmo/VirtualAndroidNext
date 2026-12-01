@@ -171,6 +171,11 @@ struct GuestNativeStatus: Equatable, Sendable {
     var samplesCovered: UInt64 = 0
     var hotPages: UInt32 = 0
     var regionEntries: UInt64 = 0
+    /// The vCPUs' time taking profile samples, and the runtime's
+    /// native-code thread's CPU time, in the run (ns): what profiling and
+    /// generating cost
+    var samplingNs: UInt64 = 0
+    var pipelineNs: UInt64 = 0
 
     /// The share of the run's profile samples at code native code covers
     /// (0...1); nil before the first sample
@@ -201,6 +206,8 @@ struct GuestNativeStatus: Equatable, Sendable {
         samplesCovered = s.samples_covered
         hotPages = s.hot_pages
         regionEntries = s.region_entries
+        samplingNs = s.sampling_ns
+        pipelineNs = s.pipeline_ns
     }
 
     /// An empty struct for van_vm_native_get_status()
@@ -236,7 +243,8 @@ struct GuestNativeStatus: Equatable, Sendable {
     var logText: String {
         var line = "native code: \(enabled ? "on" : "off"), \(activity.logName), \(packs) packs on disk "  // i18n-verbatim: the session log
             + "(\(bytes) bytes), \(packsLoaded) loaded, \(units) pages, \(samples) samples (\(samplesCovered) "  // i18n-verbatim: the session log
-            + "covered), \(hotPages) hot pages not covered, \(regionEntries) entries"  // i18n-verbatim: the session log
+            + "covered), \(hotPages) hot pages not covered, \(regionEntries) entries, sampling "  // i18n-verbatim: the session log
+            + String(format: "%.1f ms, the pipeline %.1f ms", Double(samplingNs) / 1e6, Double(pipelineNs) / 1e6)  // i18n-verbatim: the session log
         if problem != .none { line += "; problem: \(problem.logName): \(error)" }
         return line
     }
@@ -249,6 +257,8 @@ struct GuestNativeStatus: Equatable, Sendable {
         s.samplesCovered = 0
         s.regionEntries = 0
         s.hotPages = 0
+        s.samplingNs = 0
+        s.pipelineNs = 0
         return s
     }
 }
