@@ -29,6 +29,9 @@ x27) at run time. It never names x18.
 
 ## Contract
 
+- `van_codegen_version()` (`VAN_CODEGEN_VERSION`) is raised whenever the
+  code emitted for the same page, hints, map and flags changes; a pack
+  records it with `van_codegen_abi_version()`.
 - `van_codegen_generate(page, hints, n, map, flags, &err)` makes the unit of
   the page: words reached by direct control flow inside the page from the
   hints and from the page's landing pads (BTI, PACIASP, PACIBSP: function

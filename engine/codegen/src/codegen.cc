@@ -362,6 +362,8 @@ extern "C" {
 
 uint32_t van_codegen_abi_version(void) { return VAN_UNIT_ABI_VERSION; }
 
+uint32_t van_codegen_version(void) { return VAN_CODEGEN_VERSION; }
+
 int van_codegen_host_reg(uint32_t map, uint32_t guest) {
     if (map != VAN_UNIT_MAP_PINNED || guest > 31) return -1;
     const uint8_t h = kPinnedMap[guest];

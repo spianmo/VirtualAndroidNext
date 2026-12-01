@@ -23,6 +23,7 @@ void expect(bool ok, const char* what) {
 
 void map_tests() {
     expect(van_codegen_abi_version() == VAN_UNIT_ABI_VERSION, "ABI version");
+    expect(van_codegen_version() == VAN_CODEGEN_VERSION && VAN_CODEGEN_VERSION >= 1, "generator version");
 
     // The pinned map: 20 registers, SP among them, each host once, never x18,
     // only hosts of the region pool (x0-x15, x19, x21, x22, x28).
