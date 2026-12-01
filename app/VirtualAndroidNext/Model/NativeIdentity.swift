@@ -16,9 +16,12 @@ import Security
 protocol NativeKeychain: AnyObject, Sendable {
     /// The identity in place of the one kept before
     func store(_ identity: SecIdentity) throws
-    /// The kept identity, nil when there is none
-    func load() -> SecIdentity?
-    /// Deletes it (its certificate and key); true when nothing of it is left
+    /// The kept identity, nil when there is none; throws when the keychain
+    /// cannot be read now (before the device's first unlock:
+    /// errSecInteractionNotAllowed), so no "none" is concluded from it
+    func load() throws -> SecIdentity?
+    /// Deletes it (its certificate and key); true when every deletion
+    /// succeeded and nothing of it is found afterwards
     @discardableResult
     func delete() -> Bool
 }
@@ -38,7 +41,7 @@ final class SystemNativeKeychain: NativeKeychain, @unchecked Sendable {
     }
 
     func store(_ identity: SecIdentity) throws {
-        delete()
+        _ = delete()
         var add = base
         add[kSecValueRef as String] = identity
         add[kSecAttrLabel as String] = Self.label
@@ -55,28 +58,51 @@ final class SystemNativeKeychain: NativeKeychain, @unchecked Sendable {
         guard status == errSecSuccess else { throw NativeIdentityError.keychain(status) }
     }
 
-    func load() -> SecIdentity? {
+    func load() throws -> SecIdentity? {
         var q = base
         q[kSecClass as String] = kSecClassIdentity
         q[kSecAttrLabel as String] = Self.label
         q[kSecReturnRef as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess, let result,
-              CFGetTypeID(result) == SecIdentityGetTypeID() else { return nil }
-        return (result as! SecIdentity)
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let result, CFGetTypeID(result) == SecIdentityGetTypeID() else { return nil }
+            return (result as! SecIdentity)
+        case errSecItemNotFound:
+            return nil
+        default:
+            throw NativeIdentityError.keychain(status)
+        }
     }
 
     @discardableResult
     func delete() -> Bool {
-        if let identity = load() { Self.deleteItems(of: identity, base: base) }
+        var ok = true
+        do {
+            if let identity = try load() { ok = Self.deleteItems(of: identity, base: base) }
+        } catch {
+            ok = false
+        }
         for cls in [kSecClassIdentity, kSecClassCertificate, kSecClassKey] {
             var q = base
             q[kSecClass as String] = cls
             q[kSecAttrLabel as String] = Self.label
-            SecItemDelete(q as CFDictionary)
+            ok = Self.deleted(SecItemDelete(q as CFDictionary)) && ok
         }
-        return load() == nil
+        guard ok else { return false }
+        // nothing of it found any more (a keychain that cannot be read: not known, so not done)
+        do {
+            return try load() == nil
+        } catch {
+            return false
+        }
+    }
+
+    /// A deletion's status: done, or nothing to delete
+    private static func deleted(_ status: OSStatus) -> Bool {
+        status == errSecSuccess || status == errSecItemNotFound
     }
 
     /// SHA-1 of the certificate's public key (its PKCS#1 form): what iOS
@@ -103,22 +129,26 @@ final class SystemNativeKeychain: NativeKeychain, @unchecked Sendable {
         SecItemDelete(key as CFDictionary)
     }
 
-    /// An identity's certificate and private key, by reference
-    private static func deleteItems(of identity: SecIdentity, base: [String: Any]) {
+    /// An identity's certificate and private key, by reference; true when
+    /// both deletions succeeded (or found nothing)
+    @discardableResult
+    private static func deleteItems(of identity: SecIdentity, base: [String: Any]) -> Bool {
+        var ok = true
         var cert: SecCertificate?
         if SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert {
             var q = base
             q[kSecClass as String] = kSecClassCertificate
             q[kSecValueRef as String] = cert
-            SecItemDelete(q as CFDictionary)
+            ok = deleted(SecItemDelete(q as CFDictionary)) && ok
         }
         var key: SecKey?
         if SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key {
             var q = base
             q[kSecClass as String] = kSecClassKey
             q[kSecValueRef as String] = key
-            SecItemDelete(q as CFDictionary)
+            ok = deleted(SecItemDelete(q as CFDictionary)) && ok
         }
+        return ok
     }
 }
 
@@ -202,20 +232,37 @@ final class NativeIdentityStore: GuestNativeSigner, @unchecked Sendable {
     private let lock = NSLock()
     private var cached: NativeIdentity?
     private var loaded = false
+    private var failure: NativeIdentityError?
 
     init(keychain: any NativeKeychain = SystemNativeKeychain()) {
         self.keychain = keychain
     }
 
-    /// The kept identity (read from the keychain once), nil without one
+    /// The kept identity (read from the keychain once it could be read),
+    /// nil without one or while the keychain cannot be read (unreadable)
     var current: NativeIdentity? {
         lock.lock()
         defer { lock.unlock() }
         if !loaded {
-            cached = keychain.load().flatMap { try? NativeIdentity($0) }
-            loaded = true
+            do {
+                cached = try keychain.load().flatMap { try? NativeIdentity($0) }
+                loaded = true
+                failure = nil
+            } catch {
+                // not "none": read again at the next use
+                cached = nil
+                failure = (error as? NativeIdentityError) ?? .keychain(errSecInternalError)
+            }
         }
         return cached
+    }
+
+    /// Why the keychain could not be read the last time it was tried (the
+    /// device not yet unlocked since it started); nil once it was read
+    var unreadable: NativeIdentityError? {
+        lock.lock()
+        defer { lock.unlock() }
+        return failure
     }
 
     /// A .p12 file's identity, in memory (never added to a keychain here)
@@ -255,9 +302,10 @@ final class NativeIdentityStore: GuestNativeSigner, @unchecked Sendable {
         defer { lock.unlock() }
         try keychain.store(identity.identity)
         // what the keychain gives back from now on (its own references)
-        let kept = keychain.load().flatMap { try? NativeIdentity($0) } ?? identity
+        let kept = (try? keychain.load()).flatMap { try? NativeIdentity($0) } ?? identity
         cached = kept
         loaded = true
+        failure = nil
         return kept
     }
 

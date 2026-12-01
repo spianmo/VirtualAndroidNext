@@ -54,6 +54,9 @@ final class NativeCodeModel: ObservableObject {
 
     /// The kept identity's certificate, nil without one (refresh())
     @Published private(set) var certificate: NativeCertificateInfo?
+    /// The keychain could not be read (the device not yet unlocked since it
+    /// started): no certificate known, which is not "none" (refresh())
+    @Published private(set) var keychainUnreadable = false
     /// An import is in progress
     @Published private(set) var importing = false
     /// A .p12 file another app opened in this one, waiting for its password
@@ -75,10 +78,13 @@ final class NativeCodeModel: ObservableObject {
     /// would load what it signs, asked again for each pack
     var signer: any GuestNativeSigner { NativeUsableSigner(store: identity, profile: profile) }
 
-    /// Reads the kept identity (the keychain, once per process)
+    /// Reads the kept identity (the keychain, once per process once it
+    /// could be read)
     func refresh() {
         let info = identity.current?.info
         if info != certificate { certificate = info }
+        let unreadable = info == nil && identity.unreadable != nil
+        if unreadable != keychainUnreadable { keychainUnreadable = unreadable }
     }
 
     /// Imports a .p12 file's identity in place of the kept one (off the

@@ -307,7 +307,9 @@ warning, no profile, signing until the earlier end), each issue's and
 error's words in English and Chinese; on macOS a `.p12` of
 `/usr/bin/openssl` imported (a wrong password, no `.p12`, no key refused;
 its signature verified with the certificate's key; another identity
-replacing it; removal; the keychain read once), a `.p12` opened from
+replacing it; removal; the keychain read once; a keychain that cannot be
+read before the device's first unlock read again and said, not taken for
+none, and a removal that fails said to have failed), a `.p12` opened from
 another app waiting for its password and iOS's copy deleted, the native
 code on disk counted and forgotten; `van_vm_host` version 9's callbacks
 (only with a signer; a buffer too small, the signer gone); the runtime's
@@ -619,8 +621,14 @@ screen imports one.
   public key's hash and replaced). Errors in the user's
   words: a wrong password, a file that is no `.p12`, a file without the
   private key, an unreadable certificate, a key that is not RSA, the
-  keychain's status. "Remove the certificate" deletes its certificate and
-  key (packs already signed keep loading until they expire).
+  keychain's status. The keychain is read once per process once it could
+  be read: a status other than "not found" (before the device's first
+  unlock: `errSecInteractionNotAllowed`) is no identity for now, read again
+  at the next use, and the screen says the keychain cannot be read until
+  the device is unlocked instead of "No certificate". "Remove the
+  certificate" deletes its certificate and key, and says it failed unless
+  every deletion succeeded (or found nothing) and nothing of it is found
+  afterwards (packs already signed keep loading until they expire).
 - The check (`NativeIdentityCheck`, `Model/NativeCertificate.swift`: the
   certificate's DER read here, `embedded.mobileprovision`'s CMS-wrapped
   plist read here): blocking, as iOS would refuse what it signs: a key that

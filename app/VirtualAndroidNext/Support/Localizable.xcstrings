@@ -7601,6 +7601,17 @@
         }
       }
     },
+    "The keychain cannot be read until this device is unlocked. Unlock it, then open this screen again." : {
+      "comment" : "Native code: the keychain is locked (before the first unlock)",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备解锁前无法读取钥匙串。请先解锁，再重新打开此页面。"
+          }
+        }
+      }
+    },
     "The keychain did not keep the identity: status %@." : {
       "comment" : "Native code: certificate import; an OSStatus",
       "localizations" : {

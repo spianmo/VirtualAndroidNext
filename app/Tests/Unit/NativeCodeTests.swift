@@ -177,7 +177,7 @@ private final class MemoryKeychain: NativeKeychain, @unchecked Sendable {
         lock.unlock()
     }
 
-    func load() -> SecIdentity? {
+    func load() throws -> SecIdentity? {
         lock.lock()
         defer { lock.unlock() }
         loads += 1
@@ -188,6 +188,48 @@ private final class MemoryKeychain: NativeKeychain, @unchecked Sendable {
         lock.lock()
         item = nil
         lock.unlock()
+        return true
+    }
+}
+
+/// A keychain that cannot be read while locked (as before the device's first
+/// unlock: errSecInteractionNotAllowed) and whose deletion may fail
+private final class LockedKeychain: NativeKeychain, @unchecked Sendable {
+    private let lock = NSLock()
+    private var item: SecIdentity?
+    private var locked = true
+    private var deletes = true
+    private(set) var loads = 0
+
+    init(_ identity: SecIdentity?) { item = identity }
+
+    func set(locked: Bool, deletes: Bool = true) {
+        lock.lock()
+        self.locked = locked
+        self.deletes = deletes
+        lock.unlock()
+    }
+
+    func store(_ identity: SecIdentity) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if locked { throw NativeIdentityError.keychain(errSecInteractionNotAllowed) }
+        item = identity
+    }
+
+    func load() throws -> SecIdentity? {
+        lock.lock()
+        defer { lock.unlock() }
+        loads += 1
+        if locked { throw NativeIdentityError.keychain(errSecInteractionNotAllowed) }
+        return item
+    }
+
+    func delete() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if locked || !deletes { return false }
+        item = nil
         return true
     }
 }
@@ -470,6 +512,47 @@ final class NativeCodeTests: XCTestCase {
         XCTAssertNil(store.current)
         XCTAssertNil(store.nativeSign(message))
         XCTAssertNil(NativeIdentityStore(keychain: keychain).current)
+    }
+
+    func testAKeychainThatCannotBeReadIsNotNone() throws {
+        guard #available(macOS 15.0, iOS 18.0, *) else {
+            throw XCTSkip("SecPKCS12Import into memory needs macOS 15")
+        }
+        let t = try Throwaway.make()
+        let id = try NativeIdentityStore.decode(pkcs12: try pkcs12(t, password: "pw"), password: "pw")
+        let keychain = LockedKeychain(id.identity)
+        let store = NativeIdentityStore(keychain: keychain)
+        // locked: no identity known, the reason kept, and asked again next time
+        XCTAssertNil(store.current)
+        XCTAssertEqual(store.unreadable, .keychain(errSecInteractionNotAllowed))
+        XCTAssertNil(store.nativeCertificate())
+        let loads = keychain.loads
+        XCTAssertNil(store.current)
+        XCTAssertEqual(keychain.loads, loads + 1, "a failed read is not kept as 'none'")
+        // the model says so instead of "No certificate"
+        let profile = NativeProvisioningProfile(team: "TESTTEAM01", expiration: Date().addingTimeInterval(100 * 86400),
+                                                certificates: [t.sha256])
+        let root = try Fixtures.scratch(self, "native-locked")
+        let model = NativeCodeModel(paths: .rooted(at: root), keychain: keychain, profile: profile)
+        model.refresh()
+        XCTAssertNil(model.certificate)
+        XCTAssertTrue(model.keychainUnreadable)
+        // unlocked: read then, and kept
+        keychain.set(locked: false)
+        XCTAssertEqual(store.current?.certificate, t.der)
+        XCTAssertNil(store.unreadable)
+        model.refresh()
+        XCTAssertEqual(model.certificate?.sha256, t.sha256)
+        XCTAssertFalse(model.keychainUnreadable)
+        XCTAssertEqual(model.signer.nativeCertificate(), t.der)
+        // a removal that fails is said to have failed; the identity is read again
+        keychain.set(locked: false, deletes: false)
+        XCTAssertFalse(store.remove())
+        XCTAssertEqual(store.current?.certificate, t.der)
+        keychain.set(locked: false, deletes: true)
+        XCTAssertTrue(store.remove())
+        XCTAssertNil(store.current)
+        XCTAssertNil(store.unreadable)
     }
 
     func testTheModelsImportAndFiles() async throws {

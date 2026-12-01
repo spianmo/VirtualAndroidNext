@@ -223,6 +223,15 @@ struct NativeCodeView: View {
                     .disabled(model.native.importing)
                 Button("Remove the certificate", role: .destructive) { confirmRemove = true }
                     .accessibilityIdentifier("native.remove")
+            } else if model.native.keychainUnreadable {
+                Label {
+                    Text("The keychain cannot be read until this device is unlocked. Unlock it, then open this screen again.")
+                } icon: {
+                    Image(systemName: "lock.fill")
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.warning)
+                .accessibilityIdentifier("native.keychainLocked")
             } else {
                 Text("No certificate").foregroundStyle(.secondary)
                     .accessibilityIdentifier("native.noCertificate")
