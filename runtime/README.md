@@ -3194,7 +3194,8 @@ tells it (`van_kernel_host_options.native`).
   `ro.system.build.fingerprint`, else the store id and revision); its
   header names the unit ABI, the map, the CPU profile, the fingerprint,
   the generator (`van_codegen_abi_version()` and the build of the image
-  that holds the generator: its `LC_UUID`) and the signing certificate.
+  that holds the generator: its `LC_UUID`; on Linux, whose tests make
+  packs, its GNU build id) and the signing certificate.
   It is signed with the host's identity (macOS without one: ad hoc; an
   iPhone without one makes nothing), written atomically (a temporary
   file, `F_FULLFSYNC`, rename, the directory's sync) and only when at least

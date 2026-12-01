@@ -40,7 +40,8 @@ struct CertificateFacts {
 CertificateFacts certificate_facts(const std::vector<uint8_t>& der);
 
 // The generator's identity: the units' ABI version and the build of the
-// image holding van_codegen (its LC_UUID; elsewhere a hash of its code), so
+// image holding van_codegen (its LC_UUID; on Linux its GNU build id, else a
+// hash of its executable segments' file bytes), so
 // packs of another build of the generator are made again
 const std::string& generator_identity();
 

@@ -29,7 +29,6 @@ static_assert(sizeof(van_unit_exit) == 8 && offsetof(van_unit_exit, target) == 0
 
 namespace {
 
-#ifdef __APPLE__
 std::string hex(const uint8_t* p, size_t n)
 {
     static const char d[] = "0123456789abcdef";
@@ -40,7 +39,6 @@ std::string hex(const uint8_t* p, size_t n)
     }
     return s;
 }
-#endif
 
 // The build of the image (dylib, framework, executable) holding addr
 std::string build_of(const void* addr)
@@ -65,12 +63,17 @@ std::string build_of(const void* addr)
     }
     return "unknown";
 #else
-    // the executable segments of the object holding addr, hashed
+    // the object holding addr: its GNU build id (the linker's hash of its
+    // contents), else a hash of the bytes of its executable segments as the
+    // file holds them (p_filesz, rounded down to whole words, and within
+    // the segment's mapping)
     struct Find {
-        uintptr_t addr;
+        uintptr_t addr = 0;
+        std::string id;
         uint64_t hash = 0;
         bool found = false;
-    } f{reinterpret_cast<uintptr_t>(addr)};
+    } f;
+    f.addr = reinterpret_cast<uintptr_t>(addr);
     dl_iterate_phdr(
         [](dl_phdr_info* info, size_t, void* p) -> int {
             auto* f = static_cast<Find*>(p);
@@ -81,19 +84,41 @@ std::string build_of(const void* addr)
                 if (ph.p_type == PT_LOAD && f->addr >= lo && f->addr < lo + ph.p_memsz) mine = true;
             }
             if (!mine) return 0;
+            f->found = true;
+            for (int i = 0; i < info->dlpi_phnum && f->id.empty(); i++) {
+                const auto& ph = info->dlpi_phdr[i];
+                if (ph.p_type != PT_NOTE) continue;
+                const auto* n = reinterpret_cast<const uint8_t*>(info->dlpi_addr + ph.p_vaddr);
+                for (uint64_t off = 0; off + 12 <= ph.p_memsz;) {
+                    uint32_t namesz, descsz, type;
+                    std::memcpy(&namesz, n + off, 4);
+                    std::memcpy(&descsz, n + off + 4, 4);
+                    std::memcpy(&type, n + off + 8, 4);
+                    const uint64_t name = off + 12, desc = name + ((uint64_t(namesz) + 3) & ~uint64_t(3));
+                    const uint64_t next = desc + ((uint64_t(descsz) + 3) & ~uint64_t(3));
+                    if (next > ph.p_memsz) break;
+                    if (type == 3 /* NT_GNU_BUILD_ID */ && namesz == 4 && std::memcmp(n + name, "GNU", 4) == 0 &&
+                        descsz > 0) {
+                        f->id = hex(n + desc, std::min<size_t>(descsz, 20));
+                        break;
+                    }
+                    off = next;
+                }
+            }
+            if (!f->id.empty()) return 1;
             uint64_t h = 0;
             for (int i = 0; i < info->dlpi_phnum; i++) {
                 const auto& ph = info->dlpi_phdr[i];
                 if (ph.p_type != PT_LOAD || !(ph.p_flags & PF_X)) continue;
                 const auto* words = reinterpret_cast<const uint32_t*>(info->dlpi_addr + ph.p_vaddr);
-                h = h * 31 + van_code_hash(words, ph.p_filesz / 4);
+                h = h * 31 + van_code_hash(words, std::min(ph.p_filesz, ph.p_memsz) / 4);
             }
             f->hash = h;
-            f->found = true;
             return 1;
         },
         &f);
     if (!f.found) return "unknown";
+    if (!f.id.empty()) return f.id;
     char b[24];
     std::snprintf(b, sizeof(b), "%016" PRIx64, f.hash);
     return b;
