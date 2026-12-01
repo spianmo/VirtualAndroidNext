@@ -306,6 +306,7 @@ bool lower_all(Gen& g) {
             block_start = w;
             g.a.bind(g.entry[w]);
             g.sp_ok = false;
+            g.vmask = 0;
             g.a.bind(g.body[w]);
         } else {
             g.a.bind(g.body[w]);
@@ -324,6 +325,7 @@ bool lower_all(Gen& g) {
             g.a.mov(kBudget, kS16);
             g.a.bind(kept);
             if (g.sp_ok) sp_test(g);
+            v_reload(g);
             mid_entry(g, w);
             g.a.b(g.body[w]);
         }
@@ -371,7 +373,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     int dummy;
     if (!err) err = &dummy;
     *err = 0;
-    if (map > VAN_UNIT_MAP_STATE || (flags & ~63u)) {
+    if (map > VAN_UNIT_MAP_STATE || (flags & ~127u)) {
         *err = VAN_CODEGEN_E_ARG;
         return nullptr;
     }

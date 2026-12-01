@@ -123,6 +123,14 @@ struct Gen {
     // per-instruction state while lowering
     uint32_t cur = 0;           // word being lowered
     bool sp_ok = false;         // SP known 16-byte aligned on every path to here (this block)
+    // guest V registers whose values host V registers hold here (guest vN in
+    // host vN), this basic block; every write goes to van_cpu_state as well.
+    // At most kVHeld, the least recently used dropped (a reload of the held
+    // registers after a helper call or at an entry stays short).
+    static constexpr uint32_t kVHeld = 12;
+    uint32_t vmask = 0;
+    uint32_t vclock = 0;
+    uint32_t vage[32] = {};
 
     // statistics
     van_codegen_stats st{};
@@ -214,6 +222,9 @@ void lower_lse(Gen& g, const Insn& i);
 void lower_sys(Gen& g, const Insn& i);
 void lower_fp(Gen& g, const Insn& i);
 void lower_fpmem(Gen& g, const Insn& i);
+// Loads the V registers of g.vmask from van_cpu_state again (after a helper
+// call, which may clobber host V registers, and in mid-block entry stubs).
+void v_reload(Gen& g);
 
 // Descent (descent.cc): classifies every word reached from the hints.
 void descend(Gen& g, const uint16_t* hints, size_t nhints);

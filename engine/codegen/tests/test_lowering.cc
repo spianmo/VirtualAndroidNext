@@ -162,6 +162,58 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- V registers held in host registers within a block, written through ----
+    {
+        Page p;
+        p.w[0] = 0x1E222820u;  // fadd s0, s1, s2
+        p.w[1] = 0x1E210803u;  // fmul s3, s0, s1   (s0, s1 held)
+        p.w[2] = 0x3DC00044u;  // ldr q4, [x2]
+        p.w[3] = 0x4E23D485u;  // fadd v5.4s, v4.4s, v3.4s
+        p.w[4] = 0x3D800445u;  // str q5, [x2, #16] (q5 held)
+        p.w[5] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            CHECK(VAN_ST_V == 0x200);  // v0 at imm12 32 (scaled by 16)
+            CHECK(expect_list(c, n, 1, {
+                "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=1 rn=20 imm12=33", "LDR_v_uimm rt=0 rn=20 imm12=32",
+                "FADD_f rd=0 rn=1 rm=2", "STR_v_uimm rt=0 rn=20 imm12=32",
+                "LDR_v_uimm rt=3 rn=20 imm12=35", "FMUL_f rd=3 rn=0 rm=1", "STR_v_uimm rt=3 rn=20 imm12=35",
+                "AND_imm rd=16 rn=2 N=1 imms=55", "LDP_x_off rt=30 rt2=17 rn=23 imm7=122", "EOR_reg rd=30 rn=16 rm=30",
+                "ADD_imm rd=30 rn=30 imm12=15", "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30",
+                "LDR_v_reg rt=4 rn=16 rm=17", "STR_v_uimm rt=4 rn=20 imm12=36",
+                "LDR_v_uimm rt=5 rn=20 imm12=37", "FADD_v rd=5 rn=4 rm=3", "STR_v_uimm rt=5 rn=20 imm12=37"}));
+            // the store of q5 uses the held register
+            CHECK(expect_list(c, n, 20, {"ADD_imm rd=16 rn=2 imm12=16", "AND_imm rd=16 rn=16 N=1 imms=55",
+                                         "LDP_x_off rt=30 rt2=17 rn=24 imm7=122", "EOR_reg rd=30 rn=16 rm=30",
+                                         "ADD_imm rd=30 rn=30 imm12=15", "UBFM rd=30 rn=30 immr=12 imms=63",
+                                         "CBNZ rt=30", "STR_v_reg rt=5 rn=16 rm=17"}));
+            // the fill helper's return loads the held registers again before the probe runs again
+            const size_t miss = branch_target(c, 14);
+            const size_t fill = branch_target(c, miss + 6);
+            CHECK(expect_list(c, n, fill, {"MOVZ rd=17 imm16=15", "LDR_x_uimm rt=30 rn=25 imm12=100", "BLR rn=30",
+                                           "LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
+                                           "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=3 rn=20 imm12=35",
+                                           "CBZ rt=16"}));
+            // an entry in the middle of the block loads them too
+            const uint32_t e1 = van_codegen_entry(u, 2);
+            CHECK(expect_list(c, n, e1 + 5, {"LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
+                                             "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=3 rn=20 imm12=35", "B"}));
+            van_codegen_free(u);
+        }
+        u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_NO_VCACHE, &err);
+        CHECK(u);
+        if (u) {
+            CHECK(expect_list(van_codegen_code(u), van_codegen_code_size(u) / 4, 6, {
+                "LDR_v_uimm rt=1 rn=20 imm12=33", "LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=3 rn=20 imm12=35",
+                "FMUL_f rd=3 rn=0 rm=1"}));
+            van_codegen_free(u);
+        }
+    }
     // ---- the hot sequences of abi.md §19 with the pinned map (v1 probes: no memo) ----
     {
         Page p;

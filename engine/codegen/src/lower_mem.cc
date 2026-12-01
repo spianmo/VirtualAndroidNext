@@ -203,6 +203,7 @@ void fill_call(Gen& g, Label start, uint32_t size, bool write, uint32_t extra, L
     a.movz(true, kS17, fill_desc(size, write, extra), 0);
     a.ldr_u(3, kS30, kVcpu, rh(VAN_RGN_RH_FILL));
     a.blr(kS30);
+    v_reload(g);  // the helper may clobber host V registers
     a.cbz(true, kS16, start);
     a.b(fail);
 }
@@ -278,6 +279,7 @@ void spw_probe(Gen& g, Label start, Label access, uint32_t size, bool write, Rec
     a.movz(true, kS17, fill_desc(size, write, 0), 0);
     a.ldr_u(3, kS30, kVcpu, rh(VAN_RGN_RH_SPW));
     a.blr(kS30);
+    v_reload(g);
     a.cbz(true, kS16, start);
     const Label again = a.label();
     a.bind(again);

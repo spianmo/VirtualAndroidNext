@@ -21,7 +21,7 @@ x27) at run time. It never names x18.
 | `src/lower_mem.cc` | integer loads and stores: page memo slots by where a base points, probe, SP check, same-base merging |
 | `src/lower_atomic.cc` | LDXR/STXR with the engine's monitor, LSE atomics and CAS |
 | `src/lower_sys.cc` | system registers, barriers, hints, DC, ISB, SVC |
-| `src/lower_fp.cc` | FP/SIMD data processing and loads/stores through the register file (phase 1) |
+| `src/lower_fp.cc` | FP/SIMD data processing and loads/stores; V registers held in host V registers within a basic block |
 | `src/codegen.cc` | the driver: tables, stubs, polls, charges, the lint, the C API |
 | `src/jit_memory.cc`, `src/tier.cc` | Mac and Linux only (never iOS): executable arenas, the units tier |
 | `tools/` | `van_unit_pages` (page sets), `hotset_pages.h` (the pages of a hot set) |
@@ -81,6 +81,15 @@ x27) at run time. It never names x18.
   helper refuses (it crosses a page) runs the run's words from that one on
   one by one, each access with its own probe, out of line, so only a member
   whose own access is refused leaves through X2.
+- FP/SIMD: guest vN is host vN. Within a basic block a V register an
+  instruction reads is loaded from `van_cpu_state` once and then held (at
+  most 12, the least recently used dropped); every write goes to the state at
+  once (write-through), so exits need nothing, and after a helper call (the
+  fill helper, RH_SPW) and in an entry stub inside the block the held
+  registers are loaded again. The instruction runs as the host instruction
+  with its general-register fields renamed and its V fields unchanged; an
+  LDP of one register goes through v0/v1. `VAN_CODEGEN_F_NO_VCACHE` loads
+  every instruction's V registers from the state (phase 1).
 - Control: a poll (`ldr w16, [x25, #VC_PENDING]; orr x16, x16, x26, lsr
   #63; cbnz x16, X3`) before every backward branch, call, return, indirect
   branch, link to another page and after ISB; it exits at the transfer
@@ -136,7 +145,7 @@ the freestanding kernel's host does it with `engine_units = <file>`
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps and without the memo, the memo's hit and miss paths for loads, stores and SP, the slot of a derived base, a loaded base on the TLB, a run across data processing, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
+| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps and without the memo, the memo's hit and miss paths for loads, stores and SP, the slot of a derived base, a loaded base on the TLB, a run across data processing, V registers held within a block and loaded again after the fill helper and in an entry stub, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
 | `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
 | `codegen-tier` | unit | the units tier from a page-set file (both maps): a page's unit registered and entered with the gadgets' result, a page whose words differ from its recorded index counted and skipped, a file cut short, another magic and a missing file refused |
 | `engine-unit-diff` | unit | the page memo across address spaces (two spaces mapping one VA to other memory, switched between runs), a remap with `van_aspace_flush_tlb()`, with the deferred flush and the vCPU's range flush, and flushes of other pages and of the vCPU, both maps; units registered with the engine against an engine without units over engine-native-diff's classes and four of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `edgerun`: merged runs whose window holds a page edge, with data processing between members, every page mapped, which must leave through no X2 before the case's end; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words with the case's budget and an unlimited one (a `BUDGET` exit then fails), in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |
