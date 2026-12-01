@@ -115,6 +115,8 @@ struct RootView: View {
                 // iOS's copies of APKs no launch took (Open in); the debug
                 // launch's file may still wait for the images' list
                 inbox.sweepSystemInbox(keeping: model.launchOptions.openURL.map { [$0] } ?? [])
+                // and certificates' (Native code): read at once when opened
+                NativeCodeModel.sweepSystemInbox()
             }
         }
         // the "Fit this screen" display's size, before the first start

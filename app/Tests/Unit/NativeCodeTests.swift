@@ -492,11 +492,33 @@ final class NativeCodeTests: XCTestCase {
         XCTAssertTrue(NativeCodeModel.isCertificateFile(file))
         XCTAssertTrue(NativeCodeModel.isCertificateFile(URL(fileURLWithPath: "/x/a.PFX")))
         XCTAssertFalse(NativeCodeModel.isCertificateFile(URL(fileURLWithPath: "/x/a.apk")))
-        XCTAssertTrue(model.receive(file))
+        let temporary = root.appendingPathComponent("tmp", isDirectory: true)
+        XCTAssertTrue(model.receive(file, inbox: inbox, temporary: temporary))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "iOS's Inbox copy deleted")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inbox.path), "the empty Inbox removed")
         let pending = try XCTUnwrap(model.pendingFile)
         XCTAssertEqual(pending.name, "Throwaway.p12")
-        XCTAssertFalse(model.receive(root.appendingPathComponent("missing.p12")))
+        XCTAssertFalse(model.receive(root.appendingPathComponent("missing.p12"), inbox: inbox, temporary: temporary))
+        // tmp/<bundle id>-Inbox (Files since iOS 14): deleted too, even when unreadable as a certificate
+        let tmpInbox = temporary.appendingPathComponent("org.example.app-Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpInbox, withIntermediateDirectories: true)
+        let empty = tmpInbox.appendingPathComponent("empty.p12")
+        try Data().write(to: empty)
+        XCTAssertFalse(model.receive(empty, inbox: inbox, temporary: temporary))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: empty.path))
+        // the sender's own file (not iOS's copy) is left alone
+        let own = root.appendingPathComponent("own.p12")
+        try Data(repeating: 2, count: 32).write(to: own)
+        XCTAssertTrue(model.receive(own, inbox: inbox, temporary: temporary))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: own.path))
+        model.pendingFile = pending
+        // copies a launch left: swept, other files kept
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try Data([1]).write(to: inbox.appendingPathComponent("left.pfx"))
+        try Data([1]).write(to: inbox.appendingPathComponent("keep.apk"))
+        NativeCodeModel.sweepSystemInbox(inbox)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: inbox.appendingPathComponent("left.pfx").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: inbox.appendingPathComponent("keep.apk").path))
 
         if #available(macOS 15.0, iOS 18.0, *), FileManager.default.isExecutableFile(atPath: "/usr/bin/openssl") {
             let wrong = await model.importIdentity(pending.data, password: "nope")

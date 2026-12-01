@@ -603,7 +603,10 @@ screen imports one.
   `.p12` / `.pfx` opened in the app from Files, Mail or the share sheet
   (Info.plist's document type for `com.rsa.pkcs-12`, "Signing certificate",
   role Viewer, rank Alternate; the app switches to Settings and asks for the
-  password; iOS's copy in `Documents/Inbox` is deleted once read). The
+  password; iOS's copy in `Documents/Inbox` or `tmp/<bundle id>-Inbox` is
+  deleted as it is read, whatever follows, and copies a launch left in
+  `Documents/Inbox` go when the app goes to the background, so the key
+  never stays in the container or its backup). The
   password is used once by `SecPKCS12Import` (in memory: macOS 15 and iOS
   18's `kSecImportToMemoryOnly`) and never kept; the first identity of the
   file whose key is RSA is kept in the app's keychain (label

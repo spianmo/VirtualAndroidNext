@@ -111,17 +111,40 @@ final class NativeCodeModel: ObservableObject {
         return gone
     }
 
-    /// A file another app opened in this one: read (and iOS's copy in
-    /// Documents/Inbox deleted), then waiting for its password; false when
-    /// it cannot be read
+    /// A file another app opened in this one: read, iOS's copy (in
+    /// Documents/Inbox or tmp/<bundle id>-Inbox: the key must not stay in
+    /// the container, nor in a backup) deleted whatever follows, then
+    /// waiting for its password; false when it cannot be read
     @discardableResult
-    func receive(_ url: URL) -> Bool {
+    func receive(_ url: URL, inbox: URL? = NativeCodeModel.systemInbox,
+                 temporary: URL? = FileManager.default.temporaryDirectory) -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), !data.isEmpty, data.count <= 1 << 20 else { return false }
-        if url.deletingLastPathComponent().lastPathComponent == "Inbox" { try? FileManager.default.removeItem(at: url) }
+        let data = try? Data(contentsOf: url)
+        if let folder = ApkInbox.systemFolder(of: url, inbox: inbox, temporary: temporary) {
+            try? FileManager.default.removeItem(at: url)
+            ApkInbox.removeIfEmpty(folder)
+        }
+        guard let data, !data.isEmpty, data.count <= 1 << 20 else { return false }
         pendingFile = NativeCertificateFile(name: url.lastPathComponent, data: data)
         return true
+    }
+
+    /// Documents/Inbox, where iOS copies a file opened in the app
+    nonisolated static var systemInbox: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Inbox", isDirectory: true)
+    }
+
+    /// iOS's copies of certificate files left in Documents/Inbox (a launch
+    /// that ended before it took them) deleted: the app goes to the
+    /// background with none there
+    nonisolated static func sweepSystemInbox(_ inbox: URL? = NativeCodeModel.systemInbox) {
+        guard let inbox, let names = try? FileManager.default.contentsOfDirectory(atPath: inbox.path) else { return }
+        for name in names where isCertificateFile(URL(fileURLWithPath: name)) {
+            try? FileManager.default.removeItem(at: inbox.appendingPathComponent(name))
+        }
+        ApkInbox.removeIfEmpty(inbox)
     }
 
     /// A file URL is a certificate with its key (.p12, .pfx)
