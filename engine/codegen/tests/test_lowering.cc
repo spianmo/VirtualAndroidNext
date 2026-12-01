@@ -246,6 +246,33 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- a guest call: the callee writes the state, so held V registers are loaded again after it ----
+    {
+        Page p;
+        p.w[0] = 0x1E222820u;  // fadd s0, s1, s2   (v0 held)
+        p.w[1] = 0x94000002u;  // bl 0xc            (the callee at word 3; returns to word 2)
+        p.w[2] = 0x1E202801u;  // fadd s1, s0, s0   (v0 from the state after the call)
+        p.w[3] = 0x1E242860u;  // fadd s0, s3, s4   (the callee writes v0 through)
+        p.w[4] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            size_t at = 0;
+            while (at < n && (c[at] & 0xFC000000u) != 0x94000000u) ++at;  // the unit's one bl
+            CHECK(at + 1 < n);
+            // the block after the call loads v0 from the state before its fadd (the callee wrote it there)
+            size_t fa = at + 1;
+            while (fa < n && (c[fa] & 0xFF20FC00u) != 0x1E202800u) ++fa;  // FADD (scalar)
+            bool fresh = false;
+            for (size_t k = at + 1; k < fa; ++k) fresh = fresh || c[k] == 0x3DC08280u;  // ldr q0, [x20, #0x200]
+            CHECK(fa < n && fresh);
+            van_codegen_free(u);
+        }
+    }
     // ---- ART's stack overflow probe leaves SP's page: x16 takes its own slot, SP keeps slot 31 ----
     {
         Page p;

@@ -103,9 +103,11 @@ x27) at run time. It never names x18.
 - FP/SIMD: guest vN is host vN. Within a basic block a V register an
   instruction reads is loaded from `van_cpu_state` once and then held (at
   most 12, the least recently used dropped); every write goes to the state at
-  once (write-through), so exits need nothing, and after a helper call (the
-  fill helper, RH_SPW) and in an entry stub inside the block the held
-  registers are loaded again. The instruction runs as the host instruction
+  once (write-through), so exits need nothing; after a helper call (the fill
+  helper, RH_SPW) and in an entry stub inside the block the held registers
+  are loaded again. A guest call needs nothing: it ends its block and the
+  block after it holds nothing (the callee writes the state, not the
+  caller's host registers). The instruction runs as the host instruction
   with its general-register fields renamed and its V fields unchanged; an
   LDP of one register goes through v0/v1. `VAN_CODEGEN_F_NO_VCACHE` loads
   every instruction's V registers from the state (phase 1).
