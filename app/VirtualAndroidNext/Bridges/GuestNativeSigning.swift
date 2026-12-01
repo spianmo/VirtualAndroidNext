@@ -42,6 +42,13 @@ final class GuestNativeSignerBox: @unchecked Sendable {
         }
     }
 
+    /// The session log's words for a signer (no name: whether it has an
+    /// identity now)
+    static func logName(_ signer: (any GuestNativeSigner)?) -> String {
+        guard let signer else { return "none (the runtime signs ad hoc on macOS)" }  // i18n-verbatim: the session log
+        return signer.nativeCertificate() == nil ? "no usable identity" : "the app's identity"  // i18n-verbatim: the session log
+    }
+
     /// native_certificate: the DER into `der` (capacity *len), 0; -1 when
     /// there is none or it does not fit
     func certificate(_ der: UnsafeMutablePointer<UInt8>?, _ len: UnsafeMutablePointer<Int>?) -> Int32 {

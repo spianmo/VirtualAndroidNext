@@ -597,7 +597,8 @@ screen imports one.
   units). Each change of the status but its counters is a `session.log`
   line (`native code: on, profiling, 2 packs on disk ...`), as is each
   choice and its signer (`native code: on, budget 256 MiB per image,
-  signer: the app's identity`).
+  signer: the app's identity`; `no usable identity` without one or with a
+  certificate iOS would refuse; `none ...` in the macOS viewer).
 - The certificate: "Import a certificate (.p12)…" (the Files picker), or a
   `.p12` / `.pfx` opened in the app from Files, Mail or the share sheet
   (Info.plist's document type for `com.rsa.pkcs-12`, "Signing certificate",

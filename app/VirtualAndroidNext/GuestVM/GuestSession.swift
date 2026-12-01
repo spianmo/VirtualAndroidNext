@@ -599,7 +599,7 @@ final class GuestSession: ObservableObject {
         if van_vm_native_configure(vm.pointer, &native) != 0 {
             log("native code: the runtime refused \(nativeCode.logText)")
         }
-        log("native code: \(nativeCode.logText), signer: \(bridges.native.signer == nil ? "none" : "the app's identity")")  // i18n-verbatim: the session log
+        log("native code: \(nativeCode.logText), signer: \(GuestNativeSignerBox.logName(bridges.native.signer))")  // i18n-verbatim: the session log
         watchNativeCode()
         startedAt = Date()
         if van_vm_start(vm.pointer, &error, error.count) != 0 {

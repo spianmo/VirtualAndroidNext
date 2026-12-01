@@ -588,6 +588,9 @@ final class NativeCodeTests: XCTestCase {
         outLen = 255
         XCTAssertEqual(sign(h.opaque, message, message.count, &digest, &out, &outLen), -1, "too small")
 
+        XCTAssertEqual(GuestNativeSignerBox.logName(signer), "the app's identity")
+        XCTAssertEqual(GuestNativeSignerBox.logName(nil), "none (the runtime signs ad hoc on macOS)")
+        XCTAssertEqual(GuestNativeSignerBox.logName(NativeIdentityStore(keychain: MemoryKeychain())), "no usable identity")
         // the signer removed during a run: asked again, none
         bridges.native.signer = nil
         len = buffer.count
