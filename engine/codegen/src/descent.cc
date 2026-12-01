@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Recursive descent over one guest page: from the entry hints, decode with the
+// Recursive descent over one guest page: from the entry hints and the
+// page's landing pads (function starts), decode with the
 // engine's decoder, follow direct control flow inside the page and stop at the
 // page end (abi.md §5, §7). The result is per word: reached, covered (the unit
 // implements it), the basic block starts and their charges (§13).
@@ -33,6 +34,10 @@ bool falls_through(const Insn& i) {
 
 }  // namespace
 
+// An indirect branch's landing pad (BTI c, j, jc; PACIASP, PACIBSP): a
+// function start a profile may not have seen.
+bool landing_pad(uint32_t w) { return (w & 0xFFFFFF3Fu) == 0xD503241Fu || w == 0xD503233Fu || w == 0xD503237Fu; }
+
 void descend(Gen& g, const uint16_t* hints, size_t nhints) {
     std::vector<uint32_t> work;
     for (size_t k = 0; k < nhints; ++k) {
@@ -40,6 +45,12 @@ void descend(Gen& g, const uint16_t* hints, size_t nhints) {
         g.in[hints[k]].hint = true;
         work.push_back(hints[k]);
     }
+    if (!work.empty() && !(g.flags & VAN_CODEGEN_F_NO_PADS))
+        for (uint32_t w = 0; w < kWords; ++w)
+            if (landing_pad(g.words[w]) && !g.in[w].hint) {
+                g.in[w].hint = true;
+                work.push_back(w);
+            }
     for (uint32_t w = 0; w < kWords; ++w) g.in[w].w = g.words[w];
     while (!work.empty()) {
         const uint32_t w = work.back();

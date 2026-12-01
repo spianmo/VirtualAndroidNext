@@ -79,6 +79,9 @@ struct Gen {
     const uint32_t* words = nullptr;
     uint32_t map = VAN_UNIT_MAP_PINNED;
     uint32_t flags = 0;
+    // internal: the second attempt of a unit whose TBZ/TBNZ to its cold
+    // stubs did not reach (long forms)
+    static constexpr uint32_t kLongTb = 1u << 30;
     uint8_t host[32];  // guest x0..x30, SP -> host register or kNoReg
 
     // descent

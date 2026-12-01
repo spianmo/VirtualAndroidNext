@@ -16,7 +16,7 @@ namespace {
 constexpr uint32_t rh(uint32_t k) { return VAN_RGN_VC_RH + 8 * k; }
 
 Reg guest_x30(const Gen& g) { return g.pinned() ? R(g.hreg(30)) : kS30; }
-bool long_tb(const Gen& g) { return g.flags & 0x100u; }
+bool long_tb(const Gen& g) { return g.flags & Gen::kLongTb; }
 
 // Target label for a branch at the current word to t: an intra-unit entry,
 // or a cold stub that leaves (a link with its poll, or an exit).

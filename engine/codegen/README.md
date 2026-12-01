@@ -15,7 +15,7 @@ x27) at run time. It never names x18.
 | --- | --- |
 | `include/van/codegen.h` | C API: generate, describe, arenas, the units tier |
 | `src/a64enc.*` | the A64 host encoder: registers exist only as `Reg`, made by `R()`, which aborts for 18; labels, hot and cold sections, range checks |
-| `src/descent.cc` | recursive descent over the page from the hints with the engine's decoder; basic blocks and their charges |
+| `src/descent.cc` | recursive descent over the page from the hints and landing pads with the engine's decoder; basic blocks and their charges |
 | `src/lower_int.cc` | integer data processing (the host instruction renamed), ADR/ADRP |
 | `src/lower_branch.cc` | direct branches, links, BL/BLR/RET with the region ring, BR/BLR through the inline cache and the native target table |
 | `src/lower_mem.cc` | integer loads and stores: page memo slots by where a base points, probe, SP check, same-base merging |
@@ -30,9 +30,11 @@ x27) at run time. It never names x18.
 ## Contract
 
 - `van_codegen_generate(page, hints, n, map, flags, &err)` makes the unit of
-  the page: words reached from the hints by direct control flow inside the
-  page are covered when their form is lowered (below), and every covered
-  word is an entry (`entries[i]`). Descent stops at an uncovered word, at an
+  the page: words reached by direct control flow inside the page from the
+  hints and from the page's landing pads (BTI, PACIASP, PACIBSP: function
+  starts an indirect call reaches, which a profile may not have seen;
+  `VAN_CODEGEN_F_NO_PADS` leaves them out) are covered when their form is
+  lowered (below), and every covered word is an entry (`entries[i]`). Descent stops at an uncovered word, at an
   indirect branch and at the page end. `VAN_UNIT_MAP_PINNED` keeps the 20
   guest registers of the map in host registers, `VAN_UNIT_MAP_STATE` keeps
   all of them in `van_cpu_state` (host x0-x15 are then scratch); both come
@@ -163,7 +165,7 @@ the freestanding kernel's host does it with `engine_units = <file>`
 
 | Test | Suite | What it checks |
 | --- | --- | --- |
-| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps and without the memo, the memo's hit and miss paths for loads, stores and SP, warm and cold slots (a slot written on every path, the TLB probe's copy only to a slot some access checks warm, a loop's head from its backward edges whether the loop is entered at its head or from a block before it, a register offset on its index's slot), the slot of a derived base, a loaded base on the TLB, a run across data processing, V registers held within a block and loaded again after the fill helper and in an entry stub, every LSE form covered (LD<op>, ST<op>, SWP, CAS in all sizes and orderings, both maps) and CASP not, entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
+| `codegen-unit` | unit | the register map against the engine's hash; the encoder (every emitter's form and fields through the engine's decoder, labels and ranges, every logical immediate round-tripped through DecodeBitMasks, constants and `add_any` computed by an interpreter, `R(18)` aborts); descent and lowering against expected instruction lists (abi.md §19's sequences with both maps and without the memo, the memo's hit and miss paths for loads, stores and SP, warm and cold slots (a slot written on every path, the TLB probe's copy only to a slot some access checks warm, a loop's head from its backward edges whether the loop is entered at its head or from a block before it, a register offset on its index's slot), the slot of a derived base, a loaded base on the TLB, a run across data processing, V registers held within a block and loaded again after the fill helper and in an entry stub, every LSE form covered (LD<op>, ST<op>, SWP, CAS in all sizes and orderings, both maps) and CASP not, landing pads covered and entries (none with `VAN_CODEGEN_F_NO_PADS`), entry stubs, links, inline caches, exits, 600 link slots); the lint over units of random pages |
 | `codegen-diff` | unit | units on a test-only stand-in of the region runtime (`tests/standin.*`) against the gadgets over engine-native-diff's classes, both maps: warm, every entry with empty TLBs, a pending bit and a budget at the first poll, a random covered entry |
 | `codegen-tier` | unit | the units tier from a page-set file (both maps): a page's unit registered and entered with the gadgets' result, a page whose words differ from its recorded index counted and skipped, a file cut short, another magic and a missing file refused |
 | `engine-unit-diff` | unit | the page memo across address spaces (two spaces mapping one VA to other memory, switched between runs), a remap with `van_aspace_flush_tlb()`, with the deferred flush and the vCPU's range flush, and flushes of other pages and of the vCPU, both maps; units registered with the engine against an engine without units over engine-native-diff's classes and four of its own (`monitor`: store-exclusives without, after or across load-exclusives of other sizes and addresses, plain accesses between; `spedge`: SP and another base at a page edge, merged runs across it; `edgerun`: merged runs whose window holds a page edge, with data processing between members, every page mapped, which must leave through no X2 before the case's end; `pageend`: instructions that are not idempotent falling through a page end of the code), both maps: X and V registers, SP, PC, NZCV, FPCR, FPSR, TPIDR_EL0, the data window, the exit and its record; warm from the start and from covered words with the case's budget and an unlimited one (a `BUDGET` exit then fails), in budget slices with the TLBs dropped between them, with each data page the run used refused in turn |

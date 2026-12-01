@@ -221,6 +221,31 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- the page's landing pads are entries (function starts a profile has not seen) ----
+    {
+        Page p;
+        p.w[0] = 0xD65F03C0u;  // ret                 (the hint)
+        p.w[4] = 0xD503245Fu;  // bti c
+        p.w[5] = 0x91000400u;  // add x0, x0, #1
+        p.w[6] = 0xD65F03C0u;  // ret
+        p.w[8] = 0xD503233Fu;  // paciasp
+        p.w[9] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            for (uint32_t w : {4u, 5u, 6u, 8u, 9u}) CHECK(van_codegen_word_state(u, w) == 2);
+            CHECK(van_codegen_entry(u, 4) != 0 && van_codegen_entry(u, 8) != 0);
+            van_codegen_free(u);
+        }
+        u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_NO_PADS, &err);
+        CHECK(u);
+        if (u) {
+            for (uint32_t w : {4u, 5u, 6u, 8u, 9u}) CHECK(van_codegen_word_state(u, w) == 0);
+            van_codegen_free(u);
+        }
+    }
     // ---- a register offset uses its index's slot (strcmp: x10 = x1 - x0 keeps x1's slot) ----
     {
         Page p;

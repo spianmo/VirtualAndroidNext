@@ -373,7 +373,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     int dummy;
     if (!err) err = &dummy;
     *err = 0;
-    if (map > VAN_UNIT_MAP_STATE || (flags & ~255u)) {
+    if (map > VAN_UNIT_MAP_STATE || (flags & ~511u)) {
         *err = VAN_CODEGEN_E_ARG;
         return nullptr;
     }
@@ -386,7 +386,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
         Gen& g = *gp;
         g.words = words;
         g.map = map;
-        g.flags = flags | (attempt ? 0x100u : 0);  // 0x100: long TBZ/TBNZ
+        g.flags = flags | (attempt ? Gen::kLongTb : 0);
         for (uint32_t r = 0; r < 32; ++r) g.host[r] = map == VAN_UNIT_MAP_PINNED ? kPinnedMap[r] : uint8_t(kNoReg);
         g.step_stub.assign(kWords + 1, Label{});
         g.poll_stub.assign(kWords + 1, Label{});
