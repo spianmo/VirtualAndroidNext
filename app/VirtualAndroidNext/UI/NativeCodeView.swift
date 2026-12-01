@@ -14,16 +14,21 @@ struct NativeCodeRow: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        let warn = model.settings.nativeCode.enabled && !(model.native.check?.usable ?? false)
+        let on = model.settings.nativeCode.enabled
+        let check = model.native.check
+        let soon = check?.issues.contains { if case .expiresSoon = $0 { true } else { false } } ?? false
+        let warn = on && (!(check?.usable ?? false) || soon)
         VStack(alignment: .leading, spacing: 2) {
             TileLabel("Native code", systemImage: "cpu", style: warn ? .warning : .accent)
             Group {
-                if !model.settings.nativeCode.enabled {
+                if !on {
                     Text("Off")
                 } else if model.native.certificate == nil {
                     Text("On, no certificate")
-                } else if warn {
+                } else if !(check?.usable ?? false) {
                     Text("On, the certificate needs attention")
+                } else if soon, let until = check?.usableUntil {
+                    Text("On, the certificate signs until \(NativeIdentityCheck.day(until))")
                 } else {
                     Text("On")
                 }

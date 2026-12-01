@@ -539,6 +539,20 @@ final class NativeCodeTests: XCTestCase {
         }
     }
 
+    /// Info.plist opens .p12 files (Settings > Native code's import), after the APK
+    func testInfoPlistOpensCertificates() throws {
+        let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../VirtualAndroidNext/Support/Info.plist").standardizedFileURL
+        let info = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+            as? [String: Any])
+        let docs = try XCTUnwrap(info["CFBundleDocumentTypes"] as? [[String: Any]])
+        XCTAssertEqual(docs.first?["LSItemContentTypes"] as? [String], ["com.android.package-archive"])
+        let p12 = try XCTUnwrap(docs.first { ($0["LSItemContentTypes"] as? [String]) == ["com.rsa.pkcs-12"] })
+        XCTAssertEqual(p12["CFBundleTypeName"] as? String, "Signing certificate")
+        XCTAssertEqual(p12["CFBundleTypeRole"] as? String, "Viewer")
+        XCTAssertEqual(p12["LSHandlerRank"] as? String, "Alternate")
+    }
+
     // ---- van_vm_host version 9 ----
 
     func testHostCallbacksOfAPlan() throws {

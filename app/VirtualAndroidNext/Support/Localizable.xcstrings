@@ -5217,6 +5217,17 @@
         }
       }
     },
+    "On, the certificate signs until %@" : {
+      "comment" : "Settings: the Native code row; a date within 7 days",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已开启，证书签名有效至 %@"
+          }
+        }
+      }
+    },
     "Only %@ are free, and the snapshots hold %@ of their own. What the device changes after a snapshot needs new space: once the storage is full, Android's writes fail and its data can be damaged. Delete a snapshot or other data." : {
       "comment" : "Snapshots: little free space; the free bytes, the snapshots' own bytes",
       "localizations" : {
