@@ -184,7 +184,9 @@ uint32_t memo_slot(const Gen& g, uint32_t r) {
 
 bool memo_warm(const Gen& g, uint32_t slot, bool write) {
     if (slot == kNoMemo) return false;
-    if ((g.flags & VAN_CODEGEN_F_MEMO_ALL) || g.warm.empty()) return true;
+    // SP's slot holds the stack's page from the caller's accesses (as the
+    // SP window of v1 did)
+    if (slot == VAN_RGN_TLB_MEMO_SP || (g.flags & VAN_CODEGEN_F_MEMO_ALL) || g.warm.empty()) return true;
     return (g.warm[g.cur] >> (slot + (write ? 32 : 0))) & 1;
 }
 

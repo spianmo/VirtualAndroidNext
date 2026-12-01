@@ -60,12 +60,13 @@ x27) at run time. It never names x18.
   ADD/SUB, logical immediates and MOV (SP's slot 31 for SP and frame pointers
   made from it), else the base's own slot; a register that gets a new
   pointer (a load, an ADR, any other result, a join of different origins)
-  takes its own slot, and registers that used that slot take theirs. A slot
-  the run has written on every path to the access (`Gen::warm`: an earlier
+  takes its own slot, and registers that used that slot take theirs. SP's
+  slot (the stack's page, written by the caller's accesses as well), and a
+  slot the run has written on every path to the access (`Gen::warm`: an earlier
   access through it in this unit, not across a call except SP's, not across
   an SVC, not at a call's target or where the unit is entered from outside;
   at a loop's head on every backward edge, so only a loop's first iteration
-  may miss) is checked first: one `ldp` from x23 or x24 that does not depend
+  may miss), are checked first: one `ldp` from x23 or x24 that does not depend
   on the address, then the access hits when its first and last byte lie in
   the slot's page (`((va ^ page) + size - 1) >> 12 == 0`); a miss probes the
   TLB out of line. Any other access probes the read or write TLB inline
