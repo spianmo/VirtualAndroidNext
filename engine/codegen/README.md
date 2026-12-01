@@ -37,8 +37,9 @@ x27) at run time. It never names x18.
   hints and from the page's landing pads (BTI, PACIASP, PACIBSP: function
   starts an indirect call reaches, which a profile may not have seen;
   `VAN_CODEGEN_F_NO_PADS` leaves them out) are covered when their form is
-  lowered (below), and every covered word is an entry (`entries[i]`). Descent stops at an uncovered word, at an
-  indirect branch and at the page end. `VAN_UNIT_MAP_PINNED` keeps the 20
+  lowered (below), and every covered word is an entry (`entries[i]`).
+  Descent stops at an uncovered word, at an indirect branch and at the page
+  end. `VAN_UNIT_MAP_PINNED` keeps the 20
   guest registers of the map in host registers, `VAN_UNIT_MAP_STATE` keeps
   all of them in `van_cpu_state` (host x0-x15 are then scratch); both come
   from the same lowering. `VAN_CODEGEN_F_LINT` checks every emitted word with
@@ -65,30 +66,31 @@ x27) at run time. It never names x18.
   ADD/SUB, logical immediates and MOV (SP's slot 31 for SP and frame pointers
   made from it; not through an immediate shifted by 12, which leaves the
   page, as ART's stack overflow probe `sub x16, sp, #0x2000` does), else the
-  base's own slot (a register offset's access: the
-  index register's, since its page follows the index, as in strcmp's
-  `[x0, x10]` with `x10 = x1 - x0`); a register that gets a new
+  base's own slot (a register offset's access: the index register's, since
+  its page follows the index, as in strcmp's `[x0, x10]` with
+  `x10 = x1 - x0`); a register that gets a new
   pointer (a load, an ADR, any other result, a join of different origins)
   takes its own slot, and registers that used that slot take theirs. SP's
   slot (the stack's page, written by the caller's accesses as well), and a
-  slot the run has written on every path to the access (`Gen::warm`: an earlier
-  access through it in this unit, not across a call except SP's, not across
-  an SVC, not at a call's target or where the unit is entered from outside;
-  a loop's head takes what its backward edges write, so only a loop's first
-  iteration may miss), are checked first: one `ldp` from x23 or x24 that does not depend
-  on the address, then the access hits when its first and last byte lie in
+  slot the run has written on every path to the access (`Gen::warm`: an
+  earlier access through it in this unit, not across a call except SP's,
+  not across an SVC, not at a call's target or where the unit is entered
+  from outside; a loop's head takes what its backward edges write, so only
+  a loop's first iteration may miss), are checked first: one `ldp` from x23
+  or x24 that does not depend on the address, then the access hits when its first and last byte lie in
   the slot's page (`((va ^ page) + size - 1) >> 12 == 0`); a miss probes the
   TLB out of line. Any other access probes the read or write TLB inline
   (index by the first byte's page, accept when the entry's tag is the last
   byte's page). A TLB probe copies the entry it read to the slot (one `stp`
   before its compare) when some access of the unit checks that slot warm; a
   TLB miss calls the fill helper and retries, or leaves through X2 at the
-  instruction with nothing done. Literal loads probe the
-  TLB only. Only speed depends on the choices: every slot is checked.
+  instruction with nothing done. Literal loads probe the TLB only. Only
+  speed depends on the choices: every slot is checked.
   `VAN_CODEGEN_F_NO_MEMO` makes the v1 code (the TLB probe inline, the SP
   window for SP), `VAN_CODEGEN_F_NO_PROV` gives every base its own slot and
-  checks every slot first, `VAN_CODEGEN_F_MEMO_ALL` checks every slot first. SP-based accesses check SP's alignment once per basic block
-  and after anything that may misalign SP. Ordered, exclusive and atomic
+  checks every slot first, `VAN_CODEGEN_F_MEMO_ALL` checks every slot first.
+  SP-based accesses check SP's alignment once per basic block and after
+  anything that may misalign SP. Ordered, exclusive and atomic
   accesses check their alignment first. A run of loads or stores with one
   unchanged base in one basic block whose window fits 256 bytes is probed
   once (`VAN_CODEGEN_F_NO_MERGE` turns it off); data-processing instructions
