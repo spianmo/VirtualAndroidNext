@@ -13,6 +13,7 @@
 #include "../src/a64enc.h"
 #include "internal.h"
 #include "van_unit_abi.h"
+#include "vclobber.h"
 
 namespace standin {
 
@@ -310,7 +311,9 @@ bool Runtime::translate(uint64_t page, uint32_t access, uint64_t* addend) {
     return true;
 }
 
+// The helpers clobber the host V registers as any callee may (vclobber.h).
 uint64_t Runtime::fill(uint64_t va, uint64_t desc) {
+    van_test::clobber_host_v();
     ++fills;
     const uint64_t size = (desc & 0xff) + 1;
     if ((va & 0xfff) + size > 4096) return 1;  // page crossing: the gadget path
@@ -329,6 +332,7 @@ uint64_t Runtime::fill(uint64_t va, uint64_t desc) {
 }
 
 uint64_t Runtime::spw(uint64_t va, uint64_t desc) {
+    van_test::clobber_host_v();
     ++spw_fills;
     const uint64_t size = (desc & 0xff) + 1;
     if ((va & 0xfff) + size > 4096) return 1;
@@ -343,6 +347,7 @@ uint64_t Runtime::spw(uint64_t va, uint64_t desc) {
 }
 
 uint64_t Runtime::resolve(uint64_t t, uint64_t ic) {
+    van_test::clobber_host_v();
     ++resolves;
     if (t & 3) return 0;
     Binding* b = binding_of(t);
@@ -364,6 +369,7 @@ uint64_t Runtime::resolve(uint64_t t, uint64_t ic) {
 }
 
 void Runtime::link_resolve(uint64_t* slot, uint8_t* owner) {
+    van_test::clobber_host_v();
     ++link_resolves;
     Binding* ob = nullptr;
     for (auto& b : bindings_)
