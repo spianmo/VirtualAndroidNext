@@ -396,7 +396,7 @@ extension AppModel {
         // native code with the app's identity (README.md, Native code)
         config.nativeCode = nativeCodeChoice
         native.refresh()
-        session.nativeSigner = native.identity
+        session.nativeSigner = native.signer
         useAdbNetwork(of: image.dir.lastPathComponent, in: session)
         if let after = launchOptions.nativeGenerateAfter {
             // -VANNativeGenerateAfter (Debug builds): Generate now once

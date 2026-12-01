@@ -626,8 +626,12 @@ screen imports one.
   Development" certificate the app is signed with, with its key > File >
   Export Items (.p12, a password); SideStore and AltStore export theirs in
   their settings.
-- The signer (`NativeIdentityStore`, a `GuestNativeSigner`): the session's
-  `nativeSigner`, given to the runtime as `van_vm_host` version 9's
+- The signer (`NativeUsableSigner` over `NativeIdentityStore`, a
+  `GuestNativeSigner`): the session's `nativeSigner` at every start of the
+  iOS app, the kept identity only while its check has no blocking issue (a
+  certificate iOS would refuse is never given to the runtime, so it neither
+  signs new packs nor signs the existing ones again), given to the runtime
+  as `van_vm_host` version 9's
   `native_certificate` (the certificate's DER) and `native_sign`
   (`SecKeyCreateSignature`, `.rsaSignatureMessagePKCS1v15SHA256`, of the
   CMS signed attributes the runtime passes), both only when there is a

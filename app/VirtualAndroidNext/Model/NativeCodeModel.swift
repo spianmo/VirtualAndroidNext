@@ -9,6 +9,29 @@
 // forgotten through the running guest or deleted directly.
 import Foundation
 
+/// The identity as the runtime may use it: none while it has a blocking
+/// issue against the profile (outside it, expired, not RSA), so the runtime
+/// neither signs new packs nor signs its packs again with a certificate iOS
+/// would refuse; an identity imported during a run counts from its next pack
+final class NativeUsableSigner: GuestNativeSigner, @unchecked Sendable {
+    let store: NativeIdentityStore
+    let profile: NativeProvisioningProfile?
+
+    init(store: NativeIdentityStore, profile: NativeProvisioningProfile?) {
+        self.store = store
+        self.profile = profile
+    }
+
+    private var usable: NativeIdentity? {
+        guard let id = store.current, NativeIdentityCheck.evaluate(id.info, profile: profile).usable else { return nil }
+        return id
+    }
+
+    func nativeCertificate() -> Data? { usable?.certificate }
+
+    func nativeSign(_ message: Data) -> Data? { usable?.sign(message) }
+}
+
 /// A .p12 file another app handed over (Files, Mail, the share sheet),
 /// waiting for its password
 struct NativeCertificateFile: Identifiable, Equatable, Sendable {
@@ -44,6 +67,10 @@ final class NativeCodeModel: ObservableObject {
     var check: NativeIdentityCheck? {
         certificate.map { NativeIdentityCheck.evaluate($0, profile: profile) }
     }
+
+    /// The runtime's signer (every start's): the kept identity whenever iOS
+    /// would load what it signs, asked again for each pack
+    var signer: any GuestNativeSigner { NativeUsableSigner(store: identity, profile: profile) }
 
     /// Reads the kept identity (the keychain, once per process)
     func refresh() {

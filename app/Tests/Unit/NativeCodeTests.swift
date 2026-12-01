@@ -478,6 +478,7 @@ final class NativeCodeTests: XCTestCase {
         model.refresh()
         XCTAssertNil(model.certificate)
         XCTAssertNil(model.check)
+        XCTAssertNil(model.signer.nativeCertificate())
 
         // a .p12 another app opened: read, iOS's Inbox copy deleted, waiting for its password
         let inbox = root.appendingPathComponent("Inbox", isDirectory: true)
@@ -506,7 +507,16 @@ final class NativeCodeTests: XCTestCase {
             XCTAssertEqual(model.certificate?.sha256, t.sha256)
             XCTAssertEqual(model.check?.issues, [])
             XCTAssertTrue(model.check?.usable ?? false)
+            XCTAssertEqual(model.signer.nativeCertificate(), t.der, "a usable identity signs for the runtime")
+            XCTAssertNotNil(model.signer.nativeSign(Data("m".utf8)))
             XCTAssertFalse(model.importing)
+            // another app's profile: the same identity is not given to the runtime
+            let other = NativeCodeModel(paths: paths, keychain: keychain, profile: NativeProvisioningProfile(
+                team: "OTHERTEAM9", expiration: Date().addingTimeInterval(100 * 86400), certificates: []))
+            other.refresh()
+            XCTAssertEqual(other.check?.issues, [.notInProfile, .otherTeam])
+            XCTAssertNil(other.signer.nativeCertificate())
+            XCTAssertNil(other.signer.nativeSign(Data("m".utf8)))
             XCTAssertTrue(model.removeIdentity())
             XCTAssertNil(model.certificate)
         }
