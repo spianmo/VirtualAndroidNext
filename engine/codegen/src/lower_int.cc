@@ -123,6 +123,9 @@ bool dp_regs(const Gen& g, const Insn& i, DpRegs* out) {
              bits(w, 15, 10) == 0)
         out->from = bits(w, 20, 16);
     if (out->from == 31 && !(emitter_is(f, emit_addsub_imm) || emitter_is(f, emit_addsub_ext))) out->from = -1;
+    // an immediate shifted by 12 moves the pointer to another page (ART's
+    // stack overflow probe sub x16, sp, #0x2000): a new pointer
+    if (emitter_is(f, emit_addsub_imm) && bits(w, 22, 22) && bits(w, 21, 10)) out->from = -1;
     return true;
 }
 

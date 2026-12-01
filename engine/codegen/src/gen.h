@@ -211,7 +211,8 @@ void lower_dp(Gen& g, const Insn& i);
 // xr, bit 31: SP), whether its lowering uses the scratch registers (a
 // register in the state, pinned map; the state map's scratch is x0-x11), and
 // the register whose pointer the result keeps (from: ADD/SUB and logical
-// immediates from Rn, MOV from Rm; -1 none).
+// immediates from Rn, MOV from Rm; -1 none, also for an immediate shifted
+// by 12, which leaves the page).
 struct DpRegs {
     uint32_t read = 0, write = 0;
     bool scratch = false;

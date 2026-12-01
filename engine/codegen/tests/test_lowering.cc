@@ -246,6 +246,37 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- ART's stack overflow probe leaves SP's page: x16 takes its own slot, SP keeps slot 31 ----
+    {
+        Page p;
+        p.w[0] = 0xD1400BF0u;  // sub x16, sp, #2, lsl #12
+        p.w[1] = 0xB940021Fu;  // ldr wzr, [x16]
+        p.w[2] = 0xA9BF7BFDu;  // stp x29, x30, [sp, #-16]!
+        p.w[3] = 0x910003FDu;  // mov x29, sp
+        p.w[4] = 0xF94007A0u;  // ldr x0, [x29, #8]     x29 from SP: slot 31
+        p.w[5] = 0xA8C17BFDu;  // ldp x29, x30, [sp], #16
+        p.w[6] = 0xD65F03C0u;  // ret
+        const uint16_t hint = 0;
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, &hint, 1, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4;
+            // the untagged addresses of words 1 (ldr wzr), 2 (stp, SP) and 4 (ldr x0, [x29]) in order
+            std::vector<size_t> ats;
+            for (size_t at = van_codegen_entry(u, 0); at < n && ats.size() < 3; ++at)
+                if ((c[at] & 0xFFFFFC1Fu) == 0x9240DC10u) ats.push_back(at);  // and x16, xN, #untag
+            CHECK(ats.size() == 3);
+            if (ats.size() == 3) {
+                // ldr wzr, [x16]: the TLB inline (x16's own slot is cold), not SP's slot
+                CHECK(expect_list(c, n, ats[0] + 1, {"UBFM rd=17 rn=16 immr=12 imms=24"}));
+                // ldr x0, [x29, #8]: SP's slot (-512 from the read TLB: imm7 -64), checked first
+                CHECK(expect_list(c, n, ats[2] + 1, {"LDP_x_off rt=30 rt2=17 rn=23 imm7=64"}));
+            }
+            van_codegen_free(u);
+        }
+    }
     // ---- a register offset uses its index's slot (strcmp: x10 = x1 - x0 keeps x1's slot) ----
     {
         Page p;

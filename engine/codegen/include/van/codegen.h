@@ -30,8 +30,9 @@ uint32_t van_codegen_abi_version(void);
 /* The generator's version: raised whenever the code it emits for the same
    page, hints, map and flags changes (a pack records it and is made again
    when it differs). 1: phase 2 (page memo with warm slots, V registers held
-   in a block, landing-pad entries). */
-#define VAN_CODEGEN_VERSION 1u
+   in a block, landing-pad entries); 2: an immediate shifted by 12 leaves the
+   base's page memo slot. */
+#define VAN_CODEGEN_VERSION 2u
 uint32_t van_codegen_version(void);
 
 /* Host register that holds guest register guest (0-30 for x0-x30, 31 for SP)
