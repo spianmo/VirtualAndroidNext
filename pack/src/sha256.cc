@@ -114,6 +114,8 @@ void Sha256::blocks(const std::uint8_t *p, std::size_t n)
 
 void Sha256::update(const void *data, std::size_t len)
 {
+    if (!len)
+        return;   // an empty update: data may be null (memcpy's arguments never are)
     const auto *p = static_cast<const std::uint8_t *>(data);
     total_ += len;
     if (used_) {
