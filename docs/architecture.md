@@ -22,10 +22,11 @@ app (SwiftUI, IOSurface display, host bridges; the macOS viewer)
        -> engine   A64 EL0 execution: gadget interpreter, software MMU, (JIT later)
        -> devices  ranchu board models behind the MMIO-call bus
        -> images   catalog, per-API profiles, installer, boot inputs
+       -> pack     native-code packs: Mach-O dylib writer, code signature
 ```
 
-Dependency direction is strictly downward; `engine`, `devices` and `images`
-do not depend on one another or on `runtime`. The freestanding kernel
+Dependency direction is strictly downward; `engine`, `devices`, `images` and
+`pack` do not depend on one another or on `runtime`. The freestanding kernel
 reaches the engine and the devices only through the runtime's bridge table;
 the Linux-host kernel builds, the references, link them directly (see
 Kernel).
@@ -538,8 +539,23 @@ CPU reads of GPU buffers (`screencap`) work.
   atomics fphp asimdhp cpuid asimdrdm jscvt lrcpc sha3 asimddp sha512),
   `HWCAP2 = 0`; CRC32 is mandatory because `boot.oat` uses it. `CTR_EL0` has
   IDC = DIC = 0, so guests issue `IC IVAU`, where translations are invalidated.
-- No JIT in App Store builds. An optional JIT for development builds (StikDebug)
-  comes after the interpreter is complete.
+- No JIT on iOS (no writable and executable memory): native host code for
+  guest code comes only as signed packs (Native-code packs).
+
+## Native-code packs
+
+- A pack is a thin arm64 Mach-O dylib of generated host code and read-only
+  tables that imports no symbol and needs no fixup, signed on the device:
+  an iOS app may `dlopen` a dylib in its container that a certificate of its
+  provisioning profile signed (with the user's development identity,
+  imported into the app; the key stays in the app's keychain). `pack/`
+  writes the dylib and its code signature (codesign's layout: one SHA-256
+  CodeDirectory in 16 KiB pages, the requirements, a detached CMS with
+  Apple's WWDR G3 and root certificates), the RSA signature coming from the
+  caller's callback, and reads the provisioning profile and certificates
+  the renewal check needs (`pack/README.md`).
+- Signed code is immutable: everything that depends on where a pack lands
+  or what it links to is read from data at run time.
 
 ## Platforms and products
 

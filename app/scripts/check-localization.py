@@ -84,12 +84,13 @@ SPEC = re.compile(r"%(?:(\d+)\$)?([-+ #0]*\d*(?:\.\d+)?)(hh|h|ll|l|q|z|t|j)?([@d
 # the host bridges, the guest's models and the guest session's helpers
 # (the session log's lines, the runtime's words they match; shared with the
 # macOS viewer; GuestPause.swift's texts go only to the session log and a
-# background task's name, GuestGpuGate.swift's only to the session log) and
-# the embedded runtime's check (its output for a script)
+# background task's name, GuestGpuGate.swift's only to the session log),
+# the embedded runtime's check and the native-code probe (their output for
+# a script and a log; no UI)
 LITERALS_EXCLUDED = (
     "Guest/", "GuestVM/GuestAdbNetwork.swift", "GuestVM/GuestStorage.swift", "GuestVM/GuestPause.swift",
     "GuestVM/GuestGpuGate.swift", "Bridges/",
-    "App/EmbeddedRuntimeCheck.swift",
+    "App/EmbeddedRuntimeCheck.swift", "App/NativeProbe.swift",
 )
 # Files whose texts the user sees: their verbatim literals have no English
 # words outside VERBATIM_WORDS
