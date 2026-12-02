@@ -17,18 +17,7 @@ add_executable(codegen_unit_tests test_codegen.cc test_encoder.cc test_lowering.
 target_link_libraries(codegen_unit_tests PRIVATE van_codegen van_engine_internal)
 target_include_directories(codegen_unit_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 van_target_defaults(codegen_unit_tests)
-# Sanitized builds (VAN_SANITIZE, check-asan) run the generator and the
-# engine 8-15x slower: on the build server under AddressSanitizer
-# codegen-unit took 134 s, codegen-diff 1126 s and engine-unit-diff 1620 s
-# alone, each with 0 mismatches, against 0.3, 66 and 235 s on an M2 Max.
-if(VAN_SANITIZE)
-    set(codegen_unit_timeout 600)
-    set(codegen_diff_timeout 3000)
-else()
-    set(codegen_unit_timeout 120)
-    set(codegen_diff_timeout 900)
-endif()
-van_add_test(NAME codegen-unit SUITE unit TIMEOUT ${codegen_unit_timeout} COMMAND codegen_unit_tests)
+van_add_test(NAME codegen-unit SUITE unit COMMAND codegen_unit_tests)
 
 if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
     add_executable(codegen_unit_diff unit_diff.cc standin.cc)
@@ -36,7 +25,7 @@ if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
     target_include_directories(codegen_unit_diff PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/../src" "${PROJECT_SOURCE_DIR}/engine/tests")
     van_target_defaults(codegen_unit_diff)
-    van_add_test(NAME codegen-diff SUITE unit TIMEOUT ${codegen_diff_timeout}
+    van_add_test(NAME codegen-diff SUITE unit TIMEOUT 900
         COMMAND codegen_unit_diff --cases 200 --seed 1)
 
     # The units tier from a page-set file.
@@ -51,7 +40,7 @@ if(VAN_PLATFORM STREQUAL "macos" OR VAN_PLATFORM STREQUAL "linux")
     target_link_libraries(engine_unit_diff PRIVATE van_codegen van_engine_internal)
     target_include_directories(engine_unit_diff PRIVATE "${PROJECT_SOURCE_DIR}/engine/tests")
     van_target_defaults(engine_unit_diff)
-    van_add_test(NAME engine-unit-diff SUITE unit TIMEOUT ${codegen_diff_timeout}
+    van_add_test(NAME engine-unit-diff SUITE unit TIMEOUT 900
         COMMAND engine_unit_diff --cases 150 --seed 1)
 
     # Generated code through LLVM's disassembler and assembler (an llvm-objdump:

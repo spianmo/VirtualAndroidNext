@@ -1357,8 +1357,8 @@ a SEND over 1024 bytes, a removal longer than the bound kept going by its
 heartbeat, never two WRTEs in flight, a cancel, the run's stop, a silent
 guest, no run) and the lanes, the fake serving each connection on its
 own: every quick operation within a second while a 200 MiB push runs
-(before its end; 32 MiB under the sanitizers, whose build of the test has
-600 s), the transfers in the order of their calls with their
+(before its end; 32 MiB under the sanitizers), the transfers in the order
+of their calls with their
 places, a queued one's and a running one's cancel, a folder's removal in
 the order of its call (a push called while its `lstat` waits for the
 guest runs after it), a file's removal holding its place only until its

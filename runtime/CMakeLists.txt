@@ -834,15 +834,7 @@ if(TARGET van_runtime_android)
     target_include_directories(van-runtime-test-guest-files PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests"
         "${CMAKE_CURRENT_SOURCE_DIR}/android" "${PROJECT_SOURCE_DIR}/devices/tests/support")
     van_target_defaults(van-runtime-test-guest-files)
-    # the sanitizers' build takes longer than the unit tests' 120 s (its
-    # lanes' cases scale their bounds and push less)
-    if(VAN_SANITIZE)
-        set(guest_files_timeout 600)
-    else()
-        set(guest_files_timeout 120)
-    endif()
-    van_add_test(NAME runtime-guest-files SUITE unit TIMEOUT ${guest_files_timeout}
-        COMMAND van-runtime-test-guest-files)
+    van_add_test(NAME runtime-guest-files SUITE unit COMMAND van-runtime-test-guest-files)
 
     # An APK's baseline profile as its install's .dm (android/apk_profile.h):
     # zip archives, ART's profile versions 010 and 015 against layouts
