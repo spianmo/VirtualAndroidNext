@@ -13,6 +13,15 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(VAN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
+# Compile options of every target built with -fsanitize=address. GCC before 15
+# never gives a frame of ASan's fake stack back (GCC commit aac7bb773f7d), so
+# after some thousand calls every instrumented call scans a whole size class
+# (repository-asan-fake-stack); its builds go without the use-after-return
+# check, which that leak ends anyway.
+set(VAN_ASAN_COMPILE_OPTIONS
+    $<$<AND:$<COMPILE_LANG_AND_ID:C,GNU>,$<VERSION_LESS:$<C_COMPILER_VERSION>,15>>:--param=asan-use-after-return=0>
+    $<$<AND:$<COMPILE_LANG_AND_ID:CXX,GNU>,$<VERSION_LESS:$<CXX_COMPILER_VERSION>,15>>:--param=asan-use-after-return=0>)
+
 # van_target_defaults(<target> [NO_EXCEPTIONS])
 #
 # - C++20, warning-clean under -Wall -Wextra -Werror.
@@ -35,7 +44,8 @@ function(van_target_defaults target)
     endif()
     if(VAN_SANITIZE)
         target_compile_options(${target} PRIVATE
-            $<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=address,undefined -fno-sanitize-recover=all>)
+            $<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=address,undefined -fno-sanitize-recover=all>
+            ${VAN_ASAN_COMPILE_OPTIONS})
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
     endif()
 endfunction()

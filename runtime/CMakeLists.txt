@@ -216,7 +216,7 @@ if(VAN_LIBSLIRP_SOURCE)
         # alignment in every mbuf, by design; plain loads and stores, which
         # arm64 allows unaligned
         target_compile_options(van_slirp PRIVATE -fsanitize=address,undefined -fno-sanitize=alignment
-            -fno-sanitize-recover=all)
+            -fno-sanitize-recover=all ${VAN_ASAN_COMPILE_OPTIONS})
     endif()
     target_link_libraries(van_slirp PRIVATE van_slirp_glib)
     if(APPLE)

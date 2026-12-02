@@ -18,6 +18,14 @@ van_add_python_test(NAME repository-input-method-selection SUITE tooling
     SCRIPT "${PROJECT_SOURCE_DIR}/tools/lint/check_input_method.py"
     ARGS --root "${PROJECT_SOURCE_DIR}")
 
+# Sanitized builds (VAN_SANITIZE): ASan's fake stack gets the frames of
+# returning functions back (cmake/VanCompiler.cmake)
+if(VAN_SANITIZE)
+    add_executable(repository_asan_fake_stack asan_fake_stack.cc)
+    van_target_defaults(repository_asan_fake_stack)
+    van_add_test(NAME repository-asan-fake-stack SUITE unit COMMAND repository_asan_fake_stack)
+endif()
+
 # tools/dev/dgx --sync into a local mirror through a stub ssh (skipped, 77,
 # without git or rsync)
 van_add_python_test(NAME tools-dgx-sync SUITE tooling
