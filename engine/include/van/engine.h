@@ -470,7 +470,7 @@ void van_engine_unregister_precompiled(van_engine* e, uint64_t handle);
  * the bindings; a vCPU running a killed binding's code leaves it at its next
  * poll. van_run_step() never enters unit code.
  */
-#define VAN_UNIT_ABI_VERSION 2u  /* 2: the page memo below the TLB arrays */
+#define VAN_UNIT_ABI_VERSION 3u  /* 2: the page memo below the TLB arrays; 3: hot and cold code, 32-bit entries */
 
 /* van_unit.map */
 #define VAN_UNIT_MAP_PINNED 0u  /* the v1 register map: 20 guest registers in host registers */
@@ -507,9 +507,12 @@ typedef struct van_unit {
     uint64_t profile_hash;      /* van_unit_profile_hash() of the profile the code was made for */
     uint64_t index;             /* van_code_hash(page words, 1024) */
     uint8_t digest[16];         /* van_unit_digest(page) */
-    const void* code;           /* host code base: 4-byte aligned, executable */
-    uint64_t code_size;         /* bytes, at most 256 KiB */
-    const uint16_t* entries;    /* 1024 entries: word i starts at code + 4 * entries[i]; 0 = not covered */
+    const void* code;           /* hot code: 4-byte aligned, executable */
+    uint64_t code_size;         /* its bytes, at most 256 KiB */
+    const void* cold;           /* cold code, anywhere (null when cold_size is 0): 4-byte aligned, executable */
+    uint64_t cold_size;         /* its bytes, at most 256 KiB */
+    const int32_t* entries;     /* 1024 entries: word i starts at code + 4 * entries[i], inside the hot or
+                                   the cold code; 0 = not covered */
     const van_unit_link* links; /* nlinks link slots */
     const van_unit_exit* exits; /* nexits exit links */
     uint32_t nlinks;            /* at most 4096 each */

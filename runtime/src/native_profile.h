@@ -84,7 +84,7 @@ struct FrameStat {
     bool writable = false;         // sampled in a page the guest may write
     uint64_t index = 0;            // examined: van_code_hash of its words
     std::array<uint8_t, 16> digest{};
-    const uint16_t* entries = nullptr;   // Covered: the unit's entry table
+    const int32_t* entries = nullptr;    // Covered: the unit's entry table
     std::array<uint64_t, 16> hints{};    // words sampled (exit pcs: block starts)
 
     void hint(uint32_t word) { hints[word >> 6] |= uint64_t(1) << (word & 63); }

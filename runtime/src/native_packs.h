@@ -65,7 +65,7 @@ Generated generate_unit(const uint8_t page[4096], const std::vector<uint16_t>& h
 void free_units(std::vector<Generated>& units);
 
 // What a unit adds to its pack's file at most (its code, its entry table,
-// record, links and exits, and the code signature's hashes of them), and a
+// record, links, exits and relocations, and the code signature's hashes of them), and a
 // pack's fixed part at most (the Mach-O header and load commands, under
 // 16 KiB of padding of __TEXT, the 512-byte header, __LINKEDIT's tables and
 // the signature's other blobs with a CMS of the leaf and Apple's chain:
@@ -79,7 +79,8 @@ constexpr uint64_t kPackFixedBytes = uint64_t(32) << 10;
 bool make_pack(const std::vector<Generated>& units, van_pack_native_info info, const std::string& key,
                Identity* identity, int64_t now, std::vector<uint8_t>* out, uint64_t* header_offset,
                std::string* error);
-// The same of units read from loaded packs (a compaction)
+// The same of units read from loaded packs (a compaction); the code goes in
+// the order given, hottest first
 bool make_pack(const std::vector<van_pack_unit>& units, van_pack_native_info info, const std::string& key,
                Identity* identity, int64_t now, std::vector<uint8_t>* out, uint64_t* header_offset,
                std::string* error);

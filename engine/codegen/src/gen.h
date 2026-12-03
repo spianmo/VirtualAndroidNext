@@ -57,13 +57,16 @@ struct Insn {
     bool reached = false;   // descent reached it
     bool covered = false;   // the unit implements it (entries[i] != 0)
     bool start = false;     // a basic block starts here
-    bool hint = false;      // an entry hint (profiled block start)
+    bool hint = false;      // a descent start: an entry hint or a landing pad
+    bool profiled = false;  // an entry hint (a block start the profile saw)
+    bool rare = false;      // in a basic block the profile does not show running: the cold part
     int32_t target = 0;     // direct branch target, byte offset from the page start
     uint16_t charge = 0;    // block start: guest instructions of its basic block
 };
 
-// Emits out of line (in the cold section) for its lifetime; safe while the
-// cold section is current (the code before it never falls into it).
+// Emits out of line (in the stubs, kCold) for its lifetime; safe while the
+// stubs are current (the code before it never falls into it), and from
+// either guest stream (it returns to the stream it found).
 struct ColdScope {
     Asm& a;
     Asm::Sec s;
@@ -141,6 +144,8 @@ struct Gen {
     van_codegen_stats st{};
 
     bool pinned() const { return map == VAN_UNIT_MAP_PINNED; }
+    // The stream guest word w is lowered into.
+    Asm::Sec sec(uint32_t w) const { return in[w].rare ? Asm::kRare : Asm::kHot; }
     // Host register holding guest register g (0-30, 31 = SP), or kNoReg.
     uint32_t hreg(uint32_t g) const { return host[g]; }
     int32_t off_of(uint32_t word) const { return int32_t(word * 4); }
@@ -240,6 +245,10 @@ void v_reload(Gen& g);
 
 // Descent (descent.cc): classifies every word reached from the hints.
 void descend(Gen& g, const uint16_t* hints, size_t nhints);
+// Which basic blocks are rare (Insn::rare): with VAN_CODEGEN_F_EVERY_START
+// those outside the straight-line extents of the hints, else those the
+// descent reaches only from landing pads; none with VAN_CODEGEN_F_NO_RARE.
+void plan_rare(Gen& g);
 
 // Memory helpers (lower_mem.cc), shared with exclusives, LSE and FP.
 struct Probe {

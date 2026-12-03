@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Native-code packs, format 1: build and read back, every refusal of the
-// reader, the header comparison, the certificate field, the C API, and (on
-// arm64 Darwin) a signed pack loaded with dlopen and read where dyld put it.
+// Native-code packs, format 2: build and read back (hot parts together, the
+// branches between a unit's parts linked again), every refusal of the
+// writer and the reader, the header comparison, the certificate field, the C
+// API, and (on arm64 Darwin) a signed pack loaded with dlopen, read where
+// dyld put it and its code run across the parts.
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -20,11 +23,13 @@ using namespace van::pack;
 
 namespace {
 
-// A synthetic unit's storage (the reader and writer never run the code)
+// A synthetic unit's storage, linked as one piece (the cold part right after
+// the hot part, as van_codegen makes it; the reader and writer run no code)
 struct TestUnit {
-    std::vector<std::uint32_t> code;
-    std::vector<std::uint16_t> entries = std::vector<std::uint16_t>(native::PAGE_WORDS, 0);
+    std::vector<std::uint32_t> code, cold;
+    std::vector<std::int32_t> entries = std::vector<std::int32_t>(native::PAGE_WORDS, 0);
     std::vector<std::uint32_t> links, exits;   // pairs
+    std::vector<std::uint32_t> relocs;
     std::uint32_t nics = 0;
     std::uint64_t index = 0;
     std::array<std::uint8_t, 16> digest{};
@@ -42,9 +47,20 @@ struct TestUnit {
         u.entries = reinterpret_cast<const std::uint8_t *>(entries.data());
         u.links = links.empty() ? nullptr : reinterpret_cast<const std::uint8_t *>(links.data());
         u.exits = exits.empty() ? nullptr : reinterpret_cast<const std::uint8_t *>(exits.data());
+        u.cold = cold.empty() ? nullptr : reinterpret_cast<const std::uint8_t *>(cold.data());
+        u.cold_size = std::uint32_t(cold.size() * 4);
+        u.nrelocs = std::uint32_t(relocs.size());
+        u.relocs = relocs.empty() ? nullptr : reinterpret_cast<const std::uint8_t *>(relocs.data());
+        u.cold_delta = std::int64_t(u.code_size);
         return u;
     }
 };
+
+// B (or BL) from word `from` to word `to`, counted from the hot part's start
+std::uint32_t branch(std::int64_t from, std::int64_t to, bool link = false)
+{
+    return (link ? 0x94000000u : 0x14000000u) | (std::uint32_t(to - from) & 0x3ffffffu);
+}
 
 TestUnit make_unit(std::uint64_t seed, std::size_t words)
 {
@@ -57,8 +73,16 @@ TestUnit make_unit(std::uint64_t seed, std::size_t words)
     for (auto &w : t.code)
         w = 0xd503201f;   // NOP
     t.code.back() = 0xd65f03c0;   // RET
+    // a cold part of half as many words: a B from the hot part to its third
+    // word and a BL from its last word back to the hot part's second
+    t.cold.assign(words / 2 + 3, 0xd503201f);
+    const std::int64_t nh = std::int64_t(words);
+    t.code[words - 2] = branch(nh - 2, nh + 2);
+    t.cold.back() = branch(nh + std::int64_t(t.cold.size()) - 1, 1, true);
+    t.relocs = {std::uint32_t(words - 2), std::uint32_t(words + t.cold.size() - 1)};
     for (std::size_t i = 0; i < 8; i++)
-        t.entries[rng() % native::PAGE_WORDS] = std::uint16_t(1 + rng() % (words - 1));
+        t.entries[rng() % native::PAGE_WORDS] = std::int32_t(1 + rng() % (words - 1));
+    t.entries[rng() % native::PAGE_WORDS] = std::int32_t(words + 1);   // a cold entry
     t.exits = {0x1000, native::EXIT_BLOCK, 0x40, native::EXIT_STEP, std::uint32_t(-8), native::EXIT_BLOCK};
     t.links = {0x1000, 0, std::uint32_t(-8), 2};
     t.nics = 3;
@@ -95,14 +119,35 @@ Bytes build_pack(const std::vector<TestUnit> &units, macho::Platform platform = 
     return out;
 }
 
+// a's words where b's would be with b's cold part placed where a's is: the
+// relocations' displacements and the cold entries moved by the distance
 bool same_unit(const native::Unit &a, const TestUnit &t)
 {
     const native::Unit b = t.view();
-    return a.index == b.index && a.digest == b.digest && a.code_size == b.code_size && a.nlinks == b.nlinks &&
-           a.nics == b.nics && a.nexits == b.nexits && std::memcmp(a.code, b.code, a.code_size) == 0 &&
-           std::memcmp(a.entries, b.entries, native::PAGE_WORDS * 2) == 0 &&
-           (!a.nlinks || std::memcmp(a.links, b.links, 8 * a.nlinks) == 0) &&
-           (!a.nexits || std::memcmp(a.exits, b.exits, 8 * a.nexits) == 0);
+    if (a.index != b.index || a.digest != b.digest || a.code_size != b.code_size || a.cold_size != b.cold_size ||
+        a.nlinks != b.nlinks || a.nics != b.nics || a.nexits != b.nexits || a.nrelocs != b.nrelocs ||
+        std::memcmp(a.relocs, b.relocs, 4 * a.nrelocs) != 0 ||
+        (a.nlinks && std::memcmp(a.links, b.links, 8 * a.nlinks) != 0) ||
+        (a.nexits && std::memcmp(a.exits, b.exits, 8 * a.nexits) != 0))
+        return false;
+    const std::int64_t moved = (a.cold_delta - b.cold_delta) / 4;
+    for (std::size_t i = 0; i < native::PAGE_WORDS; i++) {
+        const std::int32_t e = t.entries[i];
+        const std::int64_t want = e && std::uint32_t(e) >= t.code.size() ? e + moved : e;
+        if (std::int32_t(get_le32(a.entries + 4 * i)) != want)
+            return false;
+    }
+    const std::uint32_t nh = b.code_size / 4;
+    for (std::uint32_t k = 0; k < nh + b.cold_size / 4; k++) {
+        const bool rel = std::find(t.relocs.begin(), t.relocs.end(), k) != t.relocs.end();
+        std::uint32_t want = k < nh ? t.code[k] : t.cold[k - nh];
+        if (rel)
+            want = (want & 0xfc000000u) | ((want + std::uint32_t(k < nh ? moved : -moved)) & 0x3ffffffu);
+        const std::uint32_t got = k < nh ? get_le32(a.code + 4 * k) : get_le32(a.cold + 4 * (k - nh));
+        if (got != want)
+            return false;
+    }
+    return true;
 }
 
 std::vector<TestUnit> three_units()
@@ -155,7 +200,7 @@ TEST(native, build_and_read)
         CHECK_EQ(info.generator, want.generator);
         CHECK_EQ(info.fingerprint, want.fingerprint);
         CHECK(info.certificate == want.certificate);
-        CHECK_EQ(info.code_bytes, std::uint64_t(4 * (64 + 300 + 17)));
+        CHECK_EQ(info.code_bytes, std::uint64_t(4 * (64 + 300 + 17 + 35 + 153 + 11)));
         CHECK_EQ(read.size(), std::size_t(3));
         CHECK(native::compare(info, want) == native::Mismatch::None);
         // sorted by index and digest; each unit's bytes as given; code 16-byte aligned in __text
@@ -170,7 +215,15 @@ TEST(native, build_and_read)
                 found = found || same_unit(read[k], t);
             CHECK(found);
             CHECK_EQ((read[k].code - file.data()) % 16, 0);
+            CHECK_EQ((read[k].cold - file.data()) % 16, 0);
+            // every hot part before every cold part, in the order given
+            for (const native::Unit &o : read)
+                CHECK(read[k].code < o.cold);
         }
+        for (std::size_t k = 0; k + 1 < read.size(); k++)
+            for (std::size_t j = 0; j < read.size(); j++)
+                if (read[j].index == units[0].index && read[k].index == units[1].index)
+                    CHECK(read[j].code < read[k].code && read[j].cold < read[k].cold);
         // no guest byte, no fixup: the dylib imports nothing
         CHECK(img.dylibs.size() <= 1);
     }
@@ -206,8 +259,36 @@ TEST(native, build_refuses)
     TestUnit t = make_unit(5, 32);
     {
         TestUnit u = t;
-        u.entries[7] = 32;   // word offset 32 of a 32-word unit
+        u.entries[7] = 32 + 19;   // past the cold part's 19 words after the hot part's 32
         refused(u, "an entry outside its code");
+        u.entries[7] = -1;
+        refused(u, "an entry before its code");
+        u.entries[7] = 32 + 18;   // the cold part's last word
+        std::vector<native::Unit> v = {u.view()};
+        std::string why;
+        Bytes o;
+        CHECK_OK(native::build(macho::Platform::iOS, "x", make_info(), v, o, why), why);
+    }
+    {
+        TestUnit u = t;
+        u.relocs[0] = 3;   // a NOP
+        refused(u, "a relocation of no branch");
+        u.relocs = {30, 30};
+        refused(u, "relocations not increasing");
+        u.relocs = {30, 32 + 19};
+        refused(u, "a relocation past the code");
+    }
+    {
+        TestUnit u = t;
+        u.code[5] = branch(5, 9);   // inside the hot part
+        u.relocs = {5, 30, 50};
+        refused(u, "a relocation to its own part");
+    }
+    {
+        TestUnit u = t;
+        u.cold.push_back(0);
+        u.cold.resize(native::MAX_CODE / 4 + 1, 0xd503201f);
+        refused(u, "cold code over 256 KiB");
     }
     {
         TestUnit u = t;
@@ -290,7 +371,8 @@ TEST(native, read_refuses)
     const std::uint64_t image = get_le64(good.data() + h + native::H_IMAGE_SIZE);
 
     expect_refused(patched(h, 0, 1), "another magic");
-    expect_refused(patched(h + native::H_FORMAT, 2, 4), "format 2");
+    expect_refused(patched(h + native::H_FORMAT, 1, 4), "format 1");
+    expect_refused(patched(h + native::H_FORMAT, 3, 4), "format 3");
     expect_refused(patched(h + native::H_HEADER_SIZE, 256, 4), "another header size");
     expect_refused(patched(h + native::H_FLAGS, 1, 4), "flags");
     expect_refused(patched(h + native::H_HEADER_OFFSET, h + 16, 8), "a header offset of another place");
@@ -325,6 +407,13 @@ TEST(native, read_refuses)
     expect_refused(patched(r0 + native::R_NLINKS, native::MAX_SLOTS + 1, 4), "too many links");
     expect_refused(patched(r0 + native::R_NICS, native::MAX_SLOTS + 1, 4), "too many inline caches");
     expect_refused(patched(r0 + native::R_NEXITS, 0, 4), "links without exits");
+    expect_refused(patched(r0 + native::R_COLD, code + code_size, 8), "a unit's cold code past the code area");
+    expect_refused(patched(r0 + native::R_COLD, 0, 8), "cold code of a size at no place");
+    expect_refused(patched(r0 + native::R_COLD_SIZE, 0, 4), "cold code at a place of no size");
+    expect_refused(patched(r0 + native::R_COLD_SIZE, 6, 4), "cold code of half a word");
+    expect_refused(patched(r0 + native::R_NRELOCS, native::MAX_RELOCS + 1, 4), "too many relocations");
+    expect_refused(patched(r0 + native::R_NRELOCS, 3, 4), "a relocation of another word");
+    expect_refused(patched(r0 + native::R_RESERVED + 7, 1, 1), "a reserved byte");
     {
         // the first two records swapped: not sorted
         Bytes f = good;
@@ -336,8 +425,7 @@ TEST(native, read_refuses)
         Bytes f = good;
         const std::uint64_t e = get_le64(f.data() + r0 + native::R_ENTRIES);
         const std::uint32_t size = get_le32(f.data() + r0 + native::R_CODE_SIZE);
-        f[e] = std::uint8_t(size / 4);
-        f[e + 1] = std::uint8_t(size / 4 >> 8);
+        set_le32(f.data() + e, size / 4);   // where the cold part would be as one piece, not in the pack
         expect_refused(f, "an entry beyond its code");
     }
     {
@@ -371,7 +459,7 @@ TEST(native, compare_order)
     const native::Info base = make_info();
     CHECK(native::compare(base, base) == native::Mismatch::None);
     native::Info x = base;
-    x.format = 2;
+    x.format = 1;
     CHECK(native::compare(x, base) == native::Mismatch::Format);
     x = base;
     x.unit_abi = 2;
@@ -495,6 +583,11 @@ TEST(native, c_api)
         c.entries = units[k].entries.data();
         c.links = units[k].links.data();
         c.exits = units[k].exits.data();
+        c.cold = u.cold;
+        c.cold_size = u.cold_size;
+        c.nrelocs = u.nrelocs;
+        c.relocs = units[k].relocs.data();
+        c.cold_delta = u.cold_delta;
     }
     van_pack_native_info info;
     std::memset(&info, 0, sizeof(info));
@@ -523,6 +616,20 @@ TEST(native, c_api)
         const auto *p = static_cast<const std::uint8_t *>(back[k].code);
         CHECK(p >= out.data && p < out.data + out.size);
         CHECK(reinterpret_cast<const std::uint8_t *>(back[k].entries) > out.data);
+        CHECK_EQ(back[k].cold_delta, std::int64_t(static_cast<const std::uint8_t *>(back[k].cold) - p));
+    }
+    // a pack's units built again as they were read (a merge): the same units
+    {
+        van_pack_bytes again{};
+        CHECK_EQ(van_pack_native_build(VAN_PACK_PLATFORM_IOS, "@rpath/q.dylib", &info, back.data(), count, &again,
+                                       error, sizeof(error)),
+                 0);
+        native::Info ri;
+        std::vector<native::Unit> rv;
+        std::string why;
+        CHECK_OK(native::read_file(Bytes(again.data, again.data + again.size), ri, &rv, why), why);
+        CHECK_EQ(rv.size(), units.size());
+        van_pack_bytes_free(&again);
     }
     std::uint8_t sha[32];
     std::memset(sha, 0x5a, sizeof(sha));
@@ -552,7 +659,10 @@ TEST(native, loads_with_dlopen)
     std::vector<TestUnit> units;
     for (std::uint32_t k = 0; k < 4; k++) {
         TestUnit t = make_unit(100 + k, 4);
-        t.code = {0xd2800000u | (k + 1) << 5, 0xd65f03c0u, 0xd503201f, 0xd503201f};   // mov x0, #k+1; ret
+        // hot: b cold+1; nop; nop; nop. cold: nop; mov x0, #k+1; ret
+        t.code = {branch(0, 5), 0xd503201f, 0xd503201f, 0xd503201f};
+        t.cold = {0xd503201f, 0xd2800000u | (k + 1) << 5, 0xd65f03c0u};
+        t.relocs = {0};
         std::fill(t.entries.begin(), t.entries.end(), 0);
         t.entries[k] = 2;   // any valid entry
         t.links.clear();
@@ -583,7 +693,8 @@ TEST(native, loads_with_dlopen)
     CHECK_OK(native::read_loaded(dl.dli_fbase, header, info, &read, error), error);
     CHECK_EQ(read.size(), units.size());
     for (const native::Unit &u : read) {
-        // the unit whose code returns k + 1 for each original
+        CHECK(u.cold > u.code + u.code_size);   // apart: the hot parts first
+        // the unit whose code returns k + 1 for each original, through its branch to the cold part
         using Fn = std::uint64_t (*)();
         const auto fn = reinterpret_cast<Fn>(reinterpret_cast<std::uintptr_t>(u.code));
         const std::uint64_t r = fn();

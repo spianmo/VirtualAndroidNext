@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// van_codegen: the driver. Descent, then one pass that lowers every covered
-// word in page order into the hot section (entries at block starts carry the
-// block's charge; entries inside a block are cold stubs that charge the rest
-// and re-establish what the code after them assumes), cold stubs for misses,
-// exits and polls, and the unit's tables (abi.md §5-§13).
+// van_codegen: the driver. Descent, the rare blocks, then one pass that
+// lowers every covered word in page order into the hot or the rare stream
+// (entries at block starts carry the block's charge; entries inside a block
+// are stubs that charge the rest and re-establish what the code after them
+// assumes), stubs for misses, exits and polls, and the unit's tables (abi.md
+// §5-§13). The hot stream is the hot part, the rare stream and the stubs the
+// cold part.
 #include "van/codegen.h"
 
 #include <cstdio>
@@ -70,8 +72,8 @@ uint32_t Gen::ic_index(uint32_t word) {
 
 // ---- stubs ----------------------------------------------------------------------
 
-// Emits out of line: in the cold section, behind a branch over it when the
-// cold section is the current one (whatever precedes may fall through).
+// Emits out of line: in the stubs, behind a branch over it when the stubs
+// are the current stream (whatever precedes may fall through).
 ColdScope::ColdScope(Asm& x) : a(x), s(x.section()) {
     if (s == Asm::kCold) {
         over = a.label();
@@ -80,7 +82,7 @@ ColdScope::ColdScope(Asm& x) : a(x), s(x.section()) {
     a.cold();
 }
 ColdScope::~ColdScope() {
-    if (s == Asm::kHot) a.hot();
+    if (s != Asm::kCold) a.set_section(s);
     else a.bind(over);
 }
 
@@ -253,12 +255,16 @@ bool word_names_x18(uint32_t w, std::string* why) {
 using namespace van::cg;
 
 struct van_codegen_unit {
-    std::vector<uint32_t> code;
-    std::vector<uint16_t> entries;
+    std::vector<uint32_t> code;     // the hot part, then the cold part
+    uint32_t hot_part = 0;          // words of the hot part
+    std::vector<uint32_t> relocs;   // B/BL into the other part (word indexes)
+    std::vector<int32_t> entries;   // for the parts as one piece
+    std::vector<int32_t> placed;    // for the last van_codegen_describe_split()
     std::vector<van_unit_link> links;
     std::vector<van_unit_exit> exits;
     std::vector<uint8_t> state;
-    std::vector<uint16_t> hot;  // host instructions in the hot section per guest word
+    std::vector<uint8_t> cold;      // per guest word: in the cold part
+    std::vector<uint16_t> hot;  // host instructions in its part's guest code per guest word
     uint32_t nics = 0;
     uint32_t map = 0;
     uint64_t index = 0;
@@ -301,7 +307,7 @@ bool lower_all(Gen& g) {
         Insn& i = g.in[w];
         if (!i.covered) continue;
         g.cur = w;
-        g.a.hot();
+        g.a.set_section(g.sec(w));
         if (i.start) {
             block_start = w;
             g.a.bind(g.entry[w]);
@@ -347,10 +353,11 @@ bool lower_all(Gen& g) {
         }
         if (may_misalign_sp(i)) g.sp_ok = false;
         if (last && i.flow == Flow::kNext) g.a.sub_imm(true, kBudget, kBudget, charge);
-        // fall through to the next word
+        // fall through to the next word (a block start when it is in the other stream)
         if (i.flow != Flow::kJump && i.flow != Flow::kInd) {
             if (w + 1 == kWords) g.goto_target(4096, true, kWords);  // word 1023 has run: X3 at 1024
             else if (!g.in[w + 1].covered) g.a.b(g.exit_to(g.off_of(w + 1), VAN_UNIT_EXIT_STEP));
+            else if (g.sec(w + 1) != g.sec(w)) g.a.b(g.body[w + 1]);
         }
     }
     return true;
@@ -375,13 +382,13 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     int dummy;
     if (!err) err = &dummy;
     *err = 0;
-    if (map > VAN_UNIT_MAP_STATE || (flags & ~511u)) {
+    if (map > VAN_UNIT_MAP_STATE || (flags & ~2047u)) {
         *err = VAN_CODEGEN_E_ARG;
         return nullptr;
     }
     uint32_t words[kWords];
     std::memcpy(words, page, sizeof words);
-    std::vector<uint32_t> code;
+    std::vector<uint32_t> code, relocs;
     std::unique_ptr<Gen> gp;
     for (int attempt = 0; attempt < 2; ++attempt) {
         gp = std::make_unique<Gen>();
@@ -393,6 +400,7 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
         g.step_stub.assign(kWords + 1, Label{});
         g.poll_stub.assign(kWords + 1, Label{});
         descend(g, hints, nhints);
+        plan_rare(g);
         plan_merges(g);
         plan_memo(g);
         if (!g.st.covered) {
@@ -403,14 +411,16 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
             *err = VAN_CODEGEN_E_SIZE;
             return nullptr;
         }
-        if (g.a.finish(&code)) break;
+        if (g.a.finish(&code, &relocs)) break;
         if (attempt == 1) {
             *err = VAN_CODEGEN_E_SIZE;
             return nullptr;
         }
     }
     Gen& g = *gp;
-    if (code.size() * 4 > VAN_RGN_MAX_CODE || code.size() > 0xffff || g.exits.size() > VAN_RGN_MAX_SLOTS) {
+    const uint32_t hot_part = g.a.hot_part();
+    if (hot_part * 4ull > VAN_RGN_MAX_CODE || (code.size() - hot_part) * 4 > VAN_RGN_MAX_CODE ||
+        g.exits.size() > VAN_RGN_MAX_SLOTS) {
         *err = VAN_CODEGEN_E_SIZE;
         return nullptr;
     }
@@ -426,22 +436,30 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     }
     auto u = new van_codegen_unit;
     u->code = std::move(code);
+    u->hot_part = hot_part;
+    u->relocs = std::move(relocs);
     u->entries.assign(kWords, 0);
     u->state.assign(kWords, 0);
+    u->cold.assign(kWords, 0);
     u->hot.assign(kWords, 0);
-    uint32_t prev = kWords, prev_at = 0;
+    // a word's code runs from its block's charge (block start) or its body to
+    // the next covered word's of its stream
+    uint32_t prev[2] = {kWords, kWords}, prev_at[2] = {0, 0};
     for (uint32_t w = 0; w < kWords; ++w) {
         u->state[w] = g.in[w].covered ? 2 : g.in[w].reached ? 1 : 0;
         if (!g.in[w].covered) continue;
-        u->entries[w] = uint16_t(g.a.offset_of(g.entry[w]));
-        // a word's hot code runs from its block's charge (block start) or its
-        // body to the next covered word's
+        u->entries[w] = int32_t(g.a.offset_of(g.entry[w]));
+        const int k = g.in[w].rare ? 1 : 0;
+        u->cold[w] = uint8_t(k);
         const uint32_t at = g.a.offset_of(g.in[w].start ? g.entry[w] : g.body[w]);
-        if (prev < kWords) u->hot[prev] = uint16_t(at - prev_at);
-        prev = w;
-        prev_at = at;
+        if (prev[k] < kWords) u->hot[prev[k]] = uint16_t(at - prev_at[k]);
+        prev[k] = w;
+        prev_at[k] = at;
     }
-    if (prev < kWords) u->hot[prev] = uint16_t(g.a.place(Asm::kCold, 0) - prev_at);
+    const uint32_t ends[2] = {g.a.place(Asm::kHot, g.a.section_words(Asm::kHot)),
+                              g.a.place(Asm::kRare, g.a.section_words(Asm::kRare))};
+    for (int k = 0; k < 2; ++k)
+        if (prev[k] < kWords) u->hot[prev[k]] = uint16_t(ends[k] - prev_at[k]);
     u->links = g.links;
     u->exits = g.exits;
     u->nics = g.nics;
@@ -452,14 +470,53 @@ van_codegen_unit* van_codegen_generate(const void* page, const uint16_t* hints, 
     u->st.links = uint32_t(g.links.size());
     u->st.ics = g.nics;
     u->st.exits = uint32_t(g.exits.size());
-    u->st.hot_words = uint32_t(g.a.place(Asm::kCold, 0) - 1);
-    u->st.cold_words = uint32_t(u->code.size()) - 1 - u->st.hot_words;
+    u->st.hot_words = g.a.section_words(Asm::kHot);
+    u->st.cold_words = uint32_t(u->code.size()) - hot_part;
+    u->st.veneers = g.a.veneers();
     return u;
 }
 
 void van_codegen_free(van_codegen_unit* u) { delete u; }
 size_t van_codegen_code_size(const van_codegen_unit* u) { return u->code.size() * 4; }
+size_t van_codegen_hot_size(const van_codegen_unit* u) { return size_t(u->hot_part) * 4; }
 const uint32_t* van_codegen_code(const van_codegen_unit* u) { return u->code.data(); }
+const uint32_t* van_codegen_relocs(const van_codegen_unit* u, size_t* n) {
+    *n = u->relocs.size();
+    return u->relocs.data();
+}
+
+int van_codegen_place(const van_codegen_unit* u, const void* hot, const void* cold, uint32_t* hot_out,
+                      uint32_t* cold_out) {
+    const int64_t h = int64_t(reinterpret_cast<uintptr_t>(hot)), c = int64_t(reinterpret_cast<uintptr_t>(cold));
+    if ((h | c) & 3) return -1;
+    const uint32_t nh = u->hot_part, nc = uint32_t(u->code.size()) - nh;
+    std::memcpy(hot_out, u->code.data(), size_t(nh) * 4);
+    if (nc) std::memcpy(cold_out, u->code.data() + nh, size_t(nc) * 4);
+    // each relocation is a B or BL whose displacement, as made, is for the
+    // parts as one piece (the cold part at hot + 4 * nh)
+    const int64_t shift = (c - h) / 4 - int64_t(nh);  // how far the cold part moved, in words
+    for (uint32_t k : u->relocs) {
+        const uint32_t w = u->code[k];
+        const int64_t d = sext(w & 0x3ffffff, 26) + (k < nh ? shift : -shift);
+        if (d < -(1 << 25) || d >= (1 << 25)) return -1;
+        (k < nh ? hot_out[k] : cold_out[k - nh]) = (w & 0xfc000000u) | (uint32_t(d) & 0x3ffffff);
+    }
+    return 0;
+}
+
+void van_codegen_describe_split(van_codegen_unit* u, const void* hot, const void* cold, van_unit* out) {
+    van_codegen_describe(u, hot, out);
+    const int64_t shift =
+        (int64_t(reinterpret_cast<uintptr_t>(cold)) - int64_t(reinterpret_cast<uintptr_t>(hot))) / 4 -
+        int64_t(u->hot_part);
+    u->placed.assign(kWords, 0);
+    for (uint32_t w = 0; w < kWords; ++w) {
+        const int32_t e = u->entries[w];
+        u->placed[w] = e && uint32_t(e) >= u->hot_part ? int32_t(e + shift) : e;
+    }
+    out->cold = u->code.size() > u->hot_part ? cold : nullptr;
+    out->entries = u->placed.data();
+}
 
 void van_codegen_describe(const van_codegen_unit* u, const void* code, van_unit* out) {
     std::memset(out, 0, sizeof *out);
@@ -469,8 +526,11 @@ void van_codegen_describe(const van_codegen_unit* u, const void* code, van_unit*
     out->profile_hash = van_unit_profile_hash();
     out->index = u->index;
     std::memcpy(out->digest, u->digest, 16);
+    // the parts as one piece: the cold part right after the hot part
     out->code = code;
-    out->code_size = u->code.size() * 4;
+    out->code_size = size_t(u->hot_part) * 4;
+    out->cold = u->code.size() > u->hot_part ? static_cast<const uint8_t*>(code) + out->code_size : nullptr;
+    out->cold_size = (u->code.size() - u->hot_part) * 4;
     out->entries = u->entries.data();
     out->links = u->links.data();
     out->exits = u->exits.data();
@@ -484,5 +544,6 @@ const van_codegen_stats* van_codegen_unit_stats(const van_codegen_unit* u) { ret
 int van_codegen_word_state(const van_codegen_unit* u, uint32_t i) { return i < kWords ? u->state[i] : 0; }
 uint32_t van_codegen_entry(const van_codegen_unit* u, uint32_t i) { return i < kWords ? u->entries[i] : 0; }
 uint32_t van_codegen_word_size(const van_codegen_unit* u, uint32_t i) { return i < kWords ? u->hot[i] : 0; }
+int van_codegen_word_cold(const van_codegen_unit* u, uint32_t i) { return i < kWords ? u->cold[i] : 0; }
 
 }  // extern "C"

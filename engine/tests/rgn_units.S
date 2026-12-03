@@ -315,7 +315,7 @@
 9:
 .endm
 
-// br Xn to a word of this page: the unit's entry table; another page or a
+// br Xn to a word of this page: the unit's entry table (32-bit, signed); another page or a
 // misaligned target: the lookup
 .macro BR_LOCAL xn, w
     POLL \w
@@ -327,7 +327,7 @@
     cbnz x17, 11f
     ldr x30, [x27, #VAN_RGN_BND_ENTRIES]
     ubfx x17, x16, #2, #10
-    ldrh w17, [x30, x17, lsl #1]
+    ldrsw x17, [x30, x17, lsl #2]
     cbz w17, 11f
     ldr x30, [x27, #VAN_RGN_BND_CODE]
     add x16, x30, x17, lsl #2

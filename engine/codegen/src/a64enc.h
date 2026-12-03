@@ -3,8 +3,14 @@
 // A64 host encoder of the native-unit generator. Every general register an
 // emitted word names comes from a Reg, and a Reg can only be made by R(),
 // which refuses host register 18 (Darwin reserves it): the refusal is
-// structural, not a check of finished code. Labels and two sections (hot code
-// in guest order, cold stubs after it) are resolved by finish().
+// structural, not a check of finished code. Labels and three streams (hot
+// guest code, rare guest code, cold stubs) are resolved by finish(), which
+// lays them out as two parts that may be placed apart: the hot part (a
+// header word, the hot code, its island) and the cold part (the rare code,
+// the stubs, its island). A conditional branch or TBZ from one part to the
+// other goes through a veneer (`b target`) in its own part's island, so the
+// only branches between the parts are B and BL (+-128 MiB), listed as
+// relocations.
 #pragma once
 
 #include <cstdint>
@@ -59,11 +65,16 @@ struct Label {
 
 class Asm {
 public:
-    enum Sec : uint8_t { kHot, kCold };
+    // kHot: guest code the profile shows running; kRare: guest code it does
+    // not; kCold: stubs (misses, exits, polls, slow paths). kHot is the hot
+    // part, kRare and kCold the cold part.
+    enum Sec : uint8_t { kHot, kCold, kRare };
 
     Asm();
     void hot() { sec_ = kHot; }
     void cold() { sec_ = kCold; }
+    void rare() { sec_ = kRare; }
+    void set_section(Sec s) { sec_ = s; }
     Sec section() const { return sec_; }
 
     Label label();
@@ -152,16 +163,30 @@ public:
     void brk(uint32_t imm16) { word(0xD4200000u | ((imm16 & 0xffff) << 5)); }
     void nop() { word(0xD503201Fu); }
 
-    // Lays the code out (header word, hot, cold) and resolves labels; false
-    // when a branch is out of range. Offsets are in words from the start.
-    bool finish(std::vector<uint32_t>* out);
+    // Lays the code out contiguously, the hot part then the cold part
+    // (header word, hot code, hot island; rare code, stubs, cold island), and
+    // resolves labels for that layout. relocs: the word offsets of the B and
+    // BL whose target lies in the other part. False when a branch is out of
+    // range (or an ADR would cross the parts). Offsets are in words from the
+    // start.
+    bool finish(std::vector<uint32_t>* out, std::vector<uint32_t>* relocs);
     uint32_t offset_of(Label l) const;  // valid after finish
-    // Word offset in the finished code of position pos of section s.
-    uint32_t place(Sec s, uint32_t pos) const { return (s == kHot ? 1 : 1 + uint32_t(hot_.size())) + pos; }
-    uint32_t words() const { return uint32_t(1 + hot_.size() + cold_.size()); }
+    // Word offset in the finished code of position pos of section s (after finish).
+    uint32_t place(Sec s, uint32_t pos) const {
+        switch (s) {
+        case kHot: return 1 + pos;
+        case kRare: return hot_part_ + pos;
+        default: return hot_part_ + uint32_t(rare_.size()) + pos;
+        }
+    }
+    // Words of the hot part (header, hot code, its island), after finish.
+    uint32_t hot_part() const { return hot_part_; }
+    // Veneers in the two islands, after finish.
+    uint32_t veneers() const { return veneers_; }
+    uint32_t section_words(Sec s) const { return uint32_t(s == kHot ? hot_.size() : s == kRare ? rare_.size() : cold_.size()); }
 
 private:
-    static constexpr uint8_t kNone = 2;
+    static constexpr uint8_t kNone = 3;
     enum FixKind : uint8_t { kB26, kB19, kB14, kAdr };
     struct LabelPos {
         uint8_t sec = kNone;
@@ -173,14 +198,15 @@ private:
         uint32_t pos;
         uint32_t label;
     };
-    std::vector<uint32_t>& cur() { return sec_ == kHot ? hot_ : cold_; }
-    const std::vector<uint32_t>& cur() const { return sec_ == kHot ? hot_ : cold_; }
+    std::vector<uint32_t>& cur() { return sec_ == kHot ? hot_ : sec_ == kRare ? rare_ : cold_; }
+    const std::vector<uint32_t>& cur() const { return sec_ == kHot ? hot_ : sec_ == kRare ? rare_ : cold_; }
     void fix(FixKind k, Label l, uint32_t w);
 
     Sec sec_ = kHot;
-    std::vector<uint32_t> hot_, cold_;
+    std::vector<uint32_t> hot_, cold_, rare_;
     std::vector<LabelPos> labels_;
     std::vector<Fix> fixes_;
+    uint32_t hot_part_ = 0, veneers_ = 0;
 };
 
 // Sysreg numbers (o0:op1:CRn:CRm:op2) the generator uses.

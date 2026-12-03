@@ -3,8 +3,9 @@
 // The Mac and Linux units tier (development and measurement; abi.md §18):
 // reads a page-set file (engine/codegen/README.md, "Page sets"), generates a
 // unit for every page with the given register map, places the code in one
-// executable arena and registers the units with the engine. Never built for
-// iOS (jit_memory.cc refuses it).
+// executable arena (every unit's hot part in the file's order, then their
+// cold parts, in segments that B and BL span) and registers the units with
+// the engine. Never built for iOS (jit_memory.cc refuses it).
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -57,6 +58,11 @@ bool read_all(const char* path, std::vector<uint8_t>* out) {
     return got == out->size();
 }
 
+// A segment's hot and cold parts together stay within B/BL's +-128 MiB.
+constexpr size_t kSegment = size_t(120) << 20;
+
+size_t align16(size_t n) { return (n + 15) & ~size_t(15); }
+
 template <typename T>
 T get(const uint8_t* p) {
     T v;
@@ -99,13 +105,14 @@ van_codegen_tier* van_codegen_tier_load(van_engine* e, const char* path, uint32_
             continue;
         }
         int gerr = 0;
-        van_codegen_unit* u = van_codegen_generate(page, hints.data(), hints.size(), map, 0, &gerr);
+        van_codegen_unit* u =
+            van_codegen_generate(page, hints.data(), hints.size(), map, VAN_CODEGEN_F_EVERY_START, &gerr);
         if (!u) {
             if (gerr != VAN_CODEGEN_E_EMPTY) t->info.failed++;
             continue;
         }
         t->units.push_back(u);
-        code_bytes += (van_codegen_code_size(u) + 15) & ~size_t(15);
+        code_bytes += align16(van_codegen_hot_size(u)) + align16(van_codegen_code_size(u) - van_codegen_hot_size(u));
         t->info.covered_words += van_codegen_unit_stats(u)->covered;
     }
     if (t->info.pages != npages) {
@@ -121,14 +128,42 @@ van_codegen_tier* van_codegen_tier_load(van_engine* e, const char* path, uint32_
             delete t;
             return nullptr;
         }
-        for (size_t k = 0; k < t->units.size(); ++k) {
-            void* c = van_jit_arena_place(t->arena, van_codegen_code(t->units[k]), van_codegen_code_size(t->units[k]));
-            if (!c) {
+        // segments of units in the file's order: their hot parts, then their cold parts
+        std::vector<void*> hot(t->units.size()), cold(t->units.size());
+        std::vector<uint32_t> hw, cw;
+        for (size_t first = 0; first < t->units.size();) {
+            size_t end = first, bytes = 0;
+            while (end < t->units.size()) {
+                const size_t n = align16(van_codegen_code_size(t->units[end])) + 16;
+                if (end > first && bytes + n > kSegment) break;
+                bytes += n;
+                ++end;
+            }
+            bool ok = true;
+            for (size_t k = first; k < end && ok; ++k)
+                ok = (hot[k] = van_jit_arena_reserve(t->arena, van_codegen_hot_size(t->units[k]))) != nullptr;
+            for (size_t k = first; k < end && ok; ++k) {
+                const size_t n = van_codegen_code_size(t->units[k]) - van_codegen_hot_size(t->units[k]);
+                cold[k] = n ? van_jit_arena_reserve(t->arena, n) : hot[k];
+                ok = cold[k] != nullptr;
+            }
+            for (size_t k = first; k < end && ok; ++k) {
+                van_codegen_unit* u = t->units[k];
+                const size_t nh = van_codegen_hot_size(u), nc = van_codegen_code_size(u) - nh;
+                hw.resize(nh / 4);
+                cw.resize(nc / 4 + 1);
+                ok = van_codegen_place(u, hot[k], cold[k], hw.data(), cw.data()) == 0 &&
+                     van_jit_arena_write(t->arena, hot[k], hw.data(), nh) == 0 &&
+                     (!nc || van_jit_arena_write(t->arena, cold[k], cw.data(), nc) == 0);
+                van_codegen_describe_split(u, hot[k], cold[k], &descs[k]);
+                t->info.hot_bytes += nh;
+            }
+            if (!ok) {
                 say(err, errlen, "the units' arena is full");
                 delete t;
                 return nullptr;
             }
-            van_codegen_describe(t->units[k], c, &descs[k]);
+            first = end;
         }
         if (van_jit_arena_seal(t->arena) != 0) {
             say(err, errlen, "cannot make the units executable");

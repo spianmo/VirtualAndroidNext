@@ -3216,7 +3216,9 @@ tells it (`van_kernel_host_options.native`).
   a fresh copy of its frame (a torn copy is bytes no
   page has, which matches nothing; one whose bytes changed since its
   examination waits for the next) with its sampled words as hints and the
-  pinned map, every emitted word checked (`VAN_CODEGEN_F_LINT`). The
+  pinned map, every emitted word checked (`VAN_CODEGEN_F_LINT`); the pack
+  places their hot parts together, the hottest first, and their cold parts
+  after them (`pack/README.md`). The
   automatic one waits until the run has lasted 60 s, 16 candidates are
   hot, 120 s passed since the last, and the guest is idle (fewer than 150
   samples a second over the last 10 s); a backlog older than 10 minutes
@@ -3260,7 +3262,8 @@ tells it (`van_kernel_host_options.native`).
   pack is used when one of its units covers a frame the profile finds)
   are deleted and their units unregistered (their frames candidates again,
   their samples no longer covered). More than 8 loaded packs are merged
-  into one (their units copied, signed again; the next run loads it); the
+  into one (their units copied, each pack's in its code's order, signed again;
+  the next run loads it); the
   free disk is checked before the merged pack is built and signed, and a
   merge that failed waits 10 minutes (a new identity ends the wait).
 - Fallback: no identity, an identity that cannot be read or has expired,

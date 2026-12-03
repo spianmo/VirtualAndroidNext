@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Native-code packs, format 1 (native.h; README.md, "Native-code packs").
+// Native-code packs, format 2 (native.h; README.md, "Native-code packs").
 #include "native.h"
 
 #include <algorithm>
@@ -11,9 +11,10 @@ namespace van::pack::native {
 
 namespace {
 
-constexpr std::size_t ENTRIES_SIZE = PAGE_WORDS * 2;
+constexpr std::size_t ENTRIES_SIZE = PAGE_WORDS * 4;
 
-std::uint16_t le16(const std::uint8_t *p) { return std::uint16_t(p[0] | p[1] << 8); }
+std::int64_t sext26(std::uint32_t w) { return std::int64_t(std::int32_t(w << 6) >> 6); }
+bool is_b_or_bl(std::uint32_t w) { return (w & 0x7c000000u) == 0x14000000u; }
 
 // [off, off + len) inside [lo, hi), without overflow
 bool inside(std::uint64_t off, std::uint64_t len, std::uint64_t lo, std::uint64_t hi)
@@ -47,7 +48,33 @@ bool less(const Unit &a, const Unit &b)
     return a.digest < b.digest;
 }
 
-std::size_t tables_size(const Unit &u) { return ENTRIES_SIZE + 8 * std::size_t(u.nlinks) + 8 * std::size_t(u.nexits); }
+std::size_t tables_size(const Unit &u)
+{
+    return ENTRIES_SIZE + 8 * std::size_t(u.nlinks) + 8 * std::size_t(u.nexits) + 4 * std::size_t(u.nrelocs);
+}
+
+// Where entry e of u starts: in the hot part (0) or the cold part (1) at *off
+// bytes; -1 outside both.
+int entry_part(const Unit &u, std::int32_t e, std::uint64_t *off)
+{
+    const std::int64_t at = 4 * std::int64_t(e);
+    if (e > 0 && std::uint64_t(at) < u.code_size) {
+        *off = std::uint64_t(at);
+        return 0;
+    }
+    const std::int64_t c = at - u.cold_delta;
+    if (u.cold_size && c >= 0 && std::uint64_t(c) < u.cold_size) {
+        *off = std::uint64_t(c);
+        return 1;
+    }
+    return -1;
+}
+
+std::uint32_t word_of(const Unit &u, std::uint32_t k)
+{
+    const std::uint32_t nh = u.code_size / 4;
+    return k < nh ? get_le32(u.code + 4 * std::size_t(k)) : get_le32(u.cold + 4 * std::size_t(k - nh));
+}
 
 } // namespace
 
@@ -55,6 +82,15 @@ bool check_unit(const Unit &u, std::string &error)
 {
     if (!u.code || !u.code_size || u.code_size % 4 || u.code_size > MAX_CODE) {
         error = "a unit's code is empty, not whole words or larger than 256 KiB";
+        return false;
+    }
+    if (u.cold_size % 4 || u.cold_size > MAX_CODE || (!u.cold) != (u.cold_size == 0) || u.cold_delta % 4 ||
+        (u.cold_size && u.cold_delta < std::int64_t(u.code_size) && u.cold_delta + std::int64_t(u.cold_size) > 0)) {
+        error = "a unit's cold code is not whole words, larger than 256 KiB or linked over its hot code";
+        return false;
+    }
+    if (u.nrelocs > MAX_RELOCS || (u.nrelocs && !u.relocs)) {
+        error = "a unit has too many relocations";
         return false;
     }
     if (u.nlinks > MAX_SLOTS || u.nics > MAX_SLOTS || u.nexits > MAX_SLOTS) {
@@ -67,14 +103,33 @@ bool check_unit(const Unit &u, std::string &error)
     }
     bool any = false;
     for (std::size_t i = 0; i < PAGE_WORDS; i++) {
-        const std::uint32_t e = le16(u.entries + 2 * i);
+        const std::int32_t e = std::int32_t(get_le32(u.entries + 4 * i));
         if (!e)
             continue;
-        if (std::uint64_t(e) * 4 >= u.code_size) {
+        std::uint64_t off = 0;
+        if (entry_part(u, e, &off) < 0) {
             error = "a unit's entry lies outside its code";
             return false;
         }
         any = true;
+    }
+    // each relocation: a B or BL whose target lies in the other part
+    const std::uint32_t nh = u.code_size / 4, words = nh + u.cold_size / 4;
+    for (std::uint32_t k = 0, last = 0; k < u.nrelocs; k++) {
+        const std::uint32_t r = get_le32(u.relocs + 4 * std::size_t(k));
+        if (r >= words || (k && r <= last) || !is_b_or_bl(word_of(u, r))) {
+            error = "a unit's relocation names no branch of its code";
+            return false;
+        }
+        last = r;
+        const std::int64_t from = r < nh ? std::int64_t(r) : u.cold_delta / 4 + std::int64_t(r - nh);
+        const std::int64_t to = 4 * (from + sext26(word_of(u, r)));
+        const bool to_cold = to - u.cold_delta >= 0 && to - u.cold_delta < std::int64_t(u.cold_size);
+        const bool to_hot = to >= 0 && to < std::int64_t(u.code_size);
+        if (r < nh ? !to_cold : !to_hot) {
+            error = "a unit's relocation does not lead into its other part";
+            return false;
+        }
     }
     if (!any) {
         error = "a unit has no entry";
@@ -130,13 +185,53 @@ bool build(macho::Platform platform, const std::string &install_name, const Info
     spec.sdk = macho::version(26, 1);
     spec.install_name = install_name;
     spec.exports = {{EXPORT, true, 0}};
-    std::vector<std::uint64_t> code_at(units.size());
-    for (std::size_t k : order) {
-        pad_to(spec.text, 16);
-        code_at[k] = spec.text.size();
-        put_bytes(spec.text, units[k].code, units[k].code_size);
+    // the code in segments of units in the given order: their hot parts, then
+    // their cold parts, the branches between a unit's parts linked again
+    std::vector<std::uint64_t> code_at(units.size()), cold_at(units.size());
+    for (std::size_t first = 0; first < units.size();) {
+        std::size_t end = first;
+        std::uint64_t bytes = 0;
+        while (end < units.size()) {
+            const std::uint64_t n = align_up(units[end].code_size, 16) + align_up(units[end].cold_size, 16);
+            if (end > first && bytes + n > SEGMENT)
+                break;
+            bytes += n;
+            end++;
+        }
+        for (std::size_t k = first; k < end; k++) {
+            pad_to(spec.text, 16);
+            code_at[k] = spec.text.size();
+            put_bytes(spec.text, units[k].code, units[k].code_size);
+        }
+        for (std::size_t k = first; k < end; k++) {
+            pad_to(spec.text, 16);
+            cold_at[k] = units[k].cold_size ? spec.text.size() : 0;
+            if (units[k].cold_size)
+                put_bytes(spec.text, units[k].cold, units[k].cold_size);
+        }
+        first = end;
     }
     pad_to(spec.text, 16);
+    std::vector<std::int64_t> moved(units.size(), 0);  // words the cold part moved by, against the hot part
+    for (std::size_t k = 0; k < units.size(); k++) {
+        const Unit &u = units[k];
+        if (!u.cold_size)
+            continue;
+        const std::int64_t delta = std::int64_t(cold_at[k]) - std::int64_t(code_at[k]);
+        moved[k] = (delta - u.cold_delta) / 4;
+        const std::uint32_t nh = u.code_size / 4;
+        for (std::uint32_t j = 0; j < u.nrelocs; j++) {
+            const std::uint32_t r = get_le32(u.relocs + 4 * std::size_t(j));
+            const std::uint64_t at = r < nh ? code_at[k] + 4 * std::uint64_t(r) : cold_at[k] + 4 * std::uint64_t(r - nh);
+            const std::uint32_t w = get_le32(spec.text.data() + at);
+            const std::int64_t d = sext26(w) + (r < nh ? moved[k] : -moved[k]);
+            if (d < -(std::int64_t(1) << 25) || d >= (std::int64_t(1) << 25)) {
+                error = "pack: a branch between a unit's parts does not reach";
+                return false;
+            }
+            set_le32(spec.text.data() + at, (w & 0xfc000000u) | (std::uint32_t(d) & 0x3ffffffu));
+        }
+    }
     std::size_t tables = 0;
     for (const Unit &u : units)
         tables += align_up(tables_size(u), 8);
@@ -190,8 +285,18 @@ bool build(macho::Platform platform, const std::string &install_name, const Info
         set_le32(r + R_NLINKS, u.nlinks);
         set_le32(r + R_NICS, u.nics);
         set_le32(r + R_NEXITS, u.nexits);
+        set_le64(r + R_COLD, u.cold_size ? layout.text_addr + cold_at[order[n]] : 0);
+        set_le32(r + R_COLD_SIZE, u.cold_size);
+        set_le32(r + R_NRELOCS, u.nrelocs);
         set_le64(r + R_ENTRIES, header_at + t);
-        std::memcpy(h + t, u.entries, ENTRIES_SIZE);
+        for (std::size_t i = 0; i < PAGE_WORDS; i++) {
+            // a cold entry moves with the cold part
+            std::int32_t e = std::int32_t(get_le32(u.entries + 4 * i));
+            std::uint64_t off = 0;
+            if (e && entry_part(u, e, &off) == 1)
+                e = std::int32_t(e + moved[order[n]]);
+            set_le32(h + t + 4 * i, std::uint32_t(e));
+        }
         t += ENTRIES_SIZE;
         set_le64(r + R_TABLES, header_at + t);
         if (u.nlinks)
@@ -200,6 +305,9 @@ bool build(macho::Platform platform, const std::string &install_name, const Info
         if (u.nexits)
             std::memcpy(h + t, u.exits, 8 * std::size_t(u.nexits));
         t += 8 * std::size_t(u.nexits);
+        if (u.nrelocs)
+            std::memcpy(h + t, u.relocs, 4 * std::size_t(u.nrelocs));
+        t += 4 * std::size_t(u.nrelocs);
         t = align_up(t, 8);
     }
     macho::DylibLayout final_layout;
@@ -283,17 +391,26 @@ bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offse
         Unit u;
         u.index = get_le64(r + R_INDEX);
         std::memcpy(u.digest.data(), r + R_DIGEST, 16);
-        const std::uint64_t c = get_le64(r + R_CODE), e = get_le64(r + R_ENTRIES), t = get_le64(r + R_TABLES);
+        const std::uint64_t c = get_le64(r + R_CODE), e = get_le64(r + R_ENTRIES), t = get_le64(r + R_TABLES),
+                            cold = get_le64(r + R_COLD);
         u.code_size = get_le32(r + R_CODE_SIZE);
         u.nlinks = get_le32(r + R_NLINKS);
         u.nics = get_le32(r + R_NICS);
         u.nexits = get_le32(r + R_NEXITS);
-        if (c % 4 || !inside(c, u.code_size, code, code + code_size)) {
+        u.cold_size = get_le32(r + R_COLD_SIZE);
+        u.nrelocs = get_le32(r + R_NRELOCS);
+        bool zero = true;
+        for (std::size_t k = R_RESERVED; k < RECORD_SIZE; k++)
+            zero = zero && r[k] == 0;
+        if (c % 4 || !inside(c, u.code_size, code, code + code_size) || cold % 4 || (!cold) != (u.cold_size == 0) ||
+            (cold && !inside(cold, u.cold_size, code, code + code_size)) || !zero) {
             error = "pack: unit " + std::to_string(n) + "'s code lies outside the code";
             return false;
         }
-        if (u.nlinks > MAX_SLOTS || u.nexits > MAX_SLOTS || e % 2 || !inside(e, ENTRIES_SIZE, tables, tables + tables_size) ||
-            t % 4 || !inside(t, 8 * std::uint64_t(u.nlinks) + 8 * std::uint64_t(u.nexits), tables, tables + tables_size)) {
+        if (u.nlinks > MAX_SLOTS || u.nexits > MAX_SLOTS || u.nrelocs > MAX_RELOCS || e % 4 ||
+            !inside(e, ENTRIES_SIZE, tables, tables + tables_size) || t % 4 ||
+            !inside(t, 8 * std::uint64_t(u.nlinks) + 8 * std::uint64_t(u.nexits) + 4 * std::uint64_t(u.nrelocs), tables,
+                    tables + tables_size)) {
             error = "pack: unit " + std::to_string(n) + "'s tables lie outside the tables";
             return false;
         }
@@ -301,6 +418,9 @@ bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offse
         u.entries = base + e;
         u.links = u.nlinks ? base + t : nullptr;
         u.exits = u.nexits ? base + t + 8 * std::uint64_t(u.nlinks) : nullptr;
+        u.relocs = u.nrelocs ? base + t + 8 * std::uint64_t(u.nlinks) + 8 * std::uint64_t(u.nexits) : nullptr;
+        u.cold = cold ? base + cold : nullptr;
+        u.cold_delta = cold ? std::int64_t(cold) - std::int64_t(c) : 0;
         if (!check_unit(u, error)) {
             error = "pack: unit " + std::to_string(n) + ": " + error;
             return false;
@@ -309,7 +429,7 @@ bool read(const std::uint8_t *base, std::size_t size, std::uint64_t header_offse
             error = "pack: the units are not sorted by index and digest";
             return false;
         }
-        info.code_bytes += u.code_size;
+        info.code_bytes += std::uint64_t(u.code_size) + u.cold_size;
         view.push_back(u);
     }
     if (units)

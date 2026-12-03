@@ -134,7 +134,7 @@ bool logged(const std::vector<std::string>& lines, const std::string& part)
 std::vector<uint8_t> synthetic_pack(const van_pack_native_info& info, uint64_t index)
 {
     static uint32_t code[4] = {0xd503201f, 0xd503201f, 0xd65f03c0, 0xd503201f};
-    static uint16_t entries[1024] = {};
+    static int32_t entries[1024] = {};
     entries[0] = 1;
     van_pack_unit u{};
     u.index = index;
@@ -189,7 +189,7 @@ TEST(profile_counts_hints_and_changes)
     p.backlog(2, &n, &s);
     CHECK(n == 1 && s == 6);
     // a covered frame's samples count where its unit has an entry
-    static uint16_t entries[1024] = {};
+    static int32_t entries[1024] = {};
     entries[7] = 1;
     fa->state = FrameState::Covered;
     fa->entries = entries;

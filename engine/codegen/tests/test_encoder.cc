@@ -100,8 +100,8 @@ void run_encoder_tests() {
         a.isb();
         a.ldr_q(VReg{3}, kState, 0x230);
         a.str_q(VReg{3}, kState, 0x230);
-        std::vector<uint32_t> w;
-        CHECK(a.finish(&w));
+        std::vector<uint32_t> w, r;
+        CHECK(a.finish(&w, &r));
         size_t k = 1;
         CHECK(is(w[k], van::F_ADD_imm) && field(w[k], "rd") == 1 && field(w[k], "rn") == 2 && field(w[k], "imm12") == 5);
         ++k;
@@ -183,12 +183,13 @@ void run_encoder_tests() {
         a.adr(kS17, fwd);
         a.bl(far);
         a.bind(fwd);
+        a.nop();
         a.cold();
         a.bind(far);
         a.ret(kS30);
-        std::vector<uint32_t> w;
-        CHECK(a.finish(&w));
-        // word offsets: header 0, top 1, b 2, b.ne 3, cbz 4, cbnz 5, tbz 6, tbnz 7, adr 8, bl 9, fwd 10, far 10 (cold 0)
+        std::vector<uint32_t> w, r;
+        CHECK(a.finish(&w, &r));
+        // word offsets: header 0, top 1, b 2, b.ne 3, cbz 4, cbnz 5, tbz 6, tbnz 7, adr 8, bl 9, fwd 10, far 11 (cold 0)
         CHECK(is(w[2], van::F_B) && (w[2] & 0x3ffffff) == 8);
         CHECK(is(w[3], van::F_B_cond) && sext(bits(w[3], 23, 5), 19) == -2 && (w[3] & 15) == NE);
         CHECK(is(w[4], van::F_CBZ) && sext(bits(w[4], 23, 5), 19) == 6 && (w[4] >> 31) == 1);
@@ -196,15 +197,62 @@ void run_encoder_tests() {
         CHECK(is(w[6], van::F_TBZ) && sext(bits(w[6], 18, 5), 14) == 4 && field(w[6], "b5") == 1 && field(w[6], "b40") == 31);
         CHECK(is(w[7], van::F_TBNZ) && sext(bits(w[7], 18, 5), 14) == -6 && field(w[7], "b40") == 5);
         CHECK(is(w[8], van::F_ADR) && ((bits(w[8], 23, 5) << 2) | bits(w[8], 30, 29)) == 8);
-        CHECK(is(w[9], van::F_BL) && (w[9] & 0x3ffffff) == 1);
-        CHECK(a.offset_of(fwd) == 10 && a.offset_of(far) == 10);
+        CHECK(is(w[9], van::F_BL) && (w[9] & 0x3ffffff) == 2);
+        CHECK(a.offset_of(fwd) == 10 && a.offset_of(far) == 11);
+        CHECK(a.hot_part() == 11 && r.size() == 1 && r[0] == 9);  // the BL into the cold part
         // a TBZ out of range is reported
         Asm b;
         const Label l = b.label();
         b.tbz(kS16, 0, l);
         for (int i = 0; i < 9000; ++i) b.nop();
         b.bind(l);
-        CHECK(!b.finish(&w));
+        b.nop();
+        CHECK(!b.finish(&w, &r));
+        // a target with nothing after it in its stream is refused
+        Asm e;
+        const Label end = e.label();
+        e.b(end);
+        e.bind(end);
+        CHECK(!e.finish(&w, &r));
+    }
+    // ---- the two parts: a conditional branch or TBZ into the other part goes
+    // to a veneer in its own part's island (one per target), B and BL across
+    // are relocations; the rare stream starts the cold part ----
+    {
+        Asm a;
+        const Label back = a.label(), stub = a.label(), body = a.label();
+        a.bind(back);
+        a.cbnz(true, kS16, stub);  // 1: to the hot island's veneer
+        a.tbz(kS17, 3, stub);      // 2: the same veneer
+        a.b(body);                 // 3: B into the cold part
+        a.rare();
+        a.bind(body);
+        a.nop();                   // 5
+        a.cbz(true, kS16, back);   // 6: to the cold island's veneer
+        a.cold();
+        a.bind(stub);
+        a.b(back);                 // 7: B into the hot part
+        std::vector<uint32_t> w, r;
+        CHECK(a.finish(&w, &r));
+        // header 0, cbnz 1, tbz 2, b 3, veneer 4 | nop 5, cbz 6 | b 7 | veneer 8
+        CHECK(a.hot_part() == 5 && a.veneers() == 2 && w.size() == 9);
+        CHECK(a.offset_of(back) == 1 && a.offset_of(body) == 5 && a.offset_of(stub) == 7);
+        CHECK(is(w[1], van::F_CBNZ) && sext(bits(w[1], 23, 5), 19) == 3);
+        CHECK(is(w[2], van::F_TBZ) && sext(bits(w[2], 18, 5), 14) == 2);
+        CHECK(is(w[3], van::F_B) && sext(w[3] & 0x3ffffff, 26) == 2);
+        CHECK(is(w[4], van::F_B) && sext(w[4] & 0x3ffffff, 26) == 3);
+        CHECK(is(w[6], van::F_CBZ) && sext(bits(w[6], 23, 5), 19) == 2);
+        CHECK(is(w[7], van::F_B) && sext(w[7] & 0x3ffffff, 26) == -6);
+        CHECK(is(w[8], van::F_B) && sext(w[8] & 0x3ffffff, 26) == -7);
+        CHECK(r == std::vector<uint32_t>({3, 4, 7, 8}));
+        // an ADR of the other part is refused (nothing makes one)
+        Asm b;
+        const Label c = b.label();
+        b.adr(kS17, c);
+        b.cold();
+        b.bind(c);
+        b.nop();
+        CHECK(!b.finish(&w, &r));
     }
     // ---- logical immediates: every valid encoding round-trips ----
     {
@@ -238,15 +286,15 @@ void run_encoder_tests() {
             const uint64_t v = i < int(std::size(fixed)) ? fixed[i] : (i & 1 ? x : x & 0xffff0000ffffull);
             Asm a;
             a.mov_imm(R(5), v);
-            std::vector<uint32_t> w;
-            CHECK(a.finish(&w));
+            std::vector<uint32_t> w, r;
+            CHECK(a.finish(&w, &r));
             w.erase(w.begin());
             CHECK(w.size() <= 4);
             CHECK_EQ(interpret(w, 5, 0), v);
             const int64_t imm = int64_t(x >> (i % 50));
             Asm b;
             b.add_any(R(5), R(1), (i & 2) ? -imm : imm, R(6));
-            CHECK(b.finish(&w));
+            CHECK(b.finish(&w, &r));
             w.erase(w.begin());
             CHECK_EQ(interpret(w, 5, 0x1000), 0x1000 + uint64_t((i & 2) ? -imm : imm));
         }

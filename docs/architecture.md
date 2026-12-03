@@ -556,12 +556,14 @@ CPU reads of GPU buffers (`screencap`) work.
   the renewal check needs (`pack/README.md`).
 - Signed code is immutable: everything that depends on where a pack lands
   or what it links to is read from data at run time.
-- Format 1 (`pack/README.md`, Native-code packs): one image's packs are
+- Format 2 (`pack/README.md`, Native-code packs): one image's packs are
   chosen by its build fingerprint; units are keyed by the page's
   `van_code_hash()` and a 128-bit digest, so a pack holds no guest byte;
   the header names the unit ABI and register map, the CPU profile, the
   generator and the signing certificate, and a pack that does not match the
   running engine, image, CPU or identity is set aside before `dlopen`.
+  A unit's code is a hot and a cold part; a pack places its units' hot
+  parts together (hottest first) and their cold parts after them.
 - The pipeline (`runtime/README.md`, Native code; `van_vm_native_*`, off by
   default): the kernel's host samples the guest pc of each vCPU's IRQ and
   budget exits to its frame (a page walk per sample, no engine change); a

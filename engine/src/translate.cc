@@ -1364,7 +1364,7 @@ Block* translate_block(van_engine* e, van_aspace* as, van_cpu* c, uint64_t pc, v
         const bool state_map = e->rgn_map.load(std::memory_order_acquire) == int(VAN_UNIT_MAP_STATE);
         t.w.push_back(gaddr(state_map ? G_rgn_enter_s : G_rgn_enter));
         t.w.push_back(reinterpret_cast<uint64_t>(static_cast<const uint8_t*>(unit->u.code) +
-                                                 4 * size_t(unit->u.entries[word0])));
+                                                 4 * ptrdiff_t(unit->u.entries[word0])));
         rgn_word = uint32_t(t.w.size());
         t.w.push_back(0);  // the binding
         t.w.push_back(t.idx);

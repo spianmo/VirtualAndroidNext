@@ -163,10 +163,10 @@ const UnitSpec kUnitC{rgnu_c, rgnu_c_end, rgnu_c_tab, 6, {}, {}, 0};
 const UnitSpec kUnitS{rgnu_s, rgnu_s_end, rgnu_s_tab, 12, {}, {{28, VAN_UNIT_EXIT_STEP}}, 0};
 
 // A van_unit for the page bytes at page (entries in the caller's storage).
-van_unit make_unit(const UnitSpec& s, const uint8_t* page, uint32_t map, uint16_t* entries) {
-    std::memset(entries, 0, 1024 * sizeof(uint16_t));
+van_unit make_unit(const UnitSpec& s, const uint8_t* page, uint32_t map, int32_t* entries) {
+    std::memset(entries, 0, 1024 * sizeof(int32_t));
     for (uint32_t i = 0; i < s.nwords; ++i)
-        if (s.tab[i]) entries[i] = uint16_t((s.tab[i] - reinterpret_cast<uint64_t>(s.code)) / 4);
+        if (s.tab[i]) entries[i] = int32_t((s.tab[i] - reinterpret_cast<uint64_t>(s.code)) / 4);
     van_unit u{};
     u.abi = VAN_UNIT_ABI_VERSION;
     u.map = map;
@@ -191,7 +191,7 @@ van_unit make_unit(const UnitSpec& s, const uint8_t* page, uint32_t map, uint16_
 struct World {
     testenv::Guest g;
     uint64_t handle = 0;
-    uint16_t ent[4][1024];
+    int32_t ent[4][1024];
     uint32_t map;
 
     World(bool units, uint32_t m = VAN_UNIT_MAP_PINNED, const van_engine_config* cfg = nullptr) : g(cfg), map(m) {
@@ -560,7 +560,7 @@ TEST(rgn_state_map) {
     CHECK_EQ(s.rgn_enters, 2u);  // and after w7's exit block
     CHECK_EQ(s.rgn_exits, 1u);
     // a unit of the other map is refused once the map is fixed
-    uint16_t ent[1024];
+    int32_t ent[1024];
     van_unit a = make_unit(kUnitA, u.g.host(kA), VAN_UNIT_MAP_PINNED, ent);
     uint64_t h = 0;
     CHECK_EQ(van_engine_register_units(u.g.e, &a, 1, &h), uint64_t(VAN_UNIT_E_ABI));
@@ -655,7 +655,7 @@ TEST(rgn_kills) {
 // An index equal to the page's with another digest matches nothing.
 TEST(rgn_digest_mismatch) {
     World r(false), u(false);
-    uint16_t ent[1024];
+    int32_t ent[1024];
     van_unit a = make_unit(kUnitA, u.g.host(kA), VAN_UNIT_MAP_PINNED, ent);
     a.digest[3] ^= 0x40;
     uint64_t h = 0;

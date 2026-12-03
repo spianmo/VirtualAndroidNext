@@ -43,6 +43,7 @@
 
 #include "unit_classes.h"
 #include "van/codegen.h"
+#include "split_place.h"
 #include "vclobber.h"
 
 namespace {
@@ -348,7 +349,9 @@ void gen_pageend(Gen& g, int n) {
 bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& t) {
     const uint64_t code = reinterpret_cast<uint64_t>(g_code);
     std::vector<van_unit> descs;
-    g.arena = van_jit_arena_create(1 << 20);
+    // every unit's parts placed apart (split_place.h), the cold part first for every other page
+    const size_t npages = size_t(((end_pc & ~0xfffull) - (seq_pc & ~0xfffull)) / 4096 + 1);
+    g.arena = van_jit_arena_create(van::cg::test::split_arena_bytes(npages, VAN_RGN_MAX_CODE * 2));
     if (!g.arena) return false;
     for (uint64_t page = seq_pc & ~0xfffull; page <= (end_pc & ~0xfffull); page += 4096) {
         const uint16_t hint = page == (seq_pc & ~0xfffull) ? uint16_t((seq_pc & 0xfff) / 4) : 0;
@@ -367,18 +370,18 @@ bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& 
         t.reached += s->reached;
         t.hot += s->hot_words;
         t.cold += s->cold_words;
-        void* at = van_jit_arena_place(g.arena, van_codegen_code(u), van_codegen_code_size(u));
-        if (!at) return false;
+        van_unit d;
+        if (!van::cg::test::place_apart(g.arena, u, (page >> 12) & 1, &d)) return false;
+        const void* at = d.code;
         if (g_dump) {  // VAN_UNIT_DUMP: the unit's words and entries (for .local tools)
             std::fprintf(stderr, "unit va %" PRIx64 " at %p (%zu words)\n", page, at, van_codegen_code_size(u) / 4);
             const uint32_t* w = van_codegen_code(u);
             for (size_t k = 0; k < van_codegen_code_size(u) / 4; ++k)
-                std::fprintf(stderr, "  %p: %08x\n", static_cast<void*>(static_cast<uint8_t*>(at) + 4 * k), w[k]);
+                std::fprintf(stderr, "  %p: %08x\n", static_cast<const void*>(static_cast<const uint8_t*>(at) + 4 * k), w[k]);
+            std::fprintf(stderr, "  hot part %zu bytes, cold part at %p\n", van_codegen_hot_size(u), d.cold);
             for (uint32_t i = 0; i < 1024; ++i)
                 if (van_codegen_entry(u, i)) std::fprintf(stderr, "  entry word %u -> %u\n", i, van_codegen_entry(u, i));
         }
-        van_unit d;
-        van_codegen_describe(u, at, &d);
         descs.push_back(d);
     }
     if (van_jit_arena_seal(g.arena) != 0) return false;

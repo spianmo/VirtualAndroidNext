@@ -110,9 +110,14 @@ void unit_to(const native::Unit &u, van_pack_unit &c)
     c.nlinks = u.nlinks;
     c.nics = u.nics;
     c.nexits = u.nexits;
-    c.entries = reinterpret_cast<const uint16_t *>(u.entries);
+    c.entries = reinterpret_cast<const int32_t *>(u.entries);
     c.links = reinterpret_cast<const uint32_t *>(u.links);
     c.exits = reinterpret_cast<const uint32_t *>(u.exits);
+    c.cold = u.cold;
+    c.cold_size = u.cold_size;
+    c.nrelocs = u.nrelocs;
+    c.relocs = reinterpret_cast<const uint32_t *>(u.relocs);
+    c.cold_delta = u.cold_delta;
 }
 
 int give_units(const native::Info &i, const std::vector<native::Unit> &v, van_pack_native_info *info,
@@ -346,6 +351,11 @@ int van_pack_native_build(uint32_t platform, const char *install_name, const van
         u.entries = reinterpret_cast<const std::uint8_t *>(c.entries);
         u.links = reinterpret_cast<const std::uint8_t *>(c.links);
         u.exits = reinterpret_cast<const std::uint8_t *>(c.exits);
+        u.cold = static_cast<const std::uint8_t *>(c.cold);
+        u.cold_size = c.cold_size;
+        u.nrelocs = c.nrelocs;
+        u.relocs = reinterpret_cast<const std::uint8_t *>(c.relocs);
+        u.cold_delta = c.cold_delta;
     }
     Bytes image;
     std::string why;
@@ -375,6 +385,8 @@ int van_pack_native_read_file(const uint8_t *file, size_t len, van_pack_native_i
         u.entries = moved(u.entries);
         u.links = moved(u.links);
         u.exits = moved(u.exits);
+        u.cold = moved(u.cold);
+        u.relocs = moved(u.relocs);
     }
     return give_units(i, v, info, units, capacity, count);
 }

@@ -135,6 +135,8 @@ int main() {
             EXPECT(i->pages == 2 && i->bad_pages == 1 && i->units == 1 && i->failed == 0);
             EXPECT(i->covered_words == c.size() - 1);  // all but the BRK
             EXPECT(i->code_bytes > 0);
+            // words 5-6 (after the call) are no hint: the cold part
+            EXPECT(i->hot_bytes > 0 && i->hot_bytes < i->code_bytes);
             van_stats s1{};
             const uint64_t got = run(e, &s1);
             EXPECT(got == want);

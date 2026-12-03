@@ -105,6 +105,7 @@ void lower_excl(Gen& g, const Insn& i) {
     if (hs == kNoReg) a.str_u(3, kZR, kState, state_off(rs));
     else if (hs != 31) a.movz(true, R(hs), 0, 0);
     a.str_u(3, kZR, kState, VAN_ST_MON_SIZE);
+    const Asm::Sec back = a.section();
     a.cold();
     a.bind(fail);
     if (hs == kNoReg) {
@@ -115,7 +116,7 @@ void lower_excl(Gen& g, const Insn& i) {
     }
     a.str_u(3, kZR, kState, VAN_ST_MON_SIZE);
     a.b(done);
-    a.hot();
+    a.set_section(back);
     a.bind(done);
 }
 

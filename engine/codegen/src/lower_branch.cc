@@ -19,15 +19,13 @@ Reg guest_x30(const Gen& g) { return g.pinned() ? R(g.hreg(30)) : kS30; }
 bool long_tb(const Gen& g) { return g.flags & Gen::kLongTb; }
 
 // Target label for a branch at the current word to t: an intra-unit entry,
-// or a cold stub that leaves (a link with its poll, or an exit).
+// or a stub that leaves (a link with its poll, or an exit).
 Label target_label(Gen& g, int32_t t) {
     if (t >= 0 && t < 4096 && g.in[t / 4].covered) return g.entry[t / 4];
     const Label l = g.a.label();
-    const Asm::Sec s = g.a.section();
-    g.a.cold();
+    ColdScope c(g.a);
     g.a.bind(l);
     g.goto_target(t, false);
-    if (s == Asm::kHot) g.a.hot();
     return l;
 }
 
@@ -211,6 +209,7 @@ void lower_ind(Gen& g, const Insn& i) {
         a.str_u(3, kS17, kVcpu, VAN_RGN_VC_RR_TOP);
         a.ret(kS30);
         // miss: pop anyway, then the table with BranchAddr(Xn)
+        const Asm::Sec back = a.section();
         a.cold();
         a.bind(miss);
         a.sub_imm(true, kS30, kS17, VAN_RGN_RR_SIZE);
@@ -218,7 +217,7 @@ void lower_ind(Gen& g, const Insn& i) {
         a.str_u(3, kS17, kVcpu, VAN_RGN_VC_RR_TOP);
         a.sbfx(kS16, v, 0, 56);
         table_lookup(g, UINT32_MAX, Label{}, false);
-        a.hot();
+        a.set_section(back);
         return;
     }
     // BR / BLR: the target first (BLR reads Rn before it writes x30)
@@ -244,10 +243,11 @@ void lower_ind(Gen& g, const Insn& i) {
     } else {
         a.br(kS16);
     }
+    const Asm::Sec back = a.section();
     a.cold();
     a.bind(nt);
     table_lookup(g, ic, site, call);
-    a.hot();
+    a.set_section(back);
 }
 
 }  // namespace van::cg

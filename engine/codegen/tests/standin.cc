@@ -216,8 +216,8 @@ void Runtime::build_trampolines() {
         a.sbfx(kS16, kS16, 0, 56);
     }
     a.b(tails[uint32_t(Tail::kIndirect)]);
-    std::vector<uint32_t> code;
-    if (!a.finish(&code)) std::abort();
+    std::vector<uint32_t> code, relocs;
+    if (!a.finish(&code, &relocs) || !relocs.empty()) std::abort();
     auto* base = static_cast<const uint8_t*>(van_jit_arena_place(arena_, code.data(), code.size() * 4));
     if (!base || van_jit_arena_seal(arena_) != 0) std::abort();
     if (std::getenv("VAN_UNIT_DUMP")) std::fprintf(stderr, "trampolines at %p (%zu words)\n", static_cast<const void*>(base), code.size());
@@ -242,8 +242,20 @@ void Runtime::add(uint64_t va, van_codegen_unit* u) {
     if (p.unit) std::abort();
     p.va = va;
     p.unit = u;
-    p.code = van_jit_arena_place(arena_, van_codegen_code(u), van_codegen_code_size(u));
-    if (!p.code) std::abort();
+    // the parts 256 KiB apart (past TBZ's reach), in either order
+    const size_t nh = van_codegen_hot_size(u), nc = van_codegen_code_size(u) - nh;
+    void* first = van_jit_arena_reserve(arena_, (pages_.size() & 1) ? nh : nc + 4);
+    void* gap = van_jit_arena_reserve(arena_, 256 << 10);
+    void* second = van_jit_arena_reserve(arena_, (pages_.size() & 1) ? nc + 4 : nh);
+    if (!first || !gap || !second) std::abort();
+    void* hot = (pages_.size() & 1) ? first : second;
+    void* cold = (pages_.size() & 1) ? second : first;
+    std::vector<uint32_t> hw(nh / 4), cw(nc / 4 + 1);
+    if (van_codegen_place(u, hot, cold, hw.data(), cw.data()) != 0 ||
+        van_jit_arena_write(arena_, hot, hw.data(), nh) != 0 || van_jit_arena_write(arena_, cold, cw.data(), nc) != 0)
+        std::abort();
+    p.code = hot;
+    p.cold = cold;
     if (std::getenv("VAN_UNIT_DUMP")) {
         std::fprintf(stderr, "unit va %llx at %p (%zu words)\n", (unsigned long long)va, p.code,
                      van_codegen_code_size(u) / 4);
@@ -269,7 +281,7 @@ Runtime::Binding* Runtime::binding_of(uint64_t va) {
     if (pit == pages_.end()) return nullptr;
     auto b = std::make_unique<Binding>();
     b->page = &pit->second;
-    van_codegen_describe(b->page->unit, b->page->code, &b->u);
+    van_codegen_describe_split(b->page->unit, b->page->code, b->page->cold, &b->u);
     b->size = (VAN_RGN_BND_SIZE(b->u.nlinks, b->u.nics, b->u.nexits) + 63) & ~size_t(63);
     b->mem = static_cast<uint8_t*>(std::aligned_alloc(64, b->size));
     std::memset(b->mem, 0, b->size);
@@ -296,7 +308,7 @@ uint8_t* Runtime::record(Binding* b, uint32_t word) {
     auto it = b->recs.find(word);
     if (it != b->recs.end()) return reinterpret_cast<uint8_t*>(it->second);
     auto* rec = static_cast<uint64_t*>(std::aligned_alloc(16, 16));
-    rec[0] = reinterpret_cast<uint64_t>(b->page->code) + 4ull * b->u.entries[word];
+    rec[0] = reinterpret_cast<uint64_t>(b->page->code) + uint64_t(4 * int64_t(b->u.entries[word]));
     rec[1] = reinterpret_cast<uint64_t>(b->mem);
     b->recs[word] = rec;
     return reinterpret_cast<uint8_t*>(rec);
@@ -383,7 +395,7 @@ void Runtime::link_resolve(uint64_t* slot, uint8_t* owner) {
     Binding* tb = (t & 3) ? nullptr : binding_of(t);
     const uint32_t word = uint32_t((t & 0xfff) / 4);
     if (tb && tb->u.entries[word]) {
-        slot[0] = reinterpret_cast<uint64_t>(tb->page->code) + 4ull * tb->u.entries[word];
+        slot[0] = reinterpret_cast<uint64_t>(tb->page->code) + uint64_t(4 * int64_t(tb->u.entries[word]));
         slot[1] = reinterpret_cast<uint64_t>(tb->mem);
     } else {
         slot[0] = reinterpret_cast<uint64_t>(rh_[VAN_RGN_RH_LINK_GADGETS]);
@@ -418,7 +430,7 @@ Result Runtime::run(van_cpu_state* st, uint64_t pc, int64_t* budget) {
     c.wtlb = wtlb_.data() + VAN_RGN_TLB_MEMO_SLOTS;
     c.budget = *budget;
     c.binding = b->mem;
-    c.entry = static_cast<const uint8_t*>(b->page->code) + 4ull * b->u.entries[word];
+    c.entry = static_cast<const uint8_t*>(b->page->code) + 4 * ptrdiff_t(b->u.entries[word]);
     c.rt = this;
     c.fill_fn = reinterpret_cast<void*>(&standin_fill);
     c.spw_fn = reinterpret_cast<void*>(&standin_spw);

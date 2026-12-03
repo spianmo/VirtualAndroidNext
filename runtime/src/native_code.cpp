@@ -931,11 +931,16 @@ void NativeCode::compact()
         std::sort(order.begin(), order.end(), [this](Loaded* a, Loaded* b) {
             return store_.find(a->name)->last_used > store_.find(b->name)->last_used;
         });
+        // each pack's units in its code's order (the hottest first, as it was made)
         std::unordered_set<Key, KeyHash> seen;
         for (Loaded* l : order) {
             old.push_back(l->name);
             estimate += store_.find(l->name)->bytes;
-            for (const van_pack_unit& v : l->views) {
+            std::vector<van_pack_unit> by_code = l->views;
+            std::sort(by_code.begin(), by_code.end(), [](const van_pack_unit& a, const van_pack_unit& b) {
+                return reinterpret_cast<uintptr_t>(a.code) < reinterpret_cast<uintptr_t>(b.code);
+            });
+            for (const van_pack_unit& v : by_code) {
                 Key k{v.index, {}};
                 std::memcpy(k.digest.data(), v.digest, 16);
                 if (seen.insert(k).second) views.push_back(v);

@@ -568,7 +568,7 @@ struct Tx {
     uint64_t start_pc = 0;
     const uint8_t* page = nullptr;  // host address of the code page
     uint32_t max_insns = 0;
-    const uint16_t* stop = nullptr;  // exit block: the unit's entries (the block ends before one)
+    const int32_t* stop = nullptr;   // exit block: the unit's entries (the block ends before one)
 
     uint64_t pc = 0;   // current instruction
     uint32_t idx = 0;  // its index in the block
@@ -718,7 +718,7 @@ struct BindingPriv;
 struct alignas(64) Binding {
     uint64_t va;              // BND_VA: untagged page VA
     const void* code;         // BND_CODE
-    const uint16_t* entries;  // BND_ENTRIES
+    const int32_t* entries;   // BND_ENTRIES
     const UnitRec* unit;      // BND_UNIT
     BindingPriv* priv;        // engine-private (mutex)
     uint64_t retire_gen;      // van_engine::gen when it was killed

@@ -41,6 +41,7 @@
 #include "internal.h"
 #include "van/codegen.h"
 #include "van/engine.h"
+#include "split_place.h"
 #include "vclobber.h"
 
 namespace {
@@ -368,7 +369,8 @@ int main(int argc, char** argv) {
             const uint32_t map = map_list[mi];
             MapTotals& T = mt[map == VAN_UNIT_MAP_PINNED ? 0 : 1];
             int err = 0;
-            van_codegen_unit* u = van_codegen_generate(g_code, hints.data(), hints.size(), map, VAN_CODEGEN_F_LINT, &err);
+            van_codegen_unit* u = van_codegen_generate(g_code, hints.data(), hints.size(), map,
+                                                       VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_EVERY_START, &err);
             if (!u) {
                 if (err != VAN_CODEGEN_E_EMPTY) {
                     std::fprintf(stderr, "GENERATION FAILED %s+0x%" PRIx64 " map %u: %d\n", name.c_str(),
@@ -404,16 +406,16 @@ int main(int argc, char** argv) {
                 }
             }
             // the unit's engine
-            van_jit_arena* arena = van_jit_arena_create(van_codegen_code_size(u) + 4096);
-            void* at = arena ? van_jit_arena_place(arena, van_codegen_code(u), van_codegen_code_size(u)) : nullptr;
-            if (!at || van_jit_arena_seal(arena) != 0) {
+            // its parts placed apart (split_place.h), the cold part first for every other page
+            van_jit_arena* arena =
+                van_jit_arena_create(van::cg::test::split_arena_bytes(1, van_codegen_code_size(u)));
+            van_unit d;
+            if (!arena || !van::cg::test::place_apart(arena, u, pi & 1, &d) || van_jit_arena_seal(arena) != 0) {
                 ++reg_failed;
                 van_jit_arena_destroy(arena);
                 van_codegen_free(u);
                 continue;
             }
-            van_unit d;
-            van_codegen_describe(u, at, &d);
             uint64_t handle = 0;
             {
                 Eng ue;

@@ -71,6 +71,27 @@ void* van_jit_arena_place(van_jit_arena* a, const void* code, size_t bytes) {
     return a->base + at;
 }
 
+void* van_jit_arena_reserve(van_jit_arena* a, size_t bytes) {
+    size_t at = (a->used + 15) & ~size_t(15);
+    if (at < a->sealed) at = a->sealed;
+    if (at + bytes > a->size) return nullptr;
+    a->used = at + bytes;
+    return a->base + at;
+}
+
+int van_jit_arena_write(van_jit_arena* a, void* at, const void* src, size_t bytes) {
+    uint8_t* p = static_cast<uint8_t*>(at);
+    if (p < a->base + a->sealed || p > a->base + a->used || bytes > size_t(a->base + a->used - p)) return -1;
+#if defined(__APPLE__)
+    pthread_jit_write_protect_np(0);
+    std::memcpy(p, src, bytes);
+    pthread_jit_write_protect_np(1);
+#else
+    std::memcpy(p, src, bytes);
+#endif
+    return 0;
+}
+
 int van_jit_arena_seal(van_jit_arena* a) {
     if (a->used <= a->sealed) return 0;
 #if defined(__APPLE__)

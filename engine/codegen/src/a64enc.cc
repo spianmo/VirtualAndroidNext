@@ -5,8 +5,10 @@
 // through the engine's decoder and llvm-objdump.
 #include "a64enc.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 
 namespace van::cg {
 
@@ -281,39 +283,77 @@ void Asm::msr(uint32_t sr, Reg rt) { word(0xD5100000u | ((sr & 0x7fff) << 5) | r
 
 // ---- layout ----
 
-bool Asm::finish(std::vector<uint32_t>* out) {
-    out->clear();
-    out->reserve(words());
-    out->push_back(0xD4200000u | (0xc0deu << 5));  // header: brk #0xc0de, never an entry
-    out->insert(out->end(), hot_.begin(), hot_.end());
-    out->insert(out->end(), cold_.begin(), cold_.end());
-    for (const Fix& f : fixes_) {
+bool Asm::finish(std::vector<uint32_t>* out, std::vector<uint32_t>* relocs) {
+    auto part = [](uint8_t s) { return s == kHot ? 0 : 1; };
+    // a conditional branch or TBZ to the other part goes to a veneer in its
+    // own part's island (one per target label and part)
+    std::vector<uint32_t> island[2];       // target labels
+    std::map<uint32_t, uint32_t> veneer[2];  // label -> position in the island
+    std::vector<int32_t> via(fixes_.size(), -1);
+    for (size_t i = 0; i < fixes_.size(); ++i) {
+        const Fix& f = fixes_[i];
         const LabelPos& lp = labels_[f.label];
         if (lp.sec == kNone) return false;
-        const uint32_t at = place(Sec(f.sec), f.pos);
-        const int64_t d = int64_t(place(Sec(lp.sec), lp.pos)) - int64_t(at);  // words
+        // a target at a stream's end has nothing after it in its part
+        if (lp.pos == section_words(Sec(lp.sec))) return false;
+        if (part(f.sec) == part(lp.sec) || f.kind == kB26) continue;
+        if (f.kind == kAdr) return false;  // an address of the other part: never made
+        const int p = part(f.sec);
+        const auto it = veneer[p].insert({f.label, uint32_t(island[p].size())}).first;
+        if (island[p].size() == it->second) island[p].push_back(f.label);
+        via[i] = int32_t(it->second);
+    }
+    hot_part_ = uint32_t(1 + hot_.size() + island[0].size());
+    veneers_ = uint32_t(island[0].size() + island[1].size());
+    const uint32_t isl[2] = {uint32_t(1 + hot_.size()), uint32_t(hot_part_ + rare_.size() + cold_.size())};
+    out->clear();
+    out->reserve(isl[1] + island[1].size());
+    out->push_back(0xD4200000u | (0xc0deu << 5));  // header: brk #0xc0de, never an entry
+    out->insert(out->end(), hot_.begin(), hot_.end());
+    out->insert(out->end(), island[0].size(), 0x14000000u);
+    out->insert(out->end(), rare_.begin(), rare_.end());
+    out->insert(out->end(), cold_.begin(), cold_.end());
+    out->insert(out->end(), island[1].size(), 0x14000000u);
+    relocs->clear();
+    auto put = [&](FixKind kind, uint32_t at, uint32_t to, bool cross) {
+        const int64_t d = int64_t(to) - int64_t(at);  // words
         uint32_t& w = (*out)[at];
-        switch (f.kind) {
+        switch (kind) {
         case kB26:
             if (d < -(1 << 25) || d >= (1 << 25)) return false;
             w |= uint32_t(d) & 0x3ffffff;
-            break;
+            if (cross) relocs->push_back(at);
+            return true;
         case kB19:
             if (d < -(1 << 18) || d >= (1 << 18)) return false;
             w |= (uint32_t(d) & 0x7ffff) << 5;
-            break;
+            return true;
         case kB14:
             if (d < -(1 << 13) || d >= (1 << 13)) return false;
             w |= (uint32_t(d) & 0x3fff) << 5;
-            break;
+            return true;
         case kAdr: {
             const int64_t bytes = d * 4;
             if (bytes < -(1 << 20) || bytes >= (1 << 20)) return false;
             w |= ((uint32_t(bytes) & 3) << 29) | (((uint32_t(bytes) >> 2) & 0x7ffff) << 5);
-            break;
+            return true;
         }
         }
+        return false;
+    };
+    for (size_t i = 0; i < fixes_.size(); ++i) {
+        const Fix& f = fixes_[i];
+        const LabelPos& lp = labels_[f.label];
+        const uint32_t at = place(Sec(f.sec), f.pos);
+        const uint32_t to = via[i] >= 0 ? isl[part(f.sec)] + uint32_t(via[i]) : place(Sec(lp.sec), lp.pos);
+        if (!put(FixKind(f.kind), at, to, via[i] < 0 && part(f.sec) != part(lp.sec))) return false;
     }
+    for (int p = 0; p < 2; ++p)
+        for (size_t k = 0; k < island[p].size(); ++k) {
+            const LabelPos& lp = labels_[island[p][k]];
+            if (!put(kB26, isl[p] + uint32_t(k), place(Sec(lp.sec), lp.pos), true)) return false;
+        }
+    std::sort(relocs->begin(), relocs->end());
     return true;
 }
 

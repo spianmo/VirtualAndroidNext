@@ -178,7 +178,7 @@ private:
     std::vector<std::unique_ptr<Loaded>> loaded_;   // for the process (never closed while an engine runs)
     uint64_t max_sequence_ = 0;                     // the highest pack number loaded in this process
     struct Cover {
-        const uint16_t* entries;
+        const int32_t* entries;
         const Loaded* pack;
     };
     std::unordered_map<Key, Cover, KeyHash> covered_;   // the loaded packs' units

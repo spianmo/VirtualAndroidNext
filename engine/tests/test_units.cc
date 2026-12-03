@@ -10,7 +10,7 @@
 #include "internal.h"
 
 // van_unit_profile_hash() of cpu_profile.h as it is.
-#define VAN_TEST_UNIT_PROFILE_HASH 0x6604aeca93b92e34ull
+#define VAN_TEST_UNIT_PROFILE_HASH 0xd261176436c881a9ull
 
 namespace {
 
@@ -76,10 +76,10 @@ TEST(unit_map_hashes) {
     CHECK_EQ(pinned, 20);
     CHECK(map[31] != 0xff);  // SP is pinned
     CHECK_EQ(van_code_hash(w, 33), van_unit_map_hash(VAN_UNIT_MAP_PINNED));
-    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_PINNED), 0x227b3fe649288132ull);
+    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_PINNED), 0x678cfa1cbc08c966ull);
     for (int g = 0; g < 32; ++g) w[1 + g] = 0xff;
     CHECK_EQ(van_code_hash(w, 33), van_unit_map_hash(VAN_UNIT_MAP_STATE));
-    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_STATE), 0x36912845d63c542aull);
+    CHECK_EQ(van_unit_map_hash(VAN_UNIT_MAP_STATE), 0x367f211ab2440fedull);
     CHECK_EQ(van_unit_map_hash(2), 0ull);
 }
 
@@ -105,7 +105,9 @@ TEST(unit_register_validation) {
     // A unit whose code is one instruction (never entered here): what makes
     // a description malformed or of another ABI.
     static const uint32_t code[4] = {0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
-    static uint16_t entries[1024];
+    static const uint32_t cold[8] = {0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f,
+                                     0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
+    static int32_t entries[1024];
     entries[0] = 1;
     static const van_unit_exit exits[2] = {{4096, VAN_UNIT_EXIT_BLOCK}, {8, VAN_UNIT_EXIT_STEP}};
     static const van_unit_link links[1] = {{4096, 0}};
@@ -129,7 +131,7 @@ TEST(unit_register_validation) {
         return van_engine_register_units(e, &x, 1, &handle);
     };
     van_unit x = u;
-    x.abi = VAN_UNIT_ABI_VERSION - 1;  // another version (v1: no page memo)
+    x.abi = VAN_UNIT_ABI_VERSION - 1;  // another version (v2: one code range, 16-bit entries)
     CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_ABI));
     CHECK_EQ(handle, 0ull);
     x = u;
@@ -150,6 +152,39 @@ TEST(unit_register_validation) {
     x = u;
     x.code = reinterpret_cast<const uint8_t*>(code) + 2;
     CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    // the cold code: anywhere, both or neither of its pointer and size,
+    // aligned; an entry inside it (before or after the hot code) is valid,
+    // one past its end or between the two is not
+    static int32_t far[1024];
+    const int32_t to_cold = int32_t((reinterpret_cast<intptr_t>(cold) - reinterpret_cast<intptr_t>(code)) / 4);
+    x = u;
+    x.cold = cold;
+    x.cold_size = sizeof cold;
+    x.entries = far;
+    far[0] = 1;
+    far[1] = to_cold + 7;  // the last word of the cold code
+    CHECK_EQ(reg(x), 0ull);
+    van_engine_unregister_units(e, handle);
+    far[1] = to_cold + 8;  // past it
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    far[1] = 4;  // past the hot code, not in the cold code
+    CHECK_EQ(reg(x) == 0, 4 - to_cold >= 0 && 4 - to_cold < 8);  // unless the cold code happens to be there
+    if (handle) van_engine_unregister_units(e, handle);
+    far[1] = to_cold;
+    x.cold_size = 0;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x.cold_size = sizeof cold;
+    x.cold = nullptr;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x.cold = reinterpret_cast<const uint8_t*>(cold) + 2;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x.cold = cold;
+    x.cold_size = 6;
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    x = u;
+    entries[1] = -1;  // before the hot code, no cold code
+    CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));
+    entries[1] = 0;
     x = u;
     x.nexits = 0;  // the link's exit is missing
     CHECK_EQ(reg(x), uint64_t(VAN_UNIT_E_INVALID));

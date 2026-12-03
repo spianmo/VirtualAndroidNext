@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-#define VAN_PACK_API_VERSION 1
+#define VAN_PACK_API_VERSION 2  /* 2: a unit has hot and cold code (pack format 2) */
 
 /* LC_BUILD_VERSION platforms */
 #define VAN_PACK_PLATFORM_MACOS 1
@@ -136,9 +136,9 @@ int van_pack_profile_certificate(const van_pack_profile *profile, size_t index, 
 /* 1 when a developer certificate of the profile has this SHA-256 */
 int van_pack_profile_has_certificate(const van_pack_profile *profile, const uint8_t sha256[32]);
 
-/* ---- native-code packs (format 1; README.md, Native-code packs) ------------------ */
+/* ---- native-code packs (format 2; README.md, Native-code packs) ------------------ */
 
-#define VAN_PACK_FORMAT_VERSION 1
+#define VAN_PACK_FORMAT_VERSION 2  /* 1: one code range per unit; 2: hot and cold code, hot code together */
 /* the exported name of a pack's header, for dlsym (the Mach-O name has a leading underscore) */
 #define VAN_PACK_NATIVE_EXPORT "van_native_pack"
 #define VAN_PACK_NATIVE_MAX_UNITS (1u << 20)
@@ -161,23 +161,37 @@ typedef struct van_pack_native_info {
 } van_pack_native_info;
 
 /* One unit (engine.h's van_unit without the ABI fields): the code of one guest
- * page and its tables. links and exits are nlinks and nexits pairs of 32-bit
- * little-endian words: {int32 target, uint32 exit index} and {int32 target,
- * uint32 mode}, as engine.h's van_unit_link and van_unit_exit. */
+ * page, in a hot and a cold part, and its tables. links and exits are nlinks
+ * and nexits pairs of 32-bit little-endian words: {int32 target, uint32 exit
+ * index} and {int32 target, uint32 mode}, as engine.h's van_unit_link and
+ * van_unit_exit. The code is linked for its cold part at cold_delta bytes
+ * from its hot part: entries (int32, in words from code) and the branches
+ * between the parts (relocs: the B and BL among the hot words, then the
+ * cold words, whose target lies in the other part) are what they would be
+ * with the cold part there; a unit as van_codegen makes it has cold_delta =
+ * code_size, one read from a pack its distance in the pack. */
 typedef struct van_pack_unit {
     uint64_t index;           /* van_code_hash(page words, 1024) */
     uint8_t digest[16];       /* van_unit_digest(page) */
-    const void *code;         /* code_size bytes (whole words) */
+    const void *code;         /* the hot part: code_size bytes (whole words) */
     uint32_t code_size;
     uint32_t nlinks, nics, nexits;
-    const uint16_t *entries;  /* 1024: word i enters at code + 4 * entries[i]; 0 = not covered */
+    const int32_t *entries;   /* 1024: word i enters at code + 4 * entries[i], hot or cold; 0 = not covered */
     const uint32_t *links;
     const uint32_t *exits;
+    const void *cold;         /* the cold part: cold_size bytes (whole words); NULL when 0 */
+    uint32_t cold_size;
+    uint32_t nrelocs;
+    const uint32_t *relocs;   /* word indexes: below code_size / 4 the hot part's, else the cold part's */
+    int64_t cold_delta;
 } van_pack_unit;
 
-/* The unsigned dylib (platform VAN_PACK_PLATFORM_*) of n units (any order,
- * no two with one index and digest) with info's header; sign it with
- * van_pack_sign. Every unit is checked as the engine checks it. */
+/* The unsigned dylib (platform VAN_PACK_PLATFORM_*) of n units (no two with
+ * one index and digest) with info's header; sign it with van_pack_sign. The
+ * code goes in segments of units in the order given (each segment's hot
+ * parts, then its cold parts; at most 120 MiB, so B and BL reach across it),
+ * the branches between a unit's parts linked for where they are. Every unit
+ * is checked as the engine checks it. */
 int van_pack_native_build(uint32_t platform, const char *install_name, const van_pack_native_info *info,
                           const van_pack_unit *units, size_t n, van_pack_bytes *out, char *error, size_t error_len);
 

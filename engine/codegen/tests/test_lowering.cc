@@ -56,7 +56,7 @@ struct Page {
 };
 
 // The target of the branch at code[at] (B, B.cond, CBZ/CBNZ, TBZ/TBNZ), in words.
-size_t branch_target(const uint32_t* code, size_t at) {
+size_t branch_to(const uint32_t* code, size_t at) {
     const uint32_t w = code[at];
     int64_t off = 0;
     if ((w & 0x7C000000u) == 0x14000000u) off = sext(w & 0x3ffffff, 26);
@@ -64,6 +64,17 @@ size_t branch_target(const uint32_t* code, size_t at) {
     else if ((w & 0x7E000000u) == 0x36000000u) off = sext((w >> 5) & 0x3fff, 14);
     else std::abort();
     return size_t(int64_t(at) + off);
+}
+
+// The same, through a veneer of either part's island (a64enc.h): where the
+// code continues.
+size_t branch_target(const van_codegen_unit* u, const uint32_t* code, size_t at) {
+    const size_t t = branch_to(code, at);
+    const van_codegen_stats* s = van_codegen_unit_stats(u);
+    const size_t hot_end = van_codegen_hot_size(u) / 4, hot_island = hot_end - 1 - s->hot_words;
+    const size_t n = van_codegen_code_size(u) / 4, cold_island = s->veneers - hot_island;
+    const bool island = (t >= 1 + s->hot_words && t < hot_end) || t >= n - cold_island;
+    return island ? branch_to(code, t) : t;
 }
 
 }  // namespace
@@ -94,18 +105,18 @@ void run_lowering_tests() {
                 "EOR_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=7", "UBFM rd=30 rn=30 immr=12",
                 "CBNZ rt=30", "LDR_x_reg rt=8 rn=16 rm=17"}));
             // a memo miss probes the TLB out of line and copies the entry it read to the slot
-            const size_t miss = branch_target(c, 7);
+            const size_t miss = branch_target(u, c, 7);
             CHECK(expect_list(c, n, miss, {
                 "UBFM rd=17 rn=16 immr=12 imms=24", "ADD_reg rd=17 rn=23 rm=17 imm6=4", "LDP_x_off rt=30 rt2=17 rn=17",
                 "STP_x_off rt=30 rt2=17 rn=23 imm7=122", "SUB_reg rd=30 rn=16 rm=30", "ADD_imm rd=30 rn=30 imm12=3",
                 "UBFM rd=30 rn=30 immr=12 imms=63", "CBNZ rt=30", "B"}));
-            if (miss + 8 < n) CHECK(branch_target(c, miss + 8) == 8);  // back to the access
+            if (miss + 8 < n) CHECK(branch_target(u, c, miss + 8) == 8);  // back to the access
             // the fill helper's call when the TLB misses too
             if (miss + 7 < n) {
-                const size_t fill = branch_target(c, miss + 7);
+                const size_t fill = branch_target(u, c, miss + 7);
                 CHECK(expect_list(c, n, fill, {"MOVZ rd=17 imm16=3", "LDR_x_uimm rt=30 rn=25 imm12=100", "BLR rn=30",
                                                "CBZ rt=16"}));
-                if (fill + 3 < n) CHECK(branch_target(c, fill + 3) == 1);  // the probe again
+                if (fill + 3 < n) CHECK(branch_target(u, c, fill + 3) == 1);  // the probe again
             }
             van_codegen_free(u);
         }
@@ -408,8 +419,8 @@ void run_lowering_tests() {
                                          "ADD_imm rd=30 rn=30 imm12=15", "UBFM rd=30 rn=30 immr=12 imms=63",
                                          "CBNZ rt=30", "STR_v_reg rt=5 rn=16 rm=17"}));
             // the fill helper's return loads the held registers again before the probe runs again
-            const size_t miss = branch_target(c, 14);
-            const size_t fill = branch_target(c, miss + 7);
+            const size_t miss = branch_target(u, c, 14);
+            const size_t fill = branch_target(u, c, miss + 7);
             CHECK(expect_list(c, n, fill, {"MOVZ rd=17 imm16=15", "LDR_x_uimm rt=30 rn=25 imm12=100", "BLR rn=30",
                                            "LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
                                            "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=3 rn=20 imm12=35",

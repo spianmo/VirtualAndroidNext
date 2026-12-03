@@ -311,12 +311,15 @@ uint64_t pack_unit_bytes(const Generated& g)
 {
     van_unit d;
     van_codegen_describe(g.unit, van_codegen_code(g.unit), &d);
-    // pack/README.md, Native-code packs: code 16-byte aligned; 1024 entries
-    // of 2 bytes, the links and exits (8 bytes each), 8-byte aligned; a
-    // 64-byte record
-    const uint64_t code = (uint64_t(d.code_size) + 15) & ~uint64_t(15);
-    const uint64_t tables = (2048 + 8 * uint64_t(d.nlinks) + 8 * uint64_t(d.nexits) + 7) & ~uint64_t(7);
-    const uint64_t bytes = code + tables + 64;
+    // pack/README.md, Native-code packs: the hot and the cold part each
+    // 16-byte aligned; 1024 entries of 4 bytes, the links and exits (8 bytes
+    // each), the relocations (4 bytes each), 8-byte aligned; a 96-byte record
+    size_t nrelocs = 0;
+    van_codegen_relocs(g.unit, &nrelocs);
+    const uint64_t code = ((uint64_t(d.code_size) + 15) & ~uint64_t(15)) + ((uint64_t(d.cold_size) + 15) & ~uint64_t(15));
+    const uint64_t tables =
+        (4096 + 8 * uint64_t(d.nlinks) + 8 * uint64_t(d.nexits) + 4 * uint64_t(nrelocs) + 7) & ~uint64_t(7);
+    const uint64_t bytes = code + tables + 96;
     // a SHA-256 hash of every 4 KiB page of the signed file
     return bytes + (bytes + 4095) / 4096 * 32;
 }
@@ -341,6 +344,13 @@ bool make_pack(const std::vector<Generated>& units, van_pack_native_info info, c
         v.entries = d.entries;
         v.links = reinterpret_cast<const uint32_t*>(d.links);
         v.exits = reinterpret_cast<const uint32_t*>(d.exits);
+        // the parts as van_codegen made them: the cold part right after the hot part
+        v.cold = d.cold;
+        v.cold_size = static_cast<uint32_t>(d.cold_size);
+        size_t nrelocs = 0;
+        v.relocs = van_codegen_relocs(units[k].unit, &nrelocs);
+        v.nrelocs = static_cast<uint32_t>(nrelocs);
+        v.cold_delta = static_cast<int64_t>(d.code_size);
     }
     return build_signed(views, info, key, identity, now, out, header_offset, error);
 }
@@ -434,6 +444,10 @@ bool load_pack(const std::string& path, const van_pack_native_info& expect, Load
     for (const van_pack_unit& v : views) {
         lo = std::min(lo, reinterpret_cast<uintptr_t>(v.code));
         hi = std::max(hi, reinterpret_cast<uintptr_t>(v.code) + v.code_size);
+        if (v.cold) {
+            lo = std::min(lo, reinterpret_cast<uintptr_t>(v.cold));
+            hi = std::max(hi, reinterpret_cast<uintptr_t>(v.cold) + v.cold_size);
+        }
     }
     uint8_t sum = 0;
     for (uintptr_t p = lo & ~uintptr_t(4095); p < hi; p += 4096) sum ^= *reinterpret_cast<const volatile uint8_t*>(p);
@@ -454,6 +468,8 @@ bool load_pack(const std::string& path, const van_pack_native_info& expect, Load
         std::memcpy(u.digest, v.digest, 16);
         u.code = v.code;
         u.code_size = v.code_size;
+        u.cold = v.cold;
+        u.cold_size = v.cold_size;
         u.entries = v.entries;
         u.links = reinterpret_cast<const van_unit_link*>(v.links);
         u.exits = reinterpret_cast<const van_unit_exit*>(v.exits);

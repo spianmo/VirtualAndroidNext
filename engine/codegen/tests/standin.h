@@ -29,17 +29,20 @@ struct Result {
     uint32_t mode;       // kExit: VAN_UNIT_EXIT_*; kStep/kInsn: the instruction runs on gadgets
 };
 
-// One page's unit, placed in executable memory.
+// One page's unit, placed in executable memory: its hot and cold parts
+// apart (van_codegen_place), the cold part before the hot part for every
+// other unit, so entries and branches between the parts reach both ways.
 struct Page {
     uint64_t va = 0;  // untagged page VA
     van_codegen_unit* unit = nullptr;
-    const void* code = nullptr;
+    const void* code = nullptr;  // the hot part
+    const void* cold = nullptr;
 };
 
 class Runtime {
 public:
     // map: VAN_UNIT_MAP_*. provider: the address space's translate().
-    Runtime(uint32_t map, const van_mmu_ops* ops, void* ctx, size_t arena_bytes = 16 << 20);
+    Runtime(uint32_t map, const van_mmu_ops* ops, void* ctx, size_t arena_bytes = 64 << 20);
     ~Runtime();
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;

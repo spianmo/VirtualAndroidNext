@@ -347,8 +347,15 @@ the generators, never their output.
 
 A native unit is host code for the guest code of one 4 KiB page that keeps
 guest registers in host registers and stays native across branches (region
-ABI version `VAN_UNIT_ABI_VERSION` 2, declared in `engine.h`; the embedder
+ABI version `VAN_UNIT_ABI_VERSION` 3, declared in `engine.h`; the embedder
 owns the code, the engine never writes or frees it).
+
+- Code: a unit's code is a hot part (`van_unit.code`, `code_size`) and a
+  cold part (`cold`, `cold_size`, or none), each at most 256 KiB, anywhere in
+  executable memory; its 1024 entries are signed 32-bit word offsets from
+  the hot part's start that lead into either part (0: not covered). The
+  embedder places the parts (the units tier puts every unit's hot part
+  together and the cold parts after them).
 
 - Identity: a unit matches a page by `van_code_hash()` of its 1024 words (the
   index) and `van_unit_digest()`, the first 16 bytes of SHA-256 of its 4096
@@ -371,8 +378,9 @@ owns the code, the engine never writes or frees it).
   The region's gadgets and tails follow the stub table, so the rest of the
   bank keeps its layout.
 - Registration (`van_engine_register_units()`) is data: the engine copies the
-  descriptors and validates them (offsets inside the code, slot counts, every
-  link's exit of mode BLOCK with the same target); it applies to translations
+  descriptors and validates them (entries inside a part, the parts aligned
+  and whole words, slot counts, every link's exit of mode BLOCK with the same
+  target); it applies to translations
   made afterwards. Unregistration kills the bindings of its units and makes
   translations in flight that looked one up be made again.
 - Frame cache: the first translation of a mode-0 or exit block from a host

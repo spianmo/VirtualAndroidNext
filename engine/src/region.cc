@@ -168,11 +168,11 @@ void slot_link(Binding* owner, uint32_t k, Binding* t, uint64_t a, uint64_t b) {
 // The entry record of word in b (made on first use), or null when the unit
 // does not cover it.
 RgnRec* rec_of(Binding* b, uint32_t word) {
-    const uint16_t off = b->entries[word];
+    const int32_t off = b->entries[word];
     if (!off) return nullptr;
     RgnRec*& r = b->priv->recs[word];
     if (!r) {
-        r = new (std::nothrow) RgnRec{static_cast<const uint8_t*>(b->code) + 4 * size_t(off), b};
+        r = new (std::nothrow) RgnRec{static_cast<const uint8_t*>(b->code) + 4 * ptrdiff_t(off), b};
         if (!r) out_of_memory("entry record");
     }
     return r;
@@ -222,14 +222,24 @@ const RgnRec* gadget_rec(van_engine* e, van_aspace* as, uint64_t target) {
     return r;
 }
 
+// Whether entry e of u starts inside its hot or its cold code.
+bool entry_inside(const van_unit& u, int32_t e) {
+    if (e > 0 && 4 * uint64_t(e) < u.code_size) return true;
+    const uint64_t at = u64(u.code) + uint64_t(4 * int64_t(e));
+    return u.cold && at >= u64(u.cold) && at - u64(u.cold) < u.cold_size;
+}
+
 bool unit_valid(const van_unit& u) {
     if (u.flags || !u.code || (u64(u.code) & 3) || u.code_size == 0 || u.code_size > VAN_RGN_MAX_CODE ||
         !u.entries)
         return false;
+    if ((u64(u.cold) & 3) || u.cold_size > VAN_RGN_MAX_CODE || (u.cold_size & 3) || (u.code_size & 3) ||
+        (!u.cold) != (u.cold_size == 0))
+        return false;
     if (u.nlinks > VAN_RGN_MAX_SLOTS || u.nics > VAN_RGN_MAX_SLOTS || u.nexits > VAN_RGN_MAX_SLOTS) return false;
     if ((u.nlinks && !u.links) || (u.nexits && !u.exits)) return false;
     for (uint32_t i = 0; i < VAN_GUEST_PAGE_SIZE / 4; ++i)
-        if (u.entries[i] && 4ull * u.entries[i] >= u.code_size) return false;
+        if (u.entries[i] && !entry_inside(u, u.entries[i])) return false;
     for (uint32_t i = 0; i < u.nexits; ++i)
         if ((u.exits[i].target & 3) || u.exits[i].mode > VAN_UNIT_EXIT_BLOCK) return false;
     for (uint32_t i = 0; i < u.nlinks; ++i) {

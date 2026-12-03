@@ -106,7 +106,7 @@ CODE = {  # values returned in w0 to van_enter's caller
 # target table and the tails unit code reaches through the vCPU block. Written
 # to van_unit_abi.h for the engine and engine/codegen (VAN_RGN_*).
 # ---------------------------------------------------------------------------
-UNIT_ABI_VERSION = 2
+UNIT_ABI_VERSION = 3
 # Host register of each guest register (x0..x30, SP) inside region code with
 # the pinned map; None: the register lives in van_cpu_state. Chosen from the
 # measured register use of an API 37.0 hot set (engine/README.md, Native units).
