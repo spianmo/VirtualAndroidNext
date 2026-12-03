@@ -215,7 +215,11 @@ the host's arrival of each sound); that part is the image's and stays.
   process hangs). The thread that calls `van_kernel_host_run()`
   (`van-run`'s main thread, the in-process guest's boot thread) has them
   unblocked for the run, whatever its own mask; the boot thread already
-  has them from its start, so that changes nothing there.
+  has them from its start, so that changes nothing there. A library's
+  thread inherits the mask of the host thread that starts it and must not
+  block the fault signals itself: gfxstream's threads (render threads,
+  the sync thread) keep them as inherited by `gfx/patches/0006`
+  (`gfx-fault-signals`).
 - The ABI's functions run on the kernel's thread with its signals
   disabled; `init`, `start`, `stop` and the register reads and writes run
   on a 1 MiB host stack of the kernel's shim (`van-host.c`), not on the

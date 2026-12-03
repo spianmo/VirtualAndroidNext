@@ -1,0 +1,57 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Keep the fault signals a renderer thread inherited unblocked
+
+The threads of gfxstream's Thread class (ThreadFlags::MaskSignals, its
+default: the render threads, the sync thread; the render window's thread
+masks itself) set their mask to every signal when they start, the
+synchronous fault signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) too,
+and the threads they start inherit it. A fault on such a thread runs no
+handler: the host's report of it is lost, Linux ends the process with the
+default action, and Darwin delivers nothing and the thread takes the fault
+again for ever (100 % CPU, the guest's call never answered).
+maskAllSignals() now blocks every signal but those of the fault signals
+that the creating thread left unblocked (as the thread inherited them), and
+the render window's thread uses it. A thread started from one that blocks
+them keeps them blocked.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env.
+---
+diff --git a/common/base/Thread_pthread.cpp b/common/base/Thread_pthread.cpp
+--- a/common/base/Thread_pthread.cpp
++++ b/common/base/Thread_pthread.cpp
+@@ -162,8 +162,19 @@
+ 
+ // static
+ void Thread::maskAllSignals() {
++    // Every signal but the synchronous fault signals the thread inherited
++    // unblocked: a fault on a thread that blocks its signal runs no handler,
++    // so the host's report of it is lost (Linux ends the process, Darwin
++    // takes the fault again for ever and the thread spins).
+     sigset_t set;
++    sigset_t inherited;
+     sigfillset(&set);
++    pthread_sigmask(SIG_BLOCK, nullptr, &inherited);
++    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP}) {
++        if (sigismember(&inherited, sig) != 1) {
++            sigdelset(&set, sig);
++        }
++    }
+     pthread_sigmask(SIG_SETMASK, &set, nullptr);
+ }
+ 
+diff --git a/host/render_window.cpp b/host/render_window.cpp
+--- a/host/render_window.cpp
++++ b/host/render_window.cpp
+@@ -364,9 +364,7 @@
+     virtual intptr_t main() {
+         D("Entering render window thread thread");
+ #ifndef _WIN32
+-        sigset_t set;
+-        sigfillset(&set);
+-        pthread_sigmask(SIG_SETMASK, &set, NULL);
++        maskAllSignals();
+ #endif
+         bool running = true;
+         while (running) {

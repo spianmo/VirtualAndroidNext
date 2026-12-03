@@ -36,7 +36,9 @@
 // Host signals: the kernel's host signals (SIGIO, SIGALRM, SIGCHLD,
 // SIGSEGV of its own faults) must only reach the kernel's thread. Every
 // thread the renderer starts inherits the mask of the thread that starts
-// it, so the renderer is created and torn down on a host thread
+// it (gfxstream's own threads block the other signals and keep the fault
+// signals as inherited: gfx/patches/0006), so the renderer is created and
+// torn down on a host thread
 // (start_host_thread(): every signal blocked but, where the kernel's host
 // reports them, the synchronous fault signals), and each of its pipe
 // callbacks and goldfish_sync's trigger handler, which run on the kernel's

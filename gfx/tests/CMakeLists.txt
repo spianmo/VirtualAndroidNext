@@ -104,7 +104,7 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
 endif()
 
 set(gfx_cases protocol processes display compose update_color_buffer_yuv teardown_open teardown_racing_opens
-    environment dma dma_bounds dma_buffers sync_lifetime gpu_pause)
+    environment dma dma_bounds dma_buffers fault_signals sync_lifetime gpu_pause)
 if(VAN_PLATFORM STREQUAL "macos")
     # Metal's refusals and a failed command buffer (metal_refuse.h)
     list(APPEND gfx_cases gpu_refusal gpu_refusal_teardown gpu_lost)
