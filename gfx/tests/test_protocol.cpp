@@ -14,18 +14,24 @@
 //                              [--out <dir>] <case>
 // Each case runs in its own process (one renderer per process).
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOSurface/IOSurfaceRef.h>
+#include <mach-o/dyld.h>
 #endif
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -48,6 +54,8 @@
 #include "metal_refuse.h"
 #endif
 
+extern char** environ;
+
 using namespace std::chrono_literals;
 using van::devices::goldfish::PipeCloseReason;
 using van::devices::goldfish::PipeConnection;
@@ -63,6 +71,7 @@ struct Options {
     std::string lib;
     std::string expect_renderer;
     std::string out_dir = ".";
+    std::string self;  // this program, for the cases that run a case in a child
 } g_opt;
 
 struct Api {
@@ -281,8 +290,16 @@ struct FakeDeviceMemory {
     }
 } g_devmem;
 
+// A lookup of kProbeGpa first runs the probe (if set) on the thread that
+// looks it up: the render thread that decodes the DMA command.
+constexpr uint64_t kProbeGpa = FakeDeviceMemory::kBase + 0x1000;
+std::atomic<void (*)()> g_dma_probe{nullptr};
+
 void* devmem_host_addr(void*, uint64_t gpa, uint64_t size)
 {
+    if (gpa == kProbeGpa) {
+        if (void (*probe)() = g_dma_probe.load()) probe();
+    }
     std::lock_guard lock(g_devmem.mu);
     g_devmem.lookups.emplace_back(gpa, size);
     if (gpa < FakeDeviceMemory::kBase || gpa - FakeDeviceMemory::kBase >= FakeDeviceMemory::kSize ||
@@ -2093,6 +2110,233 @@ TEST(dma_buffers)
     CHECK(g_api.teardown(5000) == 0);
 }
 
+// ---- the fault signals of the renderer's threads ----------------------------------
+
+namespace {
+
+constexpr int kFaultSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP};
+
+struct FaultProbe {
+    pthread_t main_thread{};
+    std::atomic<bool> ran{false};
+    pthread_t thread{};  // the probe's (set before ran)
+    bool fault = false;
+} g_fault_probe;
+
+void say(const char* s)
+{
+    if (write(2, s, std::strlen(s)) < 0) return;
+}
+
+// The probe's thread (not this program's): its blocked signals of the fault
+// signals and SIGALRM, its name, on standard error; then, if asked, its
+// fault: an unmapped address the optimizer cannot see
+void fault_probe()
+{
+    g_fault_probe.thread = pthread_self();
+    g_fault_probe.ran.store(true);
+    sigset_t s;
+    sigemptyset(&s);
+    pthread_sigmask(SIG_SETMASK, nullptr, &s);
+    char name[64] = {};
+    pthread_getname_np(pthread_self(), name, sizeof(name));
+    std::string line = std::string("fault-signals: probe on ") +
+                       (pthread_equal(pthread_self(), g_fault_probe.main_thread) ? "the test's thread"
+                                                                                 : "a renderer's thread") +
+                       " \"" + name + "\"; blocked:";
+    const std::pair<int, const char*> named[] = {{SIGSEGV, "SIGSEGV"}, {SIGBUS, "SIGBUS"}, {SIGILL, "SIGILL"},
+                                                 {SIGFPE, "SIGFPE"},   {SIGTRAP, "SIGTRAP"}, {SIGALRM, "SIGALRM"}};
+    for (const auto& [sig, sig_name] : named) {
+        if (sigismember(&s, sig) == 1) line += std::string(" ") + sig_name;
+    }
+    line += "\n";
+    say(line.c_str());
+    if (g_fault_probe.fault) {
+        static volatile uintptr_t unmapped = 8;
+        *reinterpret_cast<volatile int*>(unmapped) = 1;
+    }
+}
+
+// The status of a process whose fault handler ran
+constexpr int kFaultReported = 70;
+
+// As the runtime's handler, the report, then the process's end (by its
+// status: the default action would make a crash report of each run)
+void on_probe_fault(int sig, siginfo_t* si, void*)
+{
+    say(sig == SIGSEGV ? "fault-signals: fault reported: SIGSEGV" : "fault-signals: fault reported: another signal");
+    say(si->si_addr == reinterpret_cast<void*>(8) ? " at address 0x8" : " at another address");
+    say(g_fault_probe.ran.load() && pthread_equal(pthread_self(), g_fault_probe.thread) ? " on the probe's thread\n"
+                                                                                        : " on another thread\n");
+    _exit(kFaultReported);
+}
+
+// A renderer started from a thread with the host threads' mask (every
+// signal blocked but, with faults_reported, the fault signals, as the
+// runtime's host_thread_signal_mask() with set_host_thread_faults(true));
+// the render thread runs the probe when it looks up the pixels of a DMA
+// update, and with faults_reported faults there
+void fault_signals_child(bool faults_reported)
+{
+    sigset_t mask;
+    sigfillset(&mask);
+    if (faults_reported) {
+        for (int s : kFaultSignals) sigdelset(&mask, s);
+    }
+    pthread_sigmask(SIG_SETMASK, &mask, nullptr);
+    struct sigaction sa{};
+    sa.sa_sigaction = on_probe_fault;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    REQUIRE(sigaction(SIGSEGV, &sa, nullptr) == 0 && sigaction(SIGBUS, &sa, nullptr) == 0);
+    g_fault_probe.main_thread = pthread_self();
+    g_fault_probe.fault = faults_reported;
+    g_dma_probe.store(fault_probe);
+
+    REQUIRE(start_renderer(true) == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    // the render thread's lookup of the pixels: the probe (and its fault)
+    CHECK(gl.color_buffer_dma(OP_rcUpdateColorBufferDMA, cb, kW, kH, kProbeGpa) == 0);
+    CHECK(g_fault_probe.ran.load());
+    CHECK(!faults_reported);  // not reached: the fault ended the process
+    ref.close();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(5000) == 0);
+}
+
+struct ChildRun {
+    bool ended = false;  // within the deadline (killed otherwise)
+    int status = 0;
+    std::string output;  // standard output and error
+};
+
+// This program's case `name` in a child process (spawned: the renderer's
+// libraries are not safe to use after a fork), its standard output and
+// error captured; killed when it has not ended after `deadline`
+ChildRun run_child(const char* name, std::chrono::seconds deadline)
+{
+    ChildRun r;
+    int fds[2];
+    if (pipe(fds) != 0) return r;
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], 1);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], 2);
+    posix_spawn_file_actions_addclose(&actions, fds[1]);
+    std::vector<std::string> args = {g_opt.self, "--lib", g_opt.lib, "--out", g_opt.out_dir, name};
+    std::vector<char*> argv;
+    for (std::string& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    pid_t pid = -1;
+    const int spawned = posix_spawn(&pid, g_opt.self.c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[1]);
+    if (spawned != 0) {
+        close(fds[0]);
+        r.output = std::string("posix_spawn: ") + std::strerror(spawned) + "\n";
+        return r;
+    }
+    const auto end = std::chrono::steady_clock::now() + deadline;
+    bool eof = false;
+    for (;;) {
+        if (!eof) {
+            pollfd p{fds[0], POLLIN, 0};
+            if (poll(&p, 1, 100) > 0) {
+                char buf[4096];
+                const ssize_t n = read(fds[0], buf, sizeof(buf));
+                if (n > 0) r.output.append(buf, static_cast<size_t>(n));
+                if (n == 0) eof = true;
+            }
+        } else {
+            usleep(100000);
+        }
+        const pid_t w = waitpid(pid, &r.status, WNOHANG);
+        if (w == pid) {
+            r.ended = true;
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= end) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &r.status, 0);
+            break;
+        }
+    }
+    // what the child (or a process it left) still wrote, without waiting
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    char buf[4096];
+    for (ssize_t n; (n = read(fds[0], buf, sizeof(buf))) > 0;) r.output.append(buf, static_cast<size_t>(n));
+    close(fds[0]);
+    return r;
+}
+
+bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+void show_child(const char* name, const ChildRun& c)
+{
+    std::fprintf(stderr, "---- %s: %s", name, c.ended ? "ended, " : "killed at the deadline, ");
+    if (WIFSIGNALED(c.status)) {
+        std::fprintf(stderr, "signal %d\n", WTERMSIG(c.status));
+    } else {
+        std::fprintf(stderr, "status %d\n", WEXITSTATUS(c.status));
+    }
+    std::fprintf(stderr, "%s---- end of %s\n", c.output.c_str(), name);
+}
+
+}  // namespace
+
+TEST(fault_signals_child_reported)
+{
+    fault_signals_child(true);
+}
+
+TEST(fault_signals_child_kept)
+{
+    fault_signals_child(false);
+}
+
+// A thread the renderer starts keeps the fault signals (SIGSEGV, SIGBUS,
+// SIGILL, SIGFPE, SIGTRAP) as the thread that started it had them, and
+// blocks the other signals (SIGALRM): from a thread that leaves them
+// unblocked (the runtime's host threads once their faults are reported) a
+// render thread's fault runs the process's handler on that thread, which
+// reports it and ends the process; from a thread that blocks them they
+// stay blocked. Each in a child process (the renderer is once per
+// process), killed after 60 s (without the handler a render thread on
+// Darwin takes its fault again for ever).
+TEST(fault_signals)
+{
+    REQUIRE(!g_opt.self.empty());
+    {
+        const ChildRun c = run_child("fault_signals_child_reported", 60s);
+        const bool ok =
+            c.ended && WIFEXITED(c.status) && WEXITSTATUS(c.status) == kFaultReported &&
+            contains(c.output, "fault-signals: probe on a renderer's thread \"") &&
+            contains(c.output, "\"; blocked: SIGALRM\n") &&
+            contains(c.output, "fault-signals: fault reported: SIGSEGV at address 0x8 on the probe's thread\n");
+        CHECK(ok);
+        if (!ok) show_child("faults reported", c);
+    }
+    {
+        const ChildRun c = run_child("fault_signals_child_kept", 60s);
+        const bool ok = c.ended && WIFEXITED(c.status) && WEXITSTATUS(c.status) == 0 &&
+                        contains(c.output, "fault-signals: probe on a renderer's thread \"") &&
+                        contains(c.output, "\"; blocked: SIGSEGV SIGBUS SIGILL SIGFPE SIGTRAP SIGALRM\n");
+        CHECK(ok);
+        if (!ok) show_child("faults blocked", c);
+    }
+}
+
 TEST(environment)
 {
     // With the variables already as the renderer needs them, van_gfx_init()
@@ -2914,9 +3158,24 @@ TEST(gpu_lost)
 }
 #endif
 
+// This program's path (the cases that run a case in a child spawn it)
+static std::string self_path()
+{
+    char buf[PATH_MAX + 1] = {};
+#ifdef __APPLE__
+    uint32_t size = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &size) != 0) return "";
+#else
+    if (readlink("/proc/self/exe", buf, PATH_MAX) <= 0) return "";
+#endif
+    char real[PATH_MAX];
+    return realpath(buf, real) ? real : buf;
+}
+
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    g_opt.self = self_path();
     std::vector<char*> rest = {argv[0]};
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];

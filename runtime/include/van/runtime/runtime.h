@@ -262,8 +262,9 @@ private:
 };
 
 // The signal mask of a host thread (start_host_thread(), the loops, the
-// renderer and every thread it starts, which inherit it; the renderer's
-// calls on the kernel's thread): every signal, as the UML kernel's host
+// renderer and every thread it starts, which inherit it and keep the
+// fault signals as inherited, gfx/patches/0006; the renderer's calls on
+// the kernel's thread): every signal, as the UML kernel's host
 // signals must only reach its own thread, but the synchronous fault
 // signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) once
 // set_host_thread_faults(true). Blocked, such a fault runs no handler and

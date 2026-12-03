@@ -39,7 +39,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `scripts/build-moltenvk.sh` | fetch and build MoltenVK (Metal's private API on) into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-moltenvk-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-gles1`, `gfx-vulkan`, `gfx-vulkan-missing`, `gfx-vulkan-without-memory`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-moltenvk-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-gles1`, `gfx-vulkan`, `gfx-vulkan-missing`, `gfx-vulkan-without-memory`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-fault-signals`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -249,6 +249,17 @@ otherwise warns that the prefix needs rebuilding.
   (Linux), or the fault repeated at 100 % CPU with nothing reported and
   the guest's call never returned (`van-run` on macOS, as a thread with
   the fault signals blocked does).
+- `0006-fault-signals-as-inherited.patch` (Apache-2.0): the threads of
+  gfxstream's `Thread` class (`ThreadFlags::MaskSignals`, its default: the
+  render threads and the sync thread; the render window's thread, unused
+  here) block every signal at their start but those of the synchronous
+  fault signals (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP) that the thread
+  that started them left unblocked, so they and the threads they start
+  (ANGLE's too) keep the runtime's choice (runtime/README.md, Lifecycle,
+  threads and signals). Without it they blocked those too: a fault there
+  ran no handler, so the runtime's report was missing, and on Darwin the
+  thread took the fault again for ever (100 % CPU, the guest's call never
+  answered; on Linux the process ended).
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
@@ -628,6 +639,7 @@ context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
 | `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results), each looking up `pixels_size` bytes; the `protocol` case checks they are absent without shared slots |
 | `gfx-dma-bounds` | integration | the fake device memory followed by host memory that is not the guest's: pixels running past the block are refused both ways (-1, the memory after it untouched, the color buffer unchanged), as are addresses without memory; a `pixels_size` short of width x height x 4 makes the update read and the read write nothing; a read larger than the color buffer, whose size wraps in 32 bits, writes nothing |
 | `gfx-dma-buffers` | integration | a GLES 3.0 context and a GL buffer: `glMapBufferRangeDMA` copies it into the fake device memory and `glUnmapBufferDMA` back, in place; a range past the block or without memory is refused (nothing written there or after it, `GL_FALSE`, the buffer unchanged) |
+| `gfx-fault-signals` | integration | the fault signals of the renderer's threads (`patches/0006`), each in a child process killed after 60 s: from a thread with every signal blocked but the fault signals (the runtime's host threads), a render thread (it runs the test's probe in the DMA lookup of `rcUpdateColorBufferDMA`) blocks SIGALRM and none of them, and its fault runs the process's handler on that thread, which reports it and ends the process; from a thread with every signal blocked the render thread blocks them all |
 | `gfx-sync-lifetime` | integration | fence lifetime against the sync thread (`patches/0002`): a native fence F destroyed by the host when signaled, which the guest destroys at once; 15 trigger waits move the sync thread's timeline; the sync thread's wait for a slow fence G (GLES 3 full-screen draws whose fragment shader loops, calibrated to at least 300 ms; on macOS ten flushed draws, as in `gfx-gpu-pause`) holds the driver lock while four guest connections wait for F (`rcClientWaitSyncKHR`) queued behind it; G's end is the timeline's 16th step. Every wait for F must return `EGL_CONDITION_SATISFIED_KHR`, and 64 fences on F's connection must follow, with glibc's per-thread heap caches off (`GLIBC_TUNABLES=glibc.malloc.tcache_count=0`; on macOS `MallocNanoZone=0`), so that a write to a freed fence corrupts the free list the next allocation of its size reads. Without the patch one wait returns `EGL_FALSE` and the process dies of `SIGSEGV` (10 of 10 runs on the build server) |
 
 The integration tests need `VAN_GFXSTREAM_PREFIX` (`REQUIRES` the built
