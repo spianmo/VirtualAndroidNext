@@ -3,6 +3,8 @@
 // gfxstream renderer setup and lifetime (renderer.h).
 #include "renderer.h"
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +39,10 @@ public:
 extern "C" {
 typedef void (*gfxstream_gpu_gate_fn_t)(void* ctx, int user);
 void gfxstream_set_gpu_gate(gfxstream_gpu_gate_fn_t enter, gfxstream_gpu_gate_fn_t leave, void* ctx);
+// gfx/patches/apple/0005-vulkan-on-moltenvk.patch: the Vulkan library
+// (MoltenVK) the renderer loads, and whether it has Vulkan
+void gfxstream_set_vulkan_library(const char* path);
+int gfxstream_get_vulkan_device(char* name, size_t size);
 }
 #endif
 
@@ -184,12 +190,52 @@ gfxstream_logging_level gfxstream_level(int ours)
     }
 }
 
+#ifdef __APPLE__
+// cfg.vulkan_library as the renderer loads it: a path as it is, a file name
+// in the directory of the image that holds gfxstream (the prefix's lib/, the
+// app's renderer directory), as ANGLE beside it (apple/0001)
+std::string vulkan_library_path(const char* library)
+{
+    std::string path = library;
+    if (path.find('/') != std::string::npos) return path;
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&gfxstream_set_vulkan_library), &info) && info.dli_fname) {
+        const std::string self = info.dli_fname;
+        const size_t slash = self.rfind('/');
+        if (slash != std::string::npos) path = self.substr(0, slash + 1) + path;
+    }
+    return path;
+}
+#endif
+
+// Whether the renderer runs Vulkan on cfg.vulkan_library: an Apple host,
+// and the board's memory hooks the guest's host-visible Vulkan memory needs
+// (logged when refused)
+bool vulkan_wanted(const VanGfxConfig& cfg)
+{
+    if (!cfg.vulkan_library || !*cfg.vulkan_library) return false;
+#ifdef __APPLE__
+    if (!shared_slots_on(cfg) || !cfg.map_user_memory || !cfg.unmap_user_memory) {
+        gfx_log(VAN_GFX_LOG_ERROR,
+            "Vulkan is off: %s needs shared slots, DMA and the renderer-memory hooks of the board",
+            cfg.vulkan_library);
+        return false;
+    }
+    return true;
+#else
+    gfx_log(VAN_GFX_LOG_WARNING, "Vulkan is off: no Vulkan library on this host (%s)", cfg.vulkan_library);
+    return false;
+#endif
+}
+
 // The feature set of a goldfish-pipe guest (gltransport=pipe) on a host
 // without goldfish DMA or address-space graphics: what the stock emulator
-// negotiates with API 33-37, minus those and minus Vulkan. Direct memory and
-// the shared-slots allocator (which make ANDROID_EMU_read_color_buffer_dma)
-// need goldfish_address_space's shared slots and DMA.
-bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg)
+// negotiates with API 33-37, minus those. Direct memory and the
+// shared-slots allocator (which make ANDROID_EMU_read_color_buffer_dma)
+// need goldfish_address_space's shared slots and DMA; Vulkan (with what
+// the stock image's vulkan.ranchu negotiates: its advancedFeatures.ini)
+// needs vulkan_wanted().
+bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg, bool vulkan)
 {
 #define VAN_FEATURE(name, value) GFXSTREAM_SET_BOOL_FEATURE_ON_CONDITION(&f, name, value)
     VAN_FEATURE(EglOnEgl, true);
@@ -218,7 +264,12 @@ bool build_features(gfxstream::host::FeatureSet& f, const VanGfxConfig& cfg)
     VAN_FEATURE(VirtioGpuFenceContexts, false);
     VAN_FEATURE(VirtioGpuNativeSync, false);
     VAN_FEATURE(VirtioGpuNext, false);
-    VAN_FEATURE(Vulkan, false);
+    VAN_FEATURE(Vulkan, vulkan);
+    VAN_FEATURE(VulkanNullOptionalStrings, vulkan);
+    VAN_FEATURE(VulkanIgnoredHandles, vulkan);
+    VAN_FEATURE(VulkanQueueSubmitWithCommands, vulkan);
+    VAN_FEATURE(VulkanBatchedDescriptorSetUpdate, vulkan);
+    VAN_FEATURE(VulkanVirtualQueue, vulkan);
     VAN_FEATURE(Yuv420888ToNv21, false);
     VAN_FEATURE(YuvCache, true);
 #undef VAN_FEATURE
@@ -268,10 +319,17 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
 #endif
 
     gfxstream::host::FeatureSet features;
-    if (!build_features(features, cfg)) {
+    const bool vulkan = vulkan_wanted(cfg);
+    if (!build_features(features, cfg, vulkan)) {
         g_callbacks.store(false);
         return nullptr;
     }
+#ifdef __APPLE__
+    // MoltenVK as it is (no loader, no environment), or gfxstream's own
+    // search when an override turns Vulkan on without a library
+    const std::string vulkan_path = vulkan ? vulkan_library_path(cfg.vulkan_library) : std::string();
+    gfxstream_set_vulkan_library(vulkan ? vulkan_path.c_str() : nullptr);
+#endif
 
     auto* self = new Renderer;
     self->config_ = cfg;
@@ -323,6 +381,18 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     // render_control.cpp: read_color_buffer_dma = GlDirectMem && HasSharedSlotsHostMemoryAllocator
     self->read_color_buffer_dma_ =
         features.GlDirectMem.enabled() && features.HasSharedSlotsHostMemoryAllocator.enabled();
+#ifdef __APPLE__
+    // after a failed Vulkan start the renderer went on without it (0005)
+    char device[128];
+    self->vulkan_ = gfxstream_get_vulkan_device(device, sizeof device) != 0;
+    if (self->vulkan_) self->vulkan_device_ = device;
+    if (features.Vulkan.enabled() && !self->vulkan_)
+        gfx_log(VAN_GFX_LOG_ERROR, "Vulkan is off: %s did not start (see above)",
+            vulkan ? vulkan_path.c_str() : "gfxstream's Vulkan library");
+#else
+    // without the Apple patches a Vulkan that did not start fails the renderer
+    self->vulkan_ = features.Vulkan.enabled();
+#endif
 
     gfxstream::Renderer& r = *self->renderer_;
     r.setDisplayConfigs(0, w, h, dpi, dpi);
@@ -362,10 +432,12 @@ Renderer* Renderer::create(const VanGfxConfig& cfg)
     }
 
     gfx_log(VAN_GFX_LOG_INFO,
-        "renderer %dx%d dpi %d @%u Hz: %s / %s / %s, guest GLES %d.%d, sync %s, read color buffer DMA %s",
+        "renderer %dx%d dpi %d @%u Hz: %s / %s / %s, guest GLES %d.%d, sync %s, read color buffer DMA %s, "
+        "Vulkan %s",
         w, h, dpi, cfg.refresh_hz, self->vendor_.c_str(), self->renderer_string_.c_str(),
         self->version_.c_str(), self->gles_major_, self->gles_minor_,
-        sync_device_exists() ? "on" : "off", self->read_color_buffer_dma_ ? "on" : "off");
+        sync_device_exists() ? "on" : "off", self->read_color_buffer_dma_ ? "on" : "off",
+        self->vulkan_ ? (self->vulkan_device_.empty() ? "on" : self->vulkan_device_.c_str()) : "off");
     return self;
 }
 
@@ -407,6 +479,8 @@ void Renderer::fill_info(VanGfxInfo& info) const
     std::snprintf(info.renderer, sizeof(info.renderer), "%s", renderer_string_.c_str());
     std::snprintf(info.version, sizeof(info.version), "%s", version_.c_str());
     info.read_color_buffer_dma = read_color_buffer_dma_ ? 1 : 0;
+    info.vulkan = vulkan_ ? 1 : 0;
+    std::snprintf(info.vulkan_device, sizeof(info.vulkan_device), "%s", vulkan_device_.c_str());
 }
 
 bool Renderer::set_display(uint32_t width, uint32_t height, uint32_t dpi)

@@ -31,13 +31,15 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `src/png.cpp` | `van_gfx_write_png()` (stored-deflate PNG, no zlib) |
 | `source.env` | the pinned gfxstream revision and archive digest |
 | `angle.env` | the pinned ANGLE (WebKit's ANGLE subset) for Apple hosts: revision, tree digest, the notices of what it compiles in |
+| `moltenvk.env` | the pinned MoltenVK for the renderer's Vulkan on Apple hosts: revision, build settings, the notices of what it contains |
 | `third_party/chromium/LICENSE` | Chromium's licence (BSD-3-Clause), unchanged from chromium/src, the notice of the zlib wrapper ANGLE compiles in |
 | `cmake/VanGfxPrefix.cmake` | the check of a gfxstream prefix against the checkout's patch sets (gfxstream, ANGLE) |
 | `patches/` | our patches to the pinned gfxstream (below), applied by the build script; `patches/apple/` on Apple hosts only; `patches/ios/` for iOS SDKs only; `patches/angle/` to ANGLE |
 | `scripts/build-gfxstream.sh` | fetch, verify, patch, build gfxstream into a private prefix (with ANGLE beside it on Apple hosts; `--sdk` for iOS) |
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
+| `scripts/build-moltenvk.sh` | fetch and build MoltenVK (Metal's private API on) into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-moltenvk-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-vulkan`, `gfx-vulkan-missing`, `gfx-vulkan-without-memory`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -74,11 +76,13 @@ cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<dir>/prefix
 cmake --build <build> --target van_gfx
 ```
 
-On macOS ANGLE comes first, and the gfxstream prefix carries it:
+On macOS ANGLE and MoltenVK come first, and the gfxstream prefix carries
+them (MoltenVK is optional: without it the renderer has no Vulkan):
 
 ```sh
 gfx/scripts/build-angle.sh --work <angle dir> [--source <WebKit checkout>]   # -> <angle dir>/prefix-macosx
-gfx/scripts/build-gfxstream.sh --work <dir> --angle <angle dir>/prefix-macosx
+gfx/scripts/build-moltenvk.sh --work <mvk dir>                                # -> <mvk dir>/prefix-macosx
+gfx/scripts/build-gfxstream.sh --work <dir> --angle <angle dir>/prefix-macosx --moltenvk <mvk dir>/prefix-macosx
 cmake --preset host -B <build> -DVAN_GFXSTREAM_PREFIX=<dir>/prefix
 ```
 
@@ -86,8 +90,9 @@ For an iPhone (on a Mac) the same with the iOS SDK:
 
 ```sh
 gfx/scripts/build-angle.sh --work <angle dir> --sdk iphoneos      # -> <angle dir>/prefix-iphoneos
-gfx/scripts/build-gfxstream.sh --work <dir> --sdk iphoneos --angle <angle dir>/prefix-iphoneos
-                                                                   # -> <dir>/prefix-iphoneos
+gfx/scripts/build-moltenvk.sh --work <mvk dir> --sdk iphoneos     # -> <mvk dir>/prefix-iphoneos
+gfx/scripts/build-gfxstream.sh --work <dir> --sdk iphoneos --angle <angle dir>/prefix-iphoneos \
+    --moltenvk <mvk dir>/prefix-iphoneos                           # -> <dir>/prefix-iphoneos
 cmake --preset ios-device -B <build> -DVAN_ENABLE="devices;gfx" -DVAN_GFXSTREAM_PREFIX=<dir>/prefix-iphoneos
 ```
 
@@ -120,6 +125,23 @@ toolchain and runs the `xcodebuild` on `PATH`. `--sdk iphoneos|iphonesimulator` 
 same scheme for iOS (arm64, the libraries' minimum iOS 15), into
 `<work>/prefix-<sdk>`.
 
+`build-moltenvk.sh` reads `moltenvk.env`, fetches KhronosGroup/MoltenVK at
+that commit (shallow; a checkout at another commit is refused), runs its
+`fetchDependencies` for the SDK (the dependencies at the revisions the
+commit's `ExternalRevisions/` names; their clones kept in
+`<work>/external-<commit>` for the next SDK, a failed run tried again, at
+most 3 times) and its Makefile (`make macos|ios|iossim`) with
+`MOLTENVK_SETTINGS`, each in a clean environment, and installs
+`<prefix>/lib/libMoltenVK.dylib` (arm64, install name
+`@rpath/libMoltenVK.dylib`, signed ad hoc) and
+`<prefix>/share/moltenvk/{LICENSE, third_party/<name>/, moltenvk.env,
+build.env}` (`MOLTENVK_NOTICES`; `build.env` the commit, version, settings
+and `MOLTENVK_SDK`). It refuses a build that links static libraries other
+than `MOLTENVK_EXTERNAL_LIBS` (each with its notice) or a library without
+Metal's private API (the `setProvokingVertexMode:` selector). The fetch and
+each build are bounded (`VAN_GFX_FETCH_TIMEOUT`, default 1800 s;
+`VAN_GFX_BUILD_TIMEOUT`); `--check-pin` validates `moltenvk.env` only.
+
 The script reads `source.env`, downloads GitHub's archive of the pinned
 commit, checks its SHA-256 and the commit id recorded in the archive,
 extracts it once per patch set and applies `patches/*.patch` in name order
@@ -131,7 +153,8 @@ iphoneos|iphonesimulator` (on a Mac) cross-compiles for iOS arm64 with
 CMake's iOS support and Apple's clang for that SDK, deployment target 17.4
 (the application's), into `build-<type>-<sdk>-p<patches>/` and
 `<work>/prefix-<sdk>`; its `--angle` must be ANGLE built for the same SDK
-(`ANGLE_SDK` of its `build.env`; a macOS prefix may lack the key):
+(`ANGLE_SDK` of its `build.env`; a macOS prefix may lack the key), and its
+`--moltenvk` MoltenVK built for the same SDK (`MOLTENVK_SDK`):
 
 ```text
 <prefix>/lib/libgfxstream_backend.so (Linux), libgfxstream_backend.dylib (macOS, iOS)
@@ -139,6 +162,8 @@ CMake's iOS support and Apple's clang for that SDK, deployment target 17.4
 <prefix>/include/render-utils/, <prefix>/include/gfxstream/host/features.h
 <prefix>/share/gfxstream/{LICENSE, third_party/<name>/LICENSE*, source.env, build.env, patches/}
 <prefix>/share/angle/{LICENSE, third_party/<name>/, build.env} (Apple hosts, --angle)
+<prefix>/lib/libMoltenVK.dylib, <prefix>/share/moltenvk/{LICENSE, third_party/<name>/, build.env}
+                                                    (Apple hosts, --moltenvk)
 ```
 
 `build.env` records the patch set (`GFXSTREAM_PATCHES`: the first 12 hex
@@ -154,8 +179,9 @@ for `macos` and `linux` for `linux`, or for these two no key, as in
 prefixes from before it) with the patch set of the checkout and, on
 Apple platforms, with ANGLE and its notices in it whose `ANGLE_PATCHES`
 (`share/angle/build.env`, the same kind of id of `patches/angle/*.patch`)
-is the checkout's (`cmake/VanGfxPrefix.cmake`), and otherwise warns that
-the prefix needs rebuilding.
+is the checkout's, and, where the prefix has MoltenVK, with its notices and
+for the platform's SDK (`MOLTENVK_SDK`) (`cmake/VanGfxPrefix.cmake`), and
+otherwise warns that the prefix needs rebuilding.
 
 ### Patches
 
@@ -258,6 +284,22 @@ the prefix needs rebuilding.
   sub-windows (the host presents the IOSurfaces), UIKit, QuartzCore and
   IOSurface linked, and every symbol resolved at link time (no flat
   namespace). macOS builds are unchanged.
+- `apple/0005-vulkan-on-moltenvk.patch` (Apache-2.0; Apple hosts only):
+  `gfxstream_set_vulkan_library(path)` names the library the renderer's
+  Vulkan loads, MoltenVK itself (no loader): the dispatch loads it alone and
+  reads or writes no environment variable (no ICD, loader, layer or
+  `MVK_CONFIG_*` setting; MoltenVK's configuration is compiled in), and
+  takes gfxstream's MoltenVK path (`VK_KHR_portability_subset`,
+  `VK_EXT_metal_objects`, Metal external memory);
+  `gfxstream_get_vulkan_device(name, size)` says whether the renderer has
+  Vulkan and names the device; a Vulkan emulation that cannot be created
+  leaves the renderer GLES-only (the guest is not offered
+  `ANDROID_EMU_vulkan`) instead of failing it, as the emulator does; a
+  direct-mapped `VkDeviceMemory` (host memory shown to the guest) is
+  unmapped from the guest through the VM operations before the host frees
+  it, also where gfxstream left the unmap to the guest's freeing of its
+  address-space block (a guest that kept the block reached freed host
+  memory).
 - `angle/0001-metal-wait-for-committed-buffers-only.patch` (BSD-3-Clause,
   as the ANGLE file), from libva_gfx: before a CPU access ANGLE's Metal
   command queue waits only for committed command buffers up to the
@@ -304,6 +346,7 @@ VanGfxInfo i = {sizeof i}; ((VanGfxGetInfoFn)dlsym(h, "van_gfx_get_info"))(&i);
 | `map_user_memory`, `unmap_user_memory` | `goldfish::GoldfishAddressSpace::map_user_memory()` / `unmap_user_memory()` | gfxstream's VM operations: the renderer's own memory shown to the guest at a guest-physical address the guest reserved (Vulkan's `vkMapMemoryIntoAddressSpaceGOOGLE`; nothing calls them with Vulkan off) |
 | `present` | runtime | RGBA frames read back (Frames); NULL: none |
 | `present_surface` | runtime (Apple hosts) | IOSurface frames, no CPU copy (Frames); NULL: none; ignored elsewhere |
+| `vulkan_library` | runtime (Apple hosts) | the renderer's Vulkan library (Vulkan): a path, or a file name beside `libgfxstream_backend`; NULL: no Vulkan; ignored elsewhere (logged) |
 | `feature_overrides`, `log`, `min_log_level` | runtime | `VAN_GFX_FEATURES` (environment) is applied after `feature_overrides` |
 
 Rules:
@@ -477,7 +520,8 @@ the app goes to the background is not known.
 - macOS: ANGLE on Metal from the prefix (`patches/apple/`), headless (no
   window: pbuffers and the readback); `GL_RENDERER` reads `ANGLE (Apple,
   ANGLE Metal Renderer: <GPU>, ...)`.
-- GLES only; Vulkan off. The guest's GLES version is the dispatch maximum
+- Vulkan only with `vulkan_library` (Vulkan, below); otherwise GLES only.
+  The guest's GLES version is the dispatch maximum
   (`van_gfx_get_info().opengles_version`: 3.1 = 196609 on llvmpipe and NVIDIA
   at the pinned revision, 3.0 = 196608 on ANGLE Metal, whose Metal back
   end's `kMaxSupportedGLVersion` is 3.0 at the pinned revision (and on
@@ -489,21 +533,58 @@ the app goes to the background is not known.
   Chromium M146); the runtime's workaround is a guest setting, WebView's
   command-line file with WebGPU off (runtime/README.md, Guest settings),
   not a renderer change: a 3.1 claim on a 3.0 context would give every
-  guest context wrong limits.
+  guest context wrong limits. ES 3.1 reaches the guest through Vulkan
+  instead (Vulkan, below).
 - Features (`src/renderer.cpp`): on: `EglOnEgl`, `Surfaceless` (Linux),
   `GlesDynamicVersion`, `HostComposition`, `HwcMultiConfigs`, `RefCountPipe`,
   `YuvCache`, `GlAsyncSwap` (with goldfish_sync), `GlDirectMem` and
   `HasSharedSlotsHostMemoryAllocator` (with `shared_slots` and
   `dma_host_addr`: they make `ANDROID_EMU_read_color_buffer_dma`, which
   mapper.ranchu requires for CPU reads of GPU buffers, `screencap` among
-  them). Off: `GlDma`, `GlDma2`, `Vulkan`, virtio-gpu features,
+  them). With Vulkan (`vulkan_library`, shared slots, DMA and the renderer
+  memory hooks): `Vulkan` and what the stock image's driver negotiates
+  (`VulkanNullOptionalStrings`, `VulkanIgnoredHandles`,
+  `VulkanQueueSubmitWithCommands`, `VulkanBatchedDescriptorSetUpdate`,
+  `VulkanVirtualQueue`). Off: `GlDma`, `GlDma2`, virtio-gpu features,
   `Yuv420888ToNv21`, `GlPipeChecksum`, `NoDelayCloseColorBuffer`. The guest
   sees `ANDROID_EMU_native_sync_v2` only (v3/v4 need `HOST`), host
   composition v1/v2, YUV cache, HWC multi-configs, color transform, power
   mode, `gles_max_version_3_1` (`_3_0` on ANGLE Metal), and with shared slots direct memory, the
   shared-slots allocator and read color buffer DMA.
   `VanGfxInfo.read_color_buffer_dma` says whether the guest is offered it
-  (an override can turn it off).
+  (an override can turn it off), `VanGfxInfo.vulkan` whether the guest is
+  offered Vulkan (`vulkan_device`: the device's name).
+
+## Vulkan
+
+Games that need more than OpenGL ES 3.0 get Vulkan and, through the
+image's own ANGLE on it, OpenGL ES 3.1 (the image's `libEGL_emulation`
+refuses `EGL_CONTEXT_FLAGS_KHR`, which Unreal Engine 4 passes to every
+context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
+
+- The renderer's Vulkan runs on MoltenVK (`moltenvk.env`: v1.4.2 with
+  Metal's private API, which gives `VK_EXT_provoking_vertex`; without it the
+  guest's ANGLE stops at ES 2.0), loaded from `vulkan_library`
+  (`apple/0005`). The guest's driver (`vulkan.ranchu`, its bootconfig's
+  `hardware.vulkan=ranchu`) gets Vulkan 1.4 (`Goldfish GFXStream (<GPU>)`);
+  its host-visible memory is the renderer's, shown to the guest at a
+  guest-physical address through `map_user_memory` (one coherent memory
+  type; on 16 KiB host pages).
+- GL stays ANGLE on Metal: the compositor and the guest's emulation GLES.
+  A color buffer gets a Vulkan image beside its GL texture; pixels pass
+  between them through the CPU (no memory sharing between MoltenVK and
+  ANGLE's Metal back end here).
+- The guest's OpenGL ES 3.1: the image's ANGLE (`libGLESv2_angle.so`) on
+  that Vulkan (runtime/README.md, Vulkan; images/README.md, the `vulkan`
+  launch option), with its MSAA render-to-texture emulation off
+  (antialiased paths come out as noise on MoltenVK).
+- A renderer whose Vulkan does not start (no library, device or
+  extension) goes on with GLES (logged, `VanGfxInfo.vulkan` 0); a guest
+  whose driver waits for it is the runtime's to refuse.
+- Every frame of an app on the guest's ANGLE: the guest's CPU records
+  Vulkan, the renderer copies its window buffer from the Vulkan image to
+  the GL color buffer through the CPU. On the Mac the Settings app scrolls
+  as on the emulation GLES (p50 16 ms both).
 
 ## Tests
 
@@ -514,6 +595,7 @@ the app goes to the background is not known.
 | `gfx-services` | unit (every host) | GLProcessPipe and refcount protocols, the waker's delivery rules (direct inside a callback, else on its thread under the pipe lock, never to a closed pipe, bounded stop, a close/wake race stress), the PNG writer |
 | `gfx-source-pin` | tooling | `source.env` is well formed |
 | `gfx-build-script` | tooling | `scripts/build-gfxstream.sh` with stub tools: configure and build run under `timeout`, `-j` is at most 16 for every `--jobs`, a bad `--jobs` is refused; as a macOS host `--angle` installs ANGLE with its notices, and refuses an ANGLE prefix without them, `--sdk iphoneos` with ANGLE not built for it, and an unknown `--sdk` |
+| `gfx-moltenvk-script` | tooling | `scripts/build-moltenvk.sh` with stub tools: `--check-pin`, a checkout at another commit refused, the settings passed to `make`, the prefix's library (arm64, its install name) and every notice of `MOLTENVK_NOTICES`, `build.env`; a build that links another static library, or a library without Metal's private API, fails; a failed `fetchDependencies` is tried again (3 times at most) |
 | `gfx-angle-script` | tooling | `scripts/build-angle.sh` with stub tools on a made-up pinned tree: a `--source` tree with the pinned files builds, one with a changed file or without `Tools/ccache`, and a git checkout at another commit, are refused before the build; every notice is installed, `build.env` records the tree digest; a compiled third-party source without a notice, or a log naming no compiled source, fails |
 | `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux, macOS, iOS and the iOS Simulator, on Linux and macOS also without a recorded SDK; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, a gfxstream id without `patches/apple/`, an `iphoneos` prefix or ANGLE for `iphoneos` fail, on iOS a macOS prefix (no `patches/ios/`), no ANGLE, an `iphonesimulator` prefix (and the reverse for the Simulator), ANGLE for the other SDK or no recorded SDK; the ids are the shell scripts' |
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
@@ -528,6 +610,9 @@ the app goes to the background is not known.
 | `gfx-teardown-open` | integration | teardown with the guest's pipes open: host close, `PIPE_ERROR_IO`, new connections refused, late guest closes served |
 | `gfx-teardown-racing-opens` | integration | 4 guest threads connect `opengles` in a loop while the renderer stops: every connection is refused or closed from the host, none is served after the teardown, no pipe stays open |
 | `gfx-environment` | integration | with `ANDROID_EMU_HEADLESS` and `EGL_PLATFORM` already set, `van_gfx_init()` leaves the environment untouched |
+| `gfx-vulkan` | integration (macOS, a prefix with MoltenVK) | `vulkan_library` `libMoltenVK.dylib` (beside gfxstream) with shared slots: `VanGfxInfo.vulkan` 1 with the device's name, the guest offered `ANDROID_EMU_vulkan` with the stock driver's features, direct memory and read color buffer DMA, a color buffer (with its Vulkan image) round trips |
+| `gfx-vulkan-missing` | integration | a `vulkan_library` that cannot be loaded (on Linux: any): the renderer starts and serves, no `ANDROID_EMU_vulkan`, `VanGfxInfo.vulkan` 0, "Vulkan is off" logged |
+| `gfx-vulkan-without-memory` | integration | a `vulkan_library` without the board's shared slots and memory hooks: refused before it is tried (logged) |
 | `gfx-dma` | integration | with `shared_slots` and a fake device memory behind `dma_host_addr`: the read color buffer DMA, direct memory and shared-slots extensions offered; `rcUpdateColorBufferDMA` reads and `rcReadColorBufferDMA` writes the guest memory in place (the stream carries only the results), each looking up `pixels_size` bytes; the `protocol` case checks they are absent without shared slots |
 | `gfx-dma-bounds` | integration | the fake device memory followed by host memory that is not the guest's: pixels running past the block are refused both ways (-1, the memory after it untouched, the color buffer unchanged), as are addresses without memory; a `pixels_size` short of width x height x 4 makes the update read and the read write nothing; a read larger than the color buffer, whose size wraps in 32 bits, writes nothing |
 | `gfx-dma-buffers` | integration | a GLES 3.0 context and a GL buffer: `glMapBufferRangeDMA` copies it into the fake device memory and `glUnmapBufferDMA` back, in place; a range past the block or without memory is refused (nothing written there or after it, `GL_FALSE`, the buffer unchanged) |
@@ -596,7 +681,15 @@ free of a channel whose last reference gfxstream drops.
   parsers are Bison output (under Bison's exception: no notice) and
   flex output. `build-angle.sh` installs ANGLE's `LICENSE` and these into
   `<prefix>/share/angle/`, and `build-gfxstream.sh --angle` copies them
-  beside the renderer. MoltenVK is not used (Vulkan is off).
+  beside the renderer.
+- MoltenVK (Apple hosts) is Apache-2.0 (its `LICENSE`), loaded by the
+  renderer at run time. It links SPIRV-Cross and SPIRV-Tools (Apache-2.0)
+  and compiles in the SPIRV-Headers (Khronos' MIT-style licence),
+  Vulkan-Headers (Apache-2.0 OR MIT) and cereal (BSD-3-Clause); their
+  notices (`MOLTENVK_NOTICES`) go to `<prefix>/share/moltenvk/third_party/`.
+  Its build with Metal's private API cannot be distributed through Apple's
+  App Store. Khronos deprecated MoltenVK for Apple Silicon Macs
+  (KosmicKrisp) but keeps it the recommended Vulkan for iOS.
 
 ## G1 (macOS, iOS)
 
@@ -612,5 +705,7 @@ Simulator (`app/README.md`). What remains:
 
 1. Package `van_gfx` as a framework (today three loose dylibs in the app's
    `Frameworks`); the runtime resolves the same symbols.
-2. Vulkan (MoltenVK) as a separate step; its host-visible memory reaches the
-   guest through `map_user_memory`.
+2. Vulkan on the iPhone: built for `iphoneos` (Vulkan); its frame cost,
+   MoltenVK's private Metal API on iOS 27 and the GPU gate with Vulkan work
+   are to be seen on the device. Memory sharing between MoltenVK and ANGLE
+   (no CPU copy per frame) is not done.

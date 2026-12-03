@@ -40,6 +40,11 @@ van_add_test(NAME gfx-prefix-check SUITE tooling
 van_add_python_test(NAME gfx-angle-script SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_angle_script.py"
     ARGS --gfx "${CMAKE_CURRENT_SOURCE_DIR}/..")
+# build-moltenvk.sh with stub tools: the pin, the settings, the notices of
+# what the library contains, its checks.
+van_add_python_test(NAME gfx-moltenvk-script SUITE tooling
+    SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_moltenvk_script.py"
+    ARGS --gfx "${CMAKE_CURRENT_SOURCE_DIR}/..")
 # build-gfxstream.sh with stub tools: bounded configure and build, -j <= 16.
 van_add_python_test(NAME gfx-build-script SUITE tooling
     SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/test_build_script.py"
@@ -104,10 +109,16 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
 endif()
 
 set(gfx_cases protocol processes display compose update_color_buffer_yuv teardown_open teardown_racing_opens
-    environment dma dma_bounds dma_buffers sync_lifetime gpu_pause)
+    environment dma dma_bounds dma_buffers sync_lifetime gpu_pause vulkan_missing vulkan_without_memory)
 if(VAN_PLATFORM STREQUAL "macos")
     # Metal's refusals and a failed command buffer (metal_refuse.h)
     list(APPEND gfx_cases gpu_refusal gpu_refusal_teardown gpu_lost)
+    # Vulkan on the prefix's MoltenVK (gfx/README.md, Vulkan)
+    if(EXISTS "${VAN_GFXSTREAM_PREFIX}/lib/libMoltenVK.dylib")
+        list(APPEND gfx_cases vulkan)
+    else()
+        message(STATUS "gfx-vulkan: skipped, the gfxstream prefix has no MoltenVK (build-gfxstream.sh --moltenvk)")
+    endif()
 endif()
 foreach(case ${gfx_cases})
     string(REPLACE "_" "-" name "${case}")
@@ -122,7 +133,7 @@ foreach(case ${gfx_cases})
     # with the Mac's other GPU cases (runtime-vm-darwin*: another process's
     # GPU hang or long work fails a run or its timings)
     set(case_lock)
-    if(VAN_PLATFORM STREQUAL "macos" AND case MATCHES "^(sync_lifetime|gpu_)")
+    if(VAN_PLATFORM STREQUAL "macos" AND case MATCHES "^(sync_lifetime|gpu_|vulkan$)")
         set(case_lock RESOURCE_LOCK van-mac-gpu)
     endif()
     van_add_test(NAME gfx-${name} SUITE integration TIMEOUT 300

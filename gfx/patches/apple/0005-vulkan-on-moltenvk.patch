@@ -1,0 +1,194 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: Apple: Vulkan on the host's MoltenVK
+
+gfxstream_set_vulkan_library(path), called before the renderer is
+created, names the Vulkan library the renderer loads: MoltenVK itself
+(no loader), by its path. The dispatch then loads that library alone and
+reads or writes no environment variable (no ICD, loader, layer or
+MVK_CONFIG_* settings: the host's other threads may read their
+environment, and MoltenVK's configuration is compiled into the host's
+build), and VkEmulation takes the MoltenVK path (VK_KHR_portability_subset
+required, VK_EXT_metal_objects, Metal external memory) as it does for
+ANDROID_EMU_VK_ICD=moltenvk.
+
+gfxstream_get_vulkan_device(name, size) says whether the renderer has
+Vulkan (its emulation exists, so the guest is offered ANDROID_EMU_vulkan)
+and names the device.
+
+A Vulkan emulation that cannot be created (no library, no device, a
+missing extension) no longer fails the whole renderer in a build without
+CONFIG_AEMU: as the emulator does, Vulkan is turned off and the renderer
+goes on with GLES (the guest is not offered ANDROID_EMU_vulkan), unless
+VulkanNativeSwapchain or GuestVulkanOnly needs it.
+
+A direct-mapped VkDeviceMemory (vkMapMemoryIntoAddressSpaceGOOGLE: host
+memory shown to the guest at a guest-physical address) is unmapped through
+the VM operations before the host unmaps and frees it, also on the
+cleanup path that otherwise leaves the unmap to the address-space device's
+deallocation of the guest's block. The host's address-space device keeps
+the guest's range reserved until the guest frees it, so the unmap cannot
+race a new map of the range; without it a guest that kept its block after
+vkFreeMemory read and wrote freed host memory.
+
+VirtualAndroidNext (gfx/README.md, Vulkan); applies to the pinned commit
+in gfx/source.env after apple/0004-post-worker-thread.patch (Apple hosts
+only: the renderer's Vulkan is MoltenVK there and off elsewhere).
+---
+diff --git a/host/frame_buffer.cpp b/host/frame_buffer.cpp
+--- a/host/frame_buffer.cpp
++++ b/host/frame_buffer.cpp
+@@ -1345,7 +1345,17 @@ std::unique_ptr<FrameBuffer::Impl> FrameBuffer::Impl::Create(FrameBuffer* frameb
+                 impl->m_features.Vulkan.setEnabled(false);
+             }
+ #else
+-            return nullptr;
++            // VirtualAndroidNext: as the emulator does, the renderer goes on
++            // with GLES only (the guest is not offered Vulkan) unless Vulkan
++            // is mandatory for another feature.
++            if (impl->m_features.VulkanNativeSwapchain.enabled() ||
++                impl->m_features.GuestVulkanOnly.enabled()) {
++                return nullptr;
++            }
++            GFXSTREAM_WARNING("Vulkan is off: the renderer goes on with GLES only.");
++            impl->m_vulkanEnabled = false;
++            impl->m_vkInstance = VK_NULL_HANDLE;
++            impl->m_features.Vulkan.setEnabled(false);
+ #endif
+         } else {
+             impl->m_vulkanEnabled = true;
+@@ -2853,6 +2863,28 @@ __attribute__((visibility("default"))) void gfxstream_set_post_texture_hook(
+ }
+ #endif
+ 
++// VirtualAndroidNext: whether the renderer has Vulkan (its emulation was
++// created: the guest is offered ANDROID_EMU_vulkan), and the device's name
++// into |name| (|size| bytes, NUL-terminated) when it has. 1 or 0.
++extern "C" __attribute__((visibility("default"))) int gfxstream_get_vulkan_device(char* name,
++                                                                                    size_t size) {
++    FrameBuffer* fb = FrameBuffer::getFB();
++    if (name && size) name[0] = 0;
++    if (!fb || !fb->hasEmulationVk()) return 0;
++    char* device = nullptr;
++    char* driver = nullptr;
++    uint32_t driverVersion = 0, apiVersion = 0, vendor = 0, id = 0, type = 0;
++    uint64_t memory = 0;
++    if (fb->getVulkanEmulationDeviceInfo(&device, &driver, &driverVersion, &apiVersion, &vendor, &id,
++                                         &type, &memory) &&
++        device && name && size) {
++        snprintf(name, size, "%s", device);
++    }
++    free(device);
++    free(driver);
++    return 1;
++}
++
+ // VirtualAndroidNext: the host's GPU gate (gpu_gate.h); NULL hooks: none.
+ extern "C" __attribute__((visibility("default"))) void gfxstream_set_gpu_gate(gfxstream_gpu_gate_fn_t enter,
+                                                                               gfxstream_gpu_gate_fn_t leave,
+diff --git a/host/vulkan/vk_common_operations.cpp b/host/vulkan/vk_common_operations.cpp
+--- a/host/vulkan/vk_common_operations.cpp
++++ b/host/vulkan/vk_common_operations.cpp
+@@ -815,7 +815,8 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
+     bool surfaceSupported = vk_util::extensionsSupported(instanceExts, surfaceInstanceExtNames);
+ #if defined(__APPLE__)
+     const std::string vulkanIcd = gfxstream::base::getEnvironmentVariable("ANDROID_EMU_VK_ICD");
+-    const bool useMoltenVK = (vulkanIcd == "moltenvk");
++    // VirtualAndroidNext: or the host named MoltenVK (vulkan_dispatch.h)
++    const bool useMoltenVK = vkHostLibraryIsMoltenVK() || (vulkanIcd == "moltenvk");
+     const bool usePortabilityEnumeration =
+         vk_util::extensionsSupported(instanceExts, portabilityEnumerationNames);
+ #endif
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -8033,9 +8033,15 @@ class VkDecoderGlobalState::Impl {
+             // 2. unmapping at the wrong time (possibility of a parallel call
+             // to unmap vs. address space allocate and mapMemory leading to
+             // mapping the same gpa twice)
+-            if (mUseOldMemoryCleanupPath) {
+-                unmapMemoryAtGpa(memoryInfo.guestPhysAddr, memoryInfo.sizeToPage);
+-            }
++            //
++            // VirtualAndroidNext: the host's VM operation is unmapped here
++            // all the same, before the memory is freed: its unmap neither
++            // deadlocks nor races a new map of the range (the device keeps
++            // the guest's range reserved until the guest frees it, and a
++            // map needs a range without memory). Otherwise a guest that
++            // kept its address-space block after vkFreeMemory would reach
++            // freed host memory through it.
++            unmapMemoryAtGpa(memoryInfo.guestPhysAddr, memoryInfo.sizeToPage);
+         }
+ 
+         if (memoryInfo.needUnmap && memoryInfo.ptr) {
+diff --git a/host/vulkan/vulkan_dispatch.cpp b/host/vulkan/vulkan_dispatch.cpp
+--- a/host/vulkan/vulkan_dispatch.cpp
++++ b/host/vulkan/vulkan_dispatch.cpp
+@@ -36,6 +36,16 @@ static constexpr char kSwiftShaderIcdJson[] = "vk_swiftshader_icd.json";
+ 
+ static std::string sDirectDriverLibraryPath = "";
+ 
++// VirtualAndroidNext: the Vulkan library the host named with
++// gfxstream_set_vulkan_library() (empty: gfxstream's own search). Set before
++// the renderer starts, read by its first Vulkan dispatch.
++static std::string& hostVulkanLibrary() {
++    static std::string* path = new std::string;  // never freed
++    return *path;
++}
++
++bool vkHostLibraryIsMoltenVK() { return !hostVulkanLibrary().empty(); }
++
+ // Function to check if the current process is running with full elevated rights
+ static bool processInHighIntegrityMode() {
+     bool highIntegrity = false;
+@@ -299,6 +309,9 @@ class VulkanDispatchImpl {
+     }
+ 
+     std::vector<std::string> getPossibleLoaderPaths() {
++        if (!hostVulkanLibrary().empty()) {
++            return {hostVulkanLibrary()};
++        }
+         const std::string explicitPath =
+             gfxstream::base::getEnvironmentVariable("ANDROID_EMU_VK_LOADER_PATH");
+         if (!explicitPath.empty()) {
+@@ -479,6 +492,16 @@ void VulkanDispatchImpl::initialize(bool forTesting) {
+ #endif
+ 
+     mForTesting = forTesting;
++    if (!hostVulkanLibrary().empty()) {
++        // VirtualAndroidNext: MoltenVK itself, its configuration compiled in;
++        // no environment is read or written (other threads of the host may
++        // read theirs).
++        GFXSTREAM_INFO("Vulkan: the host's library %s", hostVulkanLibrary().c_str());
++        init_vulkan_dispatch_from_system_loader(sVulkanDispatchDlOpen, sVulkanDispatchDlSym,
++                                                &mDispatch);
++        mInitialized = true;
++        return;
++    }
+     initIcdPaths(mForTesting);
+ 
+     // In verbose logging and testing modes, also enable vulkan loader error and warning messages
+@@ -520,3 +543,10 @@ bool vkDispatchValid(const VulkanDispatch* vk) {
+ }  // namespace vk
+ }  // namespace host
+ }  // namespace gfxstream
++
++// VirtualAndroidNext: the Vulkan library (MoltenVK) the renderer loads, by
++// its path, before the renderer is created; NULL or "" restores gfxstream's
++// search.
++extern "C" __attribute__((visibility("default"))) void gfxstream_set_vulkan_library(const char* path) {
++    gfxstream::host::vk::hostVulkanLibrary() = path ? path : "";
++}
+diff --git a/host/vulkan/vulkan_dispatch.h b/host/vulkan/vulkan_dispatch.h
+--- a/host/vulkan/vulkan_dispatch.h
++++ b/host/vulkan/vulkan_dispatch.h
+@@ -22,6 +22,9 @@ namespace vk {
+ void ensureVulkanValidationLayersEnabled();
+ VulkanDispatch* vkDispatch(bool forTesting = false);
+ bool vkDispatchValid(const VulkanDispatch* vk);
++// VirtualAndroidNext: the host named its Vulkan library (MoltenVK) with
++// gfxstream_set_vulkan_library()
++bool vkHostLibraryIsMoltenVK();
+ 
+ }  // namespace vk
+ }  // namespace host

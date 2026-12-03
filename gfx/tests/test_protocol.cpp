@@ -296,7 +296,8 @@ int devmem_map_user(void*, uint64_t, void*, uint64_t)
 }
 void devmem_unmap_user(void*, uint64_t, uint64_t) {}
 
-int start_renderer(bool shared_slots = false)
+// vulkan_library: VanGfxConfig.vulkan_library (nullptr: none)
+int start_renderer(bool shared_slots = false, const char* vulkan_library = nullptr)
 {
     VanGfxConfig cfg{};
     cfg.struct_size = sizeof(cfg);
@@ -322,6 +323,7 @@ int start_renderer(bool shared_slots = false)
         cfg.map_user_memory = devmem_map_user;
         cfg.unmap_user_memory = devmem_unmap_user;
     }
+    cfg.vulkan_library = vulkan_library;
     if (g_api.init(&cfg) != 0) return -1;
     return g_api.register_services();
 }
@@ -1753,6 +1755,80 @@ TEST(dma)
     ref.close();
     pipe.close();
     proc.close();
+    CHECK(g_api.teardown(5000) == 0);
+}
+
+// Vulkan on the prefix's MoltenVK, named as the runtime names it (a file
+// name beside gfxstream): the guest is offered Vulkan with the features of
+// the stock image's driver, the info names the device, and GLES still
+// answers
+TEST(vulkan)
+{
+    REQUIRE(start_renderer(true, "libMoltenVK.dylib") == 0);
+    const VanGfxInfo i = info();
+    CHECK(i.vulkan == 1);
+    CHECK(std::strlen(i.vulkan_device) > 0);
+    CHECK(logged("Vulkan ") > 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    const std::string extensions = gl.gl_string(GL_EXTENSIONS);
+    for (const char* token : {"ANDROID_EMU_vulkan", "ANDROID_EMU_vulkan_null_optional_strings",
+                              "ANDROID_EMU_vulkan_ignored_handles", "ANDROID_EMU_vulkan_queue_submit_with_commands",
+                              "ANDROID_EMU_vulkan_batched_descriptor_set_update",
+                              "ANDROID_EMU_vulkan_free_memory_sync", "ANDROID_EMU_direct_mem",
+                              "ANDROID_EMU_read_color_buffer_dma"}) {
+        if (!has_token(extensions, token)) std::fprintf(stderr, "missing %s\n", token);
+        CHECK(has_token(extensions, token));
+    }
+    // a color buffer (it gets its Vulkan image too) round trips
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    const std::vector<uint8_t> pattern = gradient(kW, kH);
+    gl.update_color_buffer(cb, kW, kH, pattern);
+    CHECK(gl.read_color_buffer(cb, kW, kH) == pattern);
+    ref.close();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(5000) == 0);
+}
+
+// A Vulkan library that cannot be loaded (and, on a host without Vulkan,
+// any): the renderer goes on with GLES, the guest is not offered Vulkan and
+// the info says so; without the board's memory hooks a library is refused
+// before it is tried
+TEST(vulkan_missing)
+{
+    REQUIRE(start_renderer(true, "/nonexistent/libMoltenVK.dylib") == 0);
+    CHECK(info().vulkan == 0);
+    CHECK(info().vulkan_device[0] == 0);
+    CHECK(logged("Vulkan is off") > 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, puid);
+    CHECK(!has_token(gl.gl_string(GL_EXTENSIONS), "ANDROID_EMU_vulkan"));
+    CHECK(gl.renderer_version() == 1);
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(5000) == 0);
+}
+
+TEST(vulkan_without_memory)
+{
+    REQUIRE(start_renderer(false, "libMoltenVK.dylib") == 0);
+    CHECK(info().vulkan == 0);
+#ifdef __APPLE__
+    CHECK(logged("needs shared slots, DMA and the renderer-memory hooks") > 0);
+#else
+    CHECK(logged("no Vulkan library on this host") > 0);
+#endif
     CHECK(g_api.teardown(5000) == 0);
 }
 

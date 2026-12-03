@@ -69,8 +69,10 @@ endfunction()
 # Apple platforms the prefix has ANGLE (lib/libGLESv2.dylib,
 # share/angle/third_party/) whose ANGLE_SDK (share/angle/build.env) names
 # the platform's SDK too and whose ANGLE_PATCHES is the id of
-# <patches>/angle/*.patch. <ok> is TRUE or FALSE; <reason> says what
-# differs.
+# <patches>/angle/*.patch; a prefix with MoltenVK (lib/libMoltenVK.dylib:
+# the renderer's Vulkan, optional) has its notices (share/moltenvk/
+# third_party/) and MOLTENVK_SDK (share/moltenvk/build.env) names the
+# platform's SDK. <ok> is TRUE or FALSE; <reason> says what differs.
 function(van_gfx_check_prefix ok reason)
     cmake_parse_arguments(A "" "PREFIX;PLATFORM;PATCH_DIR" "" ${ARGN})
     set(sdk_name "${A_PLATFORM}")
@@ -136,6 +138,24 @@ function(van_gfx_check_prefix ok reason)
             set(${ok} FALSE PARENT_SCOPE)
             set(${reason} "${A_PREFIX} has ANGLE patches '${have}', gfx/patches/angle are '${want}'; rebuild ANGLE with gfx/scripts/build-angle.sh, then the prefix with build-gfxstream.sh --angle" PARENT_SCOPE)
             return()
+        endif()
+        if(EXISTS "${A_PREFIX}/lib/libMoltenVK.dylib")
+            if(NOT IS_DIRECTORY "${A_PREFIX}/share/moltenvk/third_party")
+                set(${ok} FALSE PARENT_SCOPE)
+                set(${reason} "${A_PREFIX} has MoltenVK without its notices (build it with gfx/scripts/build-gfxstream.sh --moltenvk <gfx/scripts/build-moltenvk.sh prefix>)" PARENT_SCOPE)
+                return()
+            endif()
+            van_gfx_build_env(have "${A_PREFIX}/share/moltenvk/build.env" MOLTENVK_SDK)
+            # recorded since the first build: none recorded does not match
+            if(have STREQUAL "")
+                set(have none)
+            endif()
+            van_gfx_sdk_matches(match "${A_PLATFORM}" "${have}")
+            if(NOT match)
+                set(${ok} FALSE PARENT_SCOPE)
+                set(${reason} "${A_PREFIX} has MoltenVK for '${have}', not ${sdk_name}; rebuild MoltenVK with gfx/scripts/build-moltenvk.sh --sdk ${sdk_name}, then the prefix with build-gfxstream.sh --moltenvk" PARENT_SCOPE)
+                return()
+            endif()
         endif()
     endif()
     set(${ok} TRUE PARENT_SCOPE)

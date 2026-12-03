@@ -41,7 +41,7 @@
 extern "C" {
 #endif
 
-#define VAN_GFX_ABI_VERSION 4u
+#define VAN_GFX_ABI_VERSION 5u
 /* The largest display width and height van_gfx_init() and
  * van_gfx_set_display() take (both at least 1). */
 #define VAN_GFX_MAX_DISPLAY 8192u
@@ -169,6 +169,17 @@ typedef struct VanGfxConfig {
      * must not block for long. NULL: no surfaces; ignored elsewhere. */
     void (*present_surface)(void *opaque, const VanGfxSurfaceFrame *frame);
     void *present_surface_opaque;
+    /* Apple hosts: the Vulkan library the renderer's Vulkan runs on
+     * (MoltenVK; gfx/README.md, Vulkan), loaded as it is: a path, or a file
+     * name ("libMoltenVK.dylib") in the directory of libgfxstream_backend;
+     * the guest is then offered ANDROID_EMU_vulkan (its Vulkan driver,
+     * vulkan.ranchu) unless the library, its device or an extension the
+     * renderer needs is missing (logged; the renderer goes on with GLES,
+     * VanGfxInfo.vulkan 0). Needs shared_slots, dma_host_addr,
+     * map_user_memory and unmap_user_memory (the guest maps host-visible
+     * Vulkan memory), else refused (logged). NULL: no Vulkan. Ignored on
+     * other hosts (logged). */
+    const char *vulkan_library;
 } VanGfxConfig;
 
 typedef struct VanGfxInfo {
@@ -187,6 +198,12 @@ typedef struct VanGfxInfo {
     /* 1: the guest is offered ANDROID_EMU_read_color_buffer_dma (shared
      * slots and DMA in VanGfxConfig, not turned off by an override). */
     uint32_t read_color_buffer_dma;
+    /* 1: the renderer has Vulkan and the guest is offered ANDROID_EMU_vulkan
+     * (VanGfxConfig.vulkan_library, or an override that turns Vulkan on) */
+    uint32_t vulkan;
+    /* the Vulkan device's name ("" without Vulkan, or where the host does
+     * not name it) */
+    char vulkan_device[128];
 } VanGfxInfo;
 
 /* Creates the renderer (EGL, GL threads). 0 on success, -1 on failure.

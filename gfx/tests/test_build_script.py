@@ -13,7 +13,10 @@ positive integer is refused before anything runs. As a macOS host (uname
 Darwin), --angle installs ANGLE's library, LICENSE, build.env and the
 notices of the code it compiles in (share/angle/third_party/) beside the
 renderer, and an ANGLE prefix without those notices is refused, as are
---sdk iphoneos with ANGLE that was not built for it and an unknown --sdk.
+--sdk iphoneos with ANGLE that was not built for it and an unknown --sdk;
+--moltenvk installs MoltenVK's library, LICENSE, build.env and notices
+beside the renderer, and refuses a MoltenVK prefix without its notices or
+built for another SDK, before anything runs.
 
 usage: test_build_script.py --script <build-gfxstream.sh> --source-env <file>
 """
@@ -209,6 +212,31 @@ def main():
                   out + str(lines))
         rc, out, lines = rig.run(["--sdk", "tvos"], env={"STUB_UNAME": "Darwin"})
         check(rc != 0 and "bad --sdk" in out and not lines, "an unknown --sdk is refused", out + str(lines))
+        # MoltenVK beside the renderer, with its notices, for the same SDK
+        mvk = os.path.join(root, "moltenvk-prefix")
+        for rel, text in (("lib/libMoltenVK.dylib", ""), ("share/moltenvk/LICENSE", "MoltenVK licence\n"),
+                          ("share/moltenvk/build.env", "MOLTENVK_SDK=macosx\n"),
+                          ("share/moltenvk/third_party/spirv-cross/LICENSE", "SPIRV-Cross licence\n")):
+            os.makedirs(os.path.dirname(os.path.join(mvk, rel)), exist_ok=True)
+            with open(os.path.join(mvk, rel), "w") as f:
+                f.write(text)
+        with open(os.path.join(angle, "share", "angle", "build.env"), "w") as f:
+            f.write("ANGLE_PATCHES=none\n")
+        rc, out, lines = rig.run(["--angle", angle, "--moltenvk", mvk], env={"STUB_UNAME": "Darwin"})
+        prefix = os.path.join(rig.work(), "prefix")
+        check(rc == 0 and os.path.exists(os.path.join(prefix, "lib", "libMoltenVK.dylib")) and
+              os.path.exists(os.path.join(prefix, "share", "moltenvk", "LICENSE")) and
+              os.path.exists(os.path.join(prefix, "share", "moltenvk", "build.env")) and
+              os.path.exists(os.path.join(prefix, "share", "moltenvk", "third_party", "spirv-cross", "LICENSE")),
+              "--moltenvk installs MoltenVK with its LICENSE, build.env and third-party notices", out)
+        rc, out, lines = rig.run(["--angle", angle, "--moltenvk", mvk, "--sdk", "iphoneos"],
+                                 env={"STUB_UNAME": "Darwin"})
+        check(rc != 0 and "not iphoneos" in out and not lines,
+              "--sdk iphoneos refuses ANGLE and MoltenVK for macOS before anything runs", out + str(lines))
+        shutil.rmtree(os.path.join(mvk, "share", "moltenvk", "third_party"))
+        rc, out, lines = rig.run(["--angle", angle, "--moltenvk", mvk], env={"STUB_UNAME": "Darwin"})
+        check(rc != 0 and "share/moltenvk/third_party" in out and not lines,
+              "a MoltenVK prefix without its notices is refused before anything runs", out + str(lines))
         shutil.rmtree(os.path.join(angle, "share", "angle", "third_party"))
         rc, out, lines = rig.run(["--angle", angle], env={"STUB_UNAME": "Darwin"})
         check(rc != 0 and "share/angle/third_party" in out and not lines,

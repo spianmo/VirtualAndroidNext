@@ -15,11 +15,14 @@
 #   <prefix>/share/angle/              ANGLE's LICENSE, third_party/ (the
 #                                      notices of code it compiles in) and
 #                                      build.env (--angle)
+#   <prefix>/lib/libMoltenVK.dylib     MoltenVK beside it (Apple hosts, --moltenvk)
+#   <prefix>/share/moltenvk/           MoltenVK's LICENSE, third_party/ and
+#                                      build.env (--moltenvk)
 #
 # usage: build-gfxstream.sh --work <dir> [--prefix <dir>] [--jobs <n>]
 #            [--archive <file>] [--cc <cc>] [--cxx <c++>]
 #            [--build-type Release|RelWithDebInfo|Debug] [--angle <ANGLE prefix>]
-#            [--sdk macosx|iphoneos|iphonesimulator]
+#            [--moltenvk <MoltenVK prefix>] [--sdk macosx|iphoneos|iphonesimulator]
 #        build-gfxstream.sh --check-pin
 #
 # Layout of <work>: dl/ (the archive), src-<commit>-p<patches>/ (extracted
@@ -35,7 +38,9 @@
 # iphonesimulator (on macOS) cross-compiles for iOS arm64 (deployment target
 # 17.4, as the application) with CMake's iOS support and Apple's clang,
 # with gfx/patches/ios/*.patch after the Apple ones (part of the id); --angle
-# then names ANGLE built for the same SDK (build-angle.sh --sdk). Ninja runs with
+# then names ANGLE built for the same SDK (build-angle.sh --sdk). --moltenvk
+# names the prefix of gfx/scripts/build-moltenvk.sh for the same SDK, whose
+# library is installed beside the renderer (the renderer's Vulkan). Ninja runs with
 # --jobs (default: the CPU count), at most 16 (the shared build server's
 # limit). The download, the configure and the build are bounded by
 # VAN_GFX_FETCH_TIMEOUT (default 600 s), VAN_GFX_CONFIGURE_TIMEOUT (default
@@ -108,7 +113,7 @@ gfx_patch_id() {
 	rm -f "$ids"
 }
 
-work= prefix= jobs= archive= cc= cxx= build_type=Release angle= sdk=
+work= prefix= jobs= archive= cc= cxx= build_type=Release angle= moltenvk= sdk=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--check-pin)
@@ -124,8 +129,9 @@ while [ $# -gt 0 ]; do
 	--cxx) cxx=$2; shift 2 ;;
 	--build-type) build_type=$2; shift 2 ;;
 	--angle) angle=$2; shift 2 ;;
+	--moltenvk) moltenvk=$2; shift 2 ;;
 	--sdk) sdk=$2; shift 2 ;;
-	-h | --help) sed -n '3,41p' "$0"; exit 0 ;;
+	-h | --help) sed -n '3,48p' "$0"; exit 0 ;;
 	*) die "unknown argument $1 (see --help)" ;;
 	esac
 done
@@ -158,6 +164,15 @@ if [ -n "$angle" ]; then
 	if [ "$angle_sdk" != "$sdk_name" ] && { [ -n "$angle_sdk" ] || [ "$ios" = yes ]; }; then
 		die "$angle is ANGLE for '${angle_sdk:-macosx}', not $sdk_name (build-angle.sh --sdk $sdk_name)"
 	fi
+fi
+if [ -n "$moltenvk" ]; then
+	[ "$(uname -s)" = Darwin ] || die "--moltenvk is for macOS"
+	[ -f "$moltenvk/lib/libMoltenVK.dylib" ] && [ -d "$moltenvk/share/moltenvk/third_party" ] ||
+		die "$moltenvk has no lib/libMoltenVK.dylib or share/moltenvk/third_party (gfx/scripts/build-moltenvk.sh)"
+	moltenvk=$(cd "$moltenvk" && pwd)
+	moltenvk_sdk=$(sed -n 's/^MOLTENVK_SDK=//p' "$moltenvk/share/moltenvk/build.env" 2>/dev/null)
+	[ "$moltenvk_sdk" = "$sdk_name" ] ||
+		die "$moltenvk is MoltenVK for '${moltenvk_sdk:-?}', not $sdk_name (build-moltenvk.sh --sdk $sdk_name)"
 fi
 case "$build_type" in Release | RelWithDebInfo | Debug) ;; *) die "bad --build-type $build_type" ;; esac
 for tool in cmake ninja curl tar gzip patch; do
@@ -286,6 +301,12 @@ if [ -n "$angle" ]; then
 	mkdir -p "$stage/share/angle"
 	cp "$angle/share/angle/LICENSE" "$angle/share/angle/build.env" "$stage/share/angle/"
 	cp -R "$angle/share/angle/third_party" "$stage/share/angle/"
+fi
+if [ -n "$moltenvk" ]; then
+	cp "$moltenvk/lib/libMoltenVK.dylib" "$stage/lib/"
+	mkdir -p "$stage/share/moltenvk"
+	cp "$moltenvk/share/moltenvk/LICENSE" "$moltenvk/share/moltenvk/build.env" "$stage/share/moltenvk/"
+	cp -R "$moltenvk/share/moltenvk/third_party" "$stage/share/moltenvk/"
 fi
 mkdir -p "$stage/share/gfxstream/patches"
 gfx_patches | while IFS= read -r p; do cp "$p" "$stage/share/gfxstream/patches/"; done
