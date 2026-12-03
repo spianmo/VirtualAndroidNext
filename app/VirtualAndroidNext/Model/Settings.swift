@@ -509,10 +509,12 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// with the device's time zone as the guest's and the display's cutout
     /// on this screen (GuestCutout). The RAM is `device`'s (else `ramMiB`);
     /// host video decoding is `device`'s switch where `hostDecodes` (this
-    /// device decodes in hardware; off without a device).
+    /// device decodes in hardware; off without a device), Vulkan `device`'s
+    /// switch where `vulkanBundled` (this build embeds MoltenVK).
     func prepareSettings(resetData: Bool = false, device: DeviceSettings? = nil,
                          timeZone: TimeZone = .current,
-                         hostDecodes: Bool = HostVideoDecoding.hardware) -> Images.PrepareSettings {
+                         hostDecodes: Bool = HostVideoDecoding.hardware,
+                         vulkanBundled: Bool = GuestVulkan.bundled) -> Images.PrepareSettings {
         var p = Images.PrepareSettings()
         p.timezone = timeZone.identifier
         p.ramMiB = device?.ramMiB ?? ramMiB
@@ -523,6 +525,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         p.selinux = selinuxPermissive ? "permissive" : nil
         p.hwTimeoutMultiplier = hwTimeoutMultiplier
         p.hostCodecs = (device?.hostVideoDecoding ?? false) && hostDecodes
+        p.vulkan = (device?.vulkan ?? false) && vulkanBundled
         p.resetData = resetData
         p.props = GuestCutout.props(display, screen: screen)
         return p
@@ -591,6 +594,9 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// command-line file where WebView 143 to 145 reads it, and removes its
     /// own once off; on by default
     var webGPUOffInWebViews = true
+    /// Vulkan and OpenGL ES 3.1 for the guest's apps (GuestVulkan; the
+    /// Device tab's Graphics card); off by default
+    var vulkan = false
     /// The keys of the device's entry this build does not know, written
     /// back as they were read (SettingsPassthrough.swift)
     var unknown = UnknownKeys()
@@ -599,7 +605,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
     /// encode(to:) writes every one
     enum CodingKeys: String, CodingKey, CaseIterable {
         case vcpus, ramMiB, includeInBackup, peripherals, adbNetwork, keyboard, outgoingCalls, hostVideoDecoding
-        case webGPUOffInWebViews
+        case webGPUOffInWebViews, vulkan
     }
 
     static let knownKeys = Set(CodingKeys.allCases.map(\.rawValue))
@@ -636,6 +642,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         outgoingCalls = try? c.decodeIfPresent(GuestOutgoingCalls.self, forKey: .outgoingCalls)
         hostVideoDecoding = (try? c.decodeIfPresent(Bool.self, forKey: .hostVideoDecoding)) ?? true
         webGPUOffInWebViews = (try? c.decodeIfPresent(Bool.self, forKey: .webGPUOffInWebViews)) ?? true
+        vulkan = (try? c.decodeIfPresent(Bool.self, forKey: .vulkan)) ?? false
         unknown = UnknownKeys(from: decoder, known: Self.knownKeys)
     }
 
@@ -650,6 +657,7 @@ struct DeviceSettings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(outgoingCalls, forKey: .outgoingCalls)
         try c.encode(hostVideoDecoding, forKey: .hostVideoDecoding)
         try c.encode(webGPUOffInWebViews, forKey: .webGPUOffInWebViews)
+        try c.encode(vulkan, forKey: .vulkan)
         try unknown.encode(to: encoder)
     }
 }

@@ -3590,6 +3590,17 @@
         }
       }
     },
+    "For games that need Vulkan or OpenGL ES 3.1. Apps then draw through ANGLE on Vulkan, which costs more of the processor. Takes effect at the next start." : {
+      "comment" : "Graphics card",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于需要 Vulkan 或 OpenGL ES 3.1 的游戏。开启后，应用经由 Vulkan 上的 ANGLE 绘制，会多占用一些处理器。下次启动时生效。"
+          }
+        }
+      }
+    },
     "Forget" : {
       "comment" : "Native code: Forget's button",
       "localizations" : {
@@ -8673,6 +8684,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "调高音量"
+          }
+        }
+      }
+    },
+    "Vulkan and OpenGL ES 3.1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vulkan 和 OpenGL ES 3.1"
           }
         }
       }

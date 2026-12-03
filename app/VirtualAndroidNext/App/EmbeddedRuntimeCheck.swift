@@ -2,8 +2,9 @@
 //
 // -VANCheckEmbeddedRuntime YES (Debug builds, iPhone): loads the guest's
 // frameworks and libraries the device build embeds (scripts/build-core.sh
-// --runtime; README.md, The guest's frameworks), reports each to standard
-// error and exits: 0 when every one loaded and has its entry point.
+// --runtime; README.md, The guest's frameworks; MoltenVK where it embeds
+// it), reports each to standard error and exits: 0 when every one loaded
+// and has its entry point.
 #if os(iOS) && DEBUG
 import Darwin
 import Foundation
@@ -21,7 +22,9 @@ enum EmbeddedRuntimeCheck {
             ("libGLESv2.dylib", "EGL_GetDisplay"),
             ("libgfxstream_backend.dylib", "gfxstream_set_post_texture_hook"),
             ("libvan_gfx.dylib", "van_gfx_init"),
-        ]
+        ] + (FileManager.default.fileExists(atPath: frameworks + "/" + GuestVulkan.library)
+            // the renderer's Vulkan, where the build embeds MoltenVK
+            ? [(GuestVulkan.library, "vkGetInstanceProcAddr")] : [])
         var failed = 0
         for (path, symbol) in items {
             let full = frameworks + "/" + path

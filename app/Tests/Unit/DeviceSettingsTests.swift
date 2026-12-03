@@ -402,6 +402,39 @@ final class DeviceSettingsTests: XCTestCase {
             """)
     }
 
+    /// Vulkan: each device's switch, off by default (also in a device entry
+    /// from before it), on where written so; prepare gets the profile's
+    /// vulkan option where the switch is on and this build embeds MoltenVK,
+    /// never without a device
+    func testVulkanSwitch() throws {
+        XCTAssertFalse(DeviceSettings().vulkan)
+        let before = try JSONDecoder().decode(DeviceSettings.self, from: Data(#"{"vcpus": 2}"#.utf8))
+        XCTAssertFalse(before.vulkan, "an entry from before the switch: off")
+        let wrongType = try JSONDecoder().decode(DeviceSettings.self, from: Data(#"{"vulkan": "yes"}"#.utf8))
+        XCTAssertFalse(wrongType.vulkan, "a value of the wrong type: the default")
+        var on = DeviceSettings()
+        on.vulkan = true
+        let data = try JSONEncoder().encode(on)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["vulkan"] as? Bool, true)
+        XCTAssertEqual(try JSONDecoder().decode(DeviceSettings.self, from: data), on)
+
+        let s = AppSettings()
+        XCTAssertTrue(s.prepareSettings(device: on, vulkanBundled: true).vulkan)
+        XCTAssertFalse(s.prepareSettings(device: DeviceSettings(), vulkanBundled: true).vulkan, "the switch off")
+        XCTAssertFalse(s.prepareSettings(device: on, vulkanBundled: false).vulkan, "no MoltenVK in this build")
+        XCTAssertFalse(s.prepareSettings(vulkanBundled: true).vulkan, "no device")
+    }
+
+    /// The image profiles offer Vulkan where the image's driver and ANGLE
+    /// were checked: API 37.0
+    func testVulkanProfiles() throws {
+        let profiles = try Fixtures.profiles()
+        XCTAssertTrue(profiles.hasOption(profile: "api37.0", option: GuestVulkan.option))
+        XCTAssertFalse(profiles.hasOption(profile: "api33", option: GuestVulkan.option))
+        XCTAssertFalse(profiles.hasOption(profile: "no-such-profile", option: GuestVulkan.option))
+    }
+
     /// The image profiles offer the option where the image's decoders were
     /// checked: API 37.0
     func testHostVideoDecodingProfiles() throws {
@@ -725,6 +758,7 @@ final class DeviceSettingsTests: XCTestCase {
         device.outgoingCalls = .iPhone
         device.hostVideoDecoding = false
         device.webGPUOffInWebViews = false
+        device.vulkan = true
         settings.devices["img"] = device
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

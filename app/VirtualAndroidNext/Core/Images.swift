@@ -200,6 +200,8 @@ enum Images {
         var noBootAnimation = false
         /// The profile's host_codecs launch option (host video decoding)
         var hostCodecs = false
+        /// The profile's vulkan launch option (GuestVulkan)
+        var vulkan = false
         /// > 0: the debug ramdisk with ro.hw_timeout_multiplier
         var hwTimeoutMultiplier: UInt32 = 0
         /// More adb_debug.prop lines (debug ramdisk).
@@ -229,6 +231,7 @@ enum Images {
         args.selinux = pool.make(optional: settings.selinux)
         args.no_boot_animation = settings.noBootAnimation
         args.host_codecs = settings.hostCodecs
+        args.vulkan = settings.vulkan
         args.hw_timeout_multiplier = settings.hwTimeoutMultiplier
         args.reset_data = settings.resetData
         args.timezone = pool.make(optional: settings.timezone)

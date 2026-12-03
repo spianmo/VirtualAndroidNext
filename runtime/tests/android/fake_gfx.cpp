@@ -67,6 +67,10 @@ __attribute__((visibility("default"))) int van_gfx_get_info(VanGfxInfo* info)
     std::snprintf(info->renderer, sizeof(info->renderer), "fake");
     std::snprintf(info->version, sizeof(info->version), "fake");
     info->read_color_buffer_dma = g_state.config.shared_slots && g_state.config.dma_host_addr ? 1 : 0;
+    if (g_state.config.vulkan_library && *g_state.config.vulkan_library && !g_state.vulkan_fails) {
+        info->vulkan = 1;
+        std::snprintf(info->vulkan_device, sizeof(info->vulkan_device), "fake vulkan");
+    }
     info->opengles_pipes = g_state.open_pipes;
     return 0;
 }

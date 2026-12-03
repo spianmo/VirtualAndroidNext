@@ -6,11 +6,11 @@
 // signals blocked and, as the freestanding kernel's host reports their
 // faults (set_host_thread_faults()), SIGSEGV unblocked, and its DMA hook
 // reaches no more than the one goldfish_address_space allocation behind
-// an access. The instance's bootconfig names the guest's Vulkan driver
-// while the overrides leave the renderer's Vulkan off: the run logs the
-// warning once (VAN_GFX_FEATURES unset); the renderer's Vulkan from the
-// overrides and the environment, and the guest's driver waiting only
-// without it, also alone. The host's peripherals of an embedder (van_vm_host), through
+// an access; a guest without a Vulkan driver gives the renderer no Vulkan
+// library. The renderer's Vulkan library for a guest with a driver (the
+// option's, the host's default, none) and the guest's driver waiting only
+// without the renderer's Vulkan, alone (guest_vulkan.h; the runs in
+// runtime-android-vulkan). The host's peripherals of an embedder (van_vm_host), through
 // the guest's pipes: its cameras listed (the stock fake camera off),
 // started (only at a listed size), refused and fed from the latest-frame
 // buffer (its new frames counted); the sensor mask the stock set and the
@@ -93,8 +93,6 @@ FakeGfxState* fake_state()
 
 TEST(renderer_threads_and_dma_bounds)
 {
-    // the overrides alone decide the renderer's Vulkan here
-    ::unsetenv("VAN_GFX_FEATURES");
     void* ram = ::mmap(nullptr, kRamSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     REQUIRE(ram != MAP_FAILED);
     Config c;
@@ -107,9 +105,6 @@ TEST(renderer_threads_and_dma_bounds)
     c.log = Sink{Sink::Kind::File, log_path};
     c.extensions = {"android"};
     c.extension_options["android.gfx"] = VAN_TEST_FAKE_GFX;
-    // the last item wins: off
-    c.extension_options["android.gfx_features"] = "Vulkan:enabled,HostComposition:disabled,Vulkan:disabled";
-    c.androidboot["androidboot.hardware.vulkan"] = "ranchu";
     std::string err;
     auto rt = Runtime::create(c, RamInfo{ram, kRamSize}, UserMode::Engine, &err);
     REQUIRE(rt);
@@ -127,18 +122,8 @@ TEST(renderer_threads_and_dma_bounds)
     CHECK(fake->init_caller.recorded && fake->init_caller.sigalrm_blocked && fake->init_caller.sigio_blocked);
     CHECK(fake->init_thread.recorded && fake->init_thread.sigalrm_blocked && fake->init_thread.sigio_blocked);
     CHECK(!fake->init_caller.sigsegv_blocked && !fake->init_thread.sigsegv_blocked);
-    {
-        std::ifstream in(log_path);
-        std::string line;
-        int warnings = 0;
-        while (std::getline(in, line)) {
-            if (line.rfind("van-rt: android: warning: androidboot.hardware.vulkan=ranchu but the renderer has no "
-                           "Vulkan",
-                           0) == 0)
-                warnings++;
-        }
-        CHECK_EQ(warnings, 1);
-    }
+    // a guest without a Vulkan driver: no Vulkan library for the renderer
+    CHECK(fake->config.vulkan_library == nullptr);
 
     // The DMA hook: two adjacent shared slots, adjacent host memory too.
     const VanGfxConfig& cfg = fake->config;
@@ -203,23 +188,24 @@ TEST(renderer_threads_and_dma_bounds)
     ::munmap(ram, kRamSize);
 }
 
-// The renderer's Vulkan: the last exact "Vulkan:" item of the overrides,
-// then of the environment; the guest's driver waits only when the
-// bootconfig names one and the renderer has none
+// The renderer's Vulkan library: only for a guest with a Vulkan driver, the
+// option's (absent: the host's default, MoltenVK on Apple hosts; none:
+// none); the guest's driver waits only when the bootconfig names one and
+// the renderer has none
 TEST(renderer_vulkan_and_the_guest_driver)
 {
     namespace android = van::runtime::android;
-    CHECK(!android::renderer_has_vulkan("", nullptr));
-    CHECK(!android::renderer_has_vulkan("HostComposition:disabled", nullptr));
-    CHECK(android::renderer_has_vulkan("Vulkan:enabled", nullptr));
-    CHECK(android::renderer_has_vulkan("HostComposition:disabled,Vulkan:enabled", nullptr));
-    CHECK(!android::renderer_has_vulkan("Vulkan:enabled,HostComposition:disabled,Vulkan:disabled", nullptr));
-    CHECK(android::renderer_has_vulkan("Vulkan:disabled,Vulkan:enabled", nullptr));
-    CHECK(!android::renderer_has_vulkan("Vulkan:enabledX,XVulkan:enabled,vulkan:enabled", nullptr));
-    CHECK(android::renderer_has_vulkan("", "Vulkan:enabled"));
-    CHECK(!android::renderer_has_vulkan("Vulkan:enabled", "Vulkan:disabled"));
-    CHECK(android::renderer_has_vulkan("Vulkan:disabled", "Vulkan:enabled"));
-    CHECK(android::renderer_has_vulkan("Vulkan:enabled", ""));
+    const std::string none = "none", lib = "/opt/vk/libvulkan.so.1";
+    CHECK(android::renderer_vulkan_library("", nullptr).empty());
+    CHECK(android::renderer_vulkan_library("", &lib).empty());
+    CHECK_EQ(android::renderer_vulkan_library("ranchu", nullptr), std::string(android::kDefaultVulkanLibrary));
+#ifdef __APPLE__
+    CHECK_EQ(android::renderer_vulkan_library("ranchu", nullptr), std::string("libMoltenVK.dylib"));
+#else
+    CHECK(android::renderer_vulkan_library("ranchu", nullptr).empty());
+#endif
+    CHECK(android::renderer_vulkan_library("ranchu", &none).empty());
+    CHECK_EQ(android::renderer_vulkan_library("ranchu", &lib), lib);
     CHECK(android::guest_vulkan_waits("ranchu", false));
     CHECK(!android::guest_vulkan_waits("ranchu", true));
     CHECK(!android::guest_vulkan_waits("", false));

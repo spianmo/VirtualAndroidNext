@@ -343,6 +343,8 @@ PrepareResult prepare_impl(const fs::path &installed_dir_in, const fs::path &out
     b.boot_animation = !(settings.no_boot_animation && apply_option("no_boot_animation"));
     if (settings.host_codecs)
         apply_option("host_codecs");
+    if (settings.vulkan)
+        apply_option("vulkan");
 
     // Debug ramdisk fragment: first-stage init copies /adb_debug.prop to
     // /debug_ramdisk when /force_debuggable exists; second-stage init loads

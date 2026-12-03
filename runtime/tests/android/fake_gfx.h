@@ -49,6 +49,9 @@ struct FakeGfxState {
     // a renderer without the gate (a host other than Apple's): the state's
     // gate 0, van_gfx_set_gpu_paused() -1 (counted)
     bool no_gate = false;
+    // Vulkan: van_gfx_get_info() reports it (device "fake vulkan") when
+    // van_gfx_init() was given a library, unless vulkan_fails
+    bool vulkan_fails = false;
 };
 
 // The library's state (dlsym "van_fake_gfx_state").

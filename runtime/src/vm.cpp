@@ -629,6 +629,13 @@ VAN_VM_EXPORT int van_vm_start(van_vm* vm, char* error, size_t error_size)
         vm->error = why;
         return -1;
     }
+    // a guest with a Vulkan driver on a kept renderer without Vulkan
+    if (const auto it = cfg.androidboot.find("androidboot.hardware.vulkan");
+        !vm->gfx.empty() && it != cfg.androidboot.end() && !android::renderer_serves_vulkan(it->second, &why)) {
+        set_error(error, error_size, why);
+        vm->error = why;
+        return -1;
+    }
     // the instance's lock for the runs of this start (images/README.md,
     // Snapshots: they refuse while it is held)
     const int instance_lock = van::runtime::lock_instance(plan.vm, &why);

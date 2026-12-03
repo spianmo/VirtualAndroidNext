@@ -14,6 +14,9 @@
 // Options (ext.android.<key>):
 //   gfx                  path of libvan_gfx.so; absent or "none": no renderer
 //   gfx_features         gfxstream feature overrides (VanGfxConfig.feature_overrides)
+//   gfx_vulkan           the renderer's Vulkan library for a guest with a Vulkan
+//                        driver (default: MoltenVK beside the renderer on Apple
+//                        hosts); none: no Vulkan
 //   gfx_log              error, warning (default), info or debug
 //   screenshot           write the last posted frame of display 0 to this PNG
 //   screenshot_period    seconds between checks for a new frame (default 30)
@@ -341,7 +344,8 @@ struct Process {
     std::string gfx_path;                     // the renderer's library
     uint32_t width = 0, height = 0, dpi = 0;  // its display
     std::string renderer_name;
-    bool renderer_vulkan = false;  // renderer_has_vulkan() of its overrides
+    bool renderer_vulkan = false;  // VanGfxInfo.vulkan: the guest is offered Vulkan
+    std::string vulkan_library;    // VanGfxConfig.vulkan_library it was given
     // gfxstream's goldfish_sync handler, registered on each run's device
     std::atomic<VanGfxTriggerWaitFn> trigger_wait{nullptr};
     const van::runtime::android::Embedder* embedder = nullptr;
@@ -459,6 +463,9 @@ struct State {
     Runtime* rt = nullptr;
     std::string gfx_path;
     std::string gfx_features;
+    // ext.android.gfx_vulkan (gfx_vulkan_set: given)
+    std::string gfx_vulkan;
+    bool gfx_vulkan_set = false;
     int gfx_log = VAN_GFX_LOG_WARNING;
     uint32_t width = 720;  // display 0
     uint32_t height = 1280;
@@ -2436,16 +2443,33 @@ bool resolve(void* handle, const char* name, Fn& out, std::string* error)
     return true;
 }
 
-// The guest's Vulkan driver against the renderer's Vulkan (guest_vulkan.h).
-// The bootconfig is the instance's, made by prepare.
-void check_guest_vulkan(Runtime& rt, bool renderer_vulkan)
+// androidboot.hardware.vulkan of the run's bootconfig (the instance's,
+// made by prepare): the guest's Vulkan driver, "" for none
+std::string guest_vulkan_driver(const Runtime& rt)
 {
     const auto& boot = rt.config().androidboot;
     const auto it = boot.find("androidboot.hardware.vulkan");
-    if (it == boot.end() || !van::runtime::android::guest_vulkan_waits(it->second, renderer_vulkan)) return;
-    rt.log("android: warning: androidboot.hardware.vulkan=%s but the renderer has no Vulkan: the guest's Vulkan "
-           "driver waits forever for its first answer (WebView, Vulkan apps); prepare the instance again",
-           it->second.c_str());
+    return it == boot.end() ? std::string() : it->second;
+}
+
+// The guest's Vulkan driver against the renderer's Vulkan (guest_vulkan.h):
+// false with the reason when the driver would wait forever (the run does
+// not start)
+bool check_guest_vulkan(const Runtime& rt, const Process& p, bool fresh, std::string* error)
+{
+    const std::string driver = guest_vulkan_driver(rt);
+    if (!van::runtime::android::guest_vulkan_waits(driver, p.renderer_vulkan)) return true;
+    std::string why;
+    if (!fresh)
+        why = "this process's renderer started without Vulkan; a guest with Vulkan starts with the process";
+    else if (p.vulkan_library.empty())
+        why = "no Vulkan library for the renderer (ext.android.gfx_vulkan)";
+    else
+        why = "the renderer's Vulkan on " + p.vulkan_library + " did not start (the renderer's log says why)";
+    if (error)
+        *error = "android: the guest's Vulkan driver (androidboot.hardware.vulkan=" + driver +
+                 ") needs the renderer's Vulkan: " + why + "; prepare the instance without Vulkan";
+    return false;
 }
 
 // Whether this process's renderer can serve a run of the renderer library
@@ -2590,6 +2614,10 @@ bool start_renderer(State& s, std::string* error)
     c.log = gfx_log;
     c.log_opaque = &p;
     c.min_log_level = s.gfx_log;
+    // Vulkan for a guest with a Vulkan driver (guest_vulkan.h)
+    p.vulkan_library = van::runtime::android::renderer_vulkan_library(guest_vulkan_driver(rt),
+                                                                      s.gfx_vulkan_set ? &s.gfx_vulkan : nullptr);
+    c.vulkan_library = p.vulkan_library.empty() ? nullptr : p.vulkan_library.c_str();
     if (x.init(&c) != 0) {
         if (error) *error = "android: the renderer did not start (van_gfx_init)";
         return false;
@@ -2602,15 +2630,17 @@ bool start_renderer(State& s, std::string* error)
     info.struct_size = sizeof(info);
     if (x.get_info(&info) == 0) {
         p.renderer_name = info.renderer;
-        rt.log("android: renderer %s (%s), GLES %d.%d, display %ux%u at %u dpi, read color buffer DMA %s",
+        p.renderer_vulkan = info.vulkan != 0;
+        rt.log("android: renderer %s (%s), GLES %d.%d, display %ux%u at %u dpi, read color buffer DMA %s, "
+               "Vulkan %s",
                info.renderer, info.vendor, info.gles_major, info.gles_minor, c.display_width, c.display_height,
-               c.display_dpi, info.read_color_buffer_dma ? "on" : "off");
+               c.display_dpi, info.read_color_buffer_dma ? "on" : "off",
+               info.vulkan ? (info.vulkan_device[0] ? info.vulkan_device : "on") : "off");
     }
     p.gfx_path = s.gfx_path;
     p.width = s.width;
     p.height = s.height;
     p.dpi = s.dpi;
-    p.renderer_vulkan = van::runtime::android::renderer_has_vulkan(s.gfx_features, std::getenv("VAN_GFX_FEATURES"));
     // the GPU gate, where the renderer's state says it has one (Apple
     // hosts; the functions are there on every host): a pause the embedder
     // asked before the renderer existed closes it now, before the guest
@@ -2738,6 +2768,14 @@ bool android_init(Runtime& rt, std::string* error)
     g->rt = &rt;
     if (const auto* v = option(rt, "gfx"); v && *v != "none") g->gfx_path = *v;
     if (const auto* v = option(rt, "gfx_features")) g->gfx_features = *v;
+    if (const auto* v = option(rt, "gfx_vulkan")) {
+        if (v->empty()) {
+            if (error) *error = "android: gfx_vulkan is a library or none";
+            return false;
+        }
+        g->gfx_vulkan = *v;
+        g->gfx_vulkan_set = true;
+    }
     if (const auto* v = option(rt, "gfx_log")) {
         if (*v == "error") g->gfx_log = VAN_GFX_LOG_ERROR;
         else if (*v == "warning") g->gfx_log = VAN_GFX_LOG_WARNING;
@@ -2939,6 +2977,9 @@ bool android_start(Runtime& rt, std::string* error)
         if (error) *error = "android: " + why;
         return false;
     }
+    // an earlier run's renderer has Vulkan for this run's guest, or the run
+    // does not start (before anything changes)
+    if (p.gfx.up && !check_guest_vulkan(rt, p, false, error)) return false;
     if (p.gfx.up) {
         // an earlier run's renderer serves this run's board, with this
         // run's display (none of the last run's guest connections is open:
@@ -2981,7 +3022,8 @@ bool android_start(Runtime& rt, std::string* error)
                    lost.c_str());
             if (p.embedder && p.embedder->gpu_lost) p.embedder->gpu_lost(p.embedder->opaque, lost.c_str());
         }
-    } else {
+    }
+    if (!p.gfx.up) {
         bool ok = false;
         std::string why;
         van::runtime::start_host_thread([&] { ok = start_renderer(*g, &why); }).join();
@@ -2989,8 +3031,10 @@ bool android_start(Runtime& rt, std::string* error)
             if (error) *error = why;
             return false;
         }
+        // its Vulkan, as the guest's driver needs it (it stays for the
+        // process either way)
+        if (!check_guest_vulkan(rt, p, true, error)) return false;
     }
-    check_guest_vulkan(rt, p.renderer_vulkan);
     start_host_codecs(rt, p.gfx.up ? p.gfx.update_color_buffer : nullptr);
     if (!g->screenshot.empty()) g->screenshot_thread = van::runtime::start_host_thread([] { screenshot_loop(g); });
     start_guest_cutout(rt);
@@ -3269,6 +3313,17 @@ bool gpu_lost(std::string* reason)
 bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why)
 {
     return serves(gfx, width, height, dpi, why);
+}
+
+bool renderer_serves_vulkan(const std::string& driver, std::string* why)
+{
+    const Process& p = proc();
+    if (!p.gfx.up || !van::runtime::android::guest_vulkan_waits(driver, p.renderer_vulkan)) return true;
+    if (why)
+        *why = "the guest's Vulkan driver (androidboot.hardware.vulkan=" + driver +
+               ") needs the renderer's Vulkan: this process's renderer started without Vulkan; a guest with "
+               "Vulkan starts with the process";
+    return false;
 }
 
 bool set_keyboard(uint32_t keyboard)

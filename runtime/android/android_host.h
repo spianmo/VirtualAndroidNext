@@ -110,6 +110,13 @@ bool gpu_lost(std::string* reason);
 // differs (a library without van_gfx_set_display(), or guest connections
 // of an earlier run still open). The run's start makes the same checks.
 bool renderer_serves(const std::string& gfx, uint32_t width, uint32_t height, uint32_t dpi, std::string* why);
+// Whether the process's renderer can serve a guest whose bootconfig names
+// that Vulkan driver (androidboot.hardware.vulkan; "" none), asked between
+// runs: false with the reason when the renderer runs already without Vulkan
+// and the guest has a driver (runtime/README.md, Vulkan; a renderer not yet
+// made takes Vulkan at the run's start, which refuses the run if it does
+// not get it). The run's start makes the same check.
+bool renderer_serves_vulkan(const std::string& driver, std::string* why);
 
 // The guest's keyboard (van/vm.h, enum van_vm_keyboard) for the run in
 // progress, at once (or once its boot completed), and for every later run

@@ -72,14 +72,15 @@ commands:
                               [--serial S] [--skin WxH] [--density DPI]
                               [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
                               [--selinux enforcing|permissive] [--no-boot-anim]
-                              [--host-codecs] [--hw-timeout-multiplier N]
+                              [--host-codecs] [--vulkan] [--hw-timeout-multiplier N]
                               [--debug-prop key=value]... [--prop key=value]... [--reset-data]
                               [--unsupported-level]
                               boot inputs of an instance; --hw-timeout-multiplier
                               and --debug-prop add the debug ramdisk (adb_debug.prop,
                               androidboot.verifiedbootstate=orange); --host-codecs:
                               the profile's host video decoding (a runtime that
-                              serves it); --unsupported-level prepares an image of
+                              serves it); --vulkan: the profile's Vulkan and ANGLE
+                              (a renderer with Vulkan); --unsupported-level prepares an image of
                               a level its profile marks unsupported (developers)
   snapshot create <instance> [--name N] [--creator TEXT]
   snapshot list <instance> [--json]
@@ -803,6 +804,7 @@ int cmd_prepare(const Args &a)
     s.selinux = a.get("--selinux");
     s.no_boot_animation = a.flag("--no-boot-anim");
     s.host_codecs = a.flag("--host-codecs");
+    s.vulkan = a.flag("--vulkan");
     if (a.flag("--hw-timeout-multiplier"))
         s.hw_timeout_multiplier =
             std::uint32_t(parse_number("--hw-timeout-multiplier", a.get("--hw-timeout-multiplier")));

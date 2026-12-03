@@ -44,6 +44,10 @@ struct PrepareSettings {
     // (nothing for a profile without it). Only where the host serves it
     // (runtime/README.md, Host video decoding).
     bool host_codecs = false;
+    // The guest's Vulkan driver and its ANGLE as the system's GLES: the
+    // profile's options.vulkan (nothing for a profile without it). Only for
+    // a renderer with Vulkan (runtime/README.md, Vulkan).
+    bool vulkan = false;
     // Debug ramdisk fragment (boot.debug_ramdisk = force_debuggable):
     // /force_debuggable and /adb_debug.prop in the initrd overlay, and
     // androidboot.verifiedbootstate=orange. 0: no ro.hw_timeout_multiplier.

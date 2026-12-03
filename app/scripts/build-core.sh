@@ -31,7 +31,8 @@
 #                                   path of that SDK
 #   <core>/ios-<sdk>-renderer/      libvan_gfx.dylib (run path
 #                                   @loader_path), libgfxstream_backend.dylib,
-#                                   ANGLE's libGLESv2.dylib
+#                                   ANGLE's libGLESv2.dylib, and MoltenVK's
+#                                   libMoltenVK.dylib where the prefix has it
 #   <core>/ios-<sdk>-notices/       the notices of all of them (the project's
 #                                   licence, the kernel's NOTICE with its
 #                                   source, gfxstream's, ANGLE's and
@@ -177,6 +178,8 @@ EOF
     mkdir -p "$renderer"
     cp "$rt/gfx/libvan_gfx.dylib" "$gfx_prefix/lib/libgfxstream_backend.dylib" "$gfx_prefix/lib/libGLESv2.dylib" \
         "$renderer/"
+    # the renderer's Vulkan (gfx/README.md, Vulkan), where the prefix has it
+    [ ! -f "$gfx_prefix/lib/libMoltenVK.dylib" ] || cp "$gfx_prefix/lib/libMoltenVK.dylib" "$renderer/"
     chmod u+w "$renderer"/*.dylib
     # the renderer finds its libraries beside it in the application
     "$timeout" 60 install_name_tool -add_rpath @loader_path "$renderer/libvan_gfx.dylib" </dev/null

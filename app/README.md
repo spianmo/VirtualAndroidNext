@@ -441,10 +441,13 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   per SDK (`<sdk>`: `device` or `simulator`)
   `<core>/ios-<sdk>-frameworks/` (the two frameworks),
   `<core>/ios-<sdk>-renderer/` (`libvan_gfx.dylib` with an `@loader_path`
-  run path, `libgfxstream_backend.dylib`, ANGLE's `libGLESv2.dylib`) and
+  run path, `libgfxstream_backend.dylib`, ANGLE's `libGLESv2.dylib`, and
+  MoltenVK's `libMoltenVK.dylib` where the prefix has it: gfx/README.md,
+  Vulkan) and
   `<core>/ios-<sdk>-notices/` (`notices.py stage`; it refuses a prefix
   without ANGLE's or gfxstream's licence or one of `gfx/angle.env`'s
-  `ANGLE_NOTICES`). A run removes the slice it is not given, so a core's
+  `ANGLE_NOTICES`, and one with MoltenVK without its licence or one of
+  `gfx/moltenvk.env`'s `MOLTENVK_NOTICES`). A run removes the slice it is not given, so a core's
   guest frameworks are of one revision.
 - The app's post-build phase copies the SDK's frameworks and renderer
   into `Frameworks` and signs each with the app's identity (ad hoc in the
@@ -466,7 +469,9 @@ app/scripts/install-device.sh [--configuration Debug --check-runtime] [--no-enti
   banner); `gfxstream/` (Apache-2.0 `LICENSE`, `third_party/` licences,
   `patches/`, `source.env`, `build.env`) for `libgfxstream_backend.dylib`;
   `angle/` (BSD-3-Clause `LICENSE`, `third_party/<name>/` for each
-  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`; `libslirp/`
+  `ANGLE_NOTICES`, `build.env`) for `libGLESv2.dylib`; `moltenvk/`
+  (Apache-2.0 `LICENSE`, `third_party/<name>/` for each `MOLTENVK_NOTICES`,
+  `build.env`) for `libMoltenVK.dylib`; `libslirp/`
   (BSD-3-Clause `LICENSE`, `COPYRIGHT`, `MIT-NOTICES`: the notice of each
   of its MIT-licensed files, `SOURCE`: the pin) for the libslirp in
   `VanVM.framework`. The app does not show them yet.
@@ -2069,6 +2074,16 @@ is cards (`UI/Device/`, one file each):
   iPhone's VideoToolbox (runtime/README.md, Host video decoding); it
   applies at the next start. Off, or elsewhere, the guest decodes in
   software as before.
+- Graphics (`GraphicsCard`), where this build embeds MoltenVK beside its
+  renderer (`GuestVulkan.bundled`: `Frameworks/libMoltenVK.dylib`, staged
+  by `scripts/build-core.sh` from a gfxstream prefix with MoltenVK) and the
+  image's profile has the `vulkan` launch option (API 37.0): Vulkan and
+  OpenGL ES 3.1 (`DeviceSettings.vulkan`, off by default;
+  `device.vulkan`), which has prepare give the guest its Vulkan driver and
+  the image's ANGLE as every app's OpenGL ES (runtime/README.md, Vulkan),
+  for games that need more than OpenGL ES 3.0; it applies at the next
+  start. Apps then draw through ANGLE on Vulkan, at more cost to the
+  processor.
 - Web views (`WebViewsCard`), for every image but a Play Store one (a
   user build, whose WebView reads no command-line file:
   `LaunchOptionNotes.webViewReadsCommandLine`): Turn off WebGPU in web

@@ -10,13 +10,13 @@
 #                        --vanimg <vanimg> --gfx <libvan_gfx.so> [--mode engine|ptrace]
 #                        [--freestanding [--host-page N] [--vcpus N]]
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
-#                        [--hw-timeout-multiplier N] [--vkprobe <file>]
+#                        [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan --gpuprobe <file>]
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
 #                        [--host-page N] [--vcpus N] [--engine-profile <dir> [--profile-root <dir>]]
 #                        [--engine-units <page set> [--engine-units-map pinned|state]]
 #                        [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
-#                        [--hw-timeout-multiplier N] [--vkprobe <file>]
+#                        [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan --gpuprobe <file>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
@@ -81,7 +81,17 @@
 # after it, so the ANR leg sees it within its 15 s only at a multiplier
 # of 0 to 2 (HTML Viewer is then displayed all the same), and at the
 # default 20 it shows as HTML Viewer not displayed within the 20 s; the
-# probe and ro.hardware.vulkan catch it at any multiplier. A bug report the guest
+# probe and ro.hardware.vulkan catch it at any multiplier. --vulkan prepares
+# the instance with the vulkan launch option (images/README.md: the guest's
+# Vulkan driver and its ANGLE as every process's GLES) and then requires,
+# instead of an instance without a driver: ro.boot.hardware.vulkan and
+# ro.hardware.vulkan ranchu, ro.hardware.egl angle, the runtime's renderer
+# line with its Vulkan device, and the guest program of --gpuprobe (a guest
+# build of tests/guest/gpuprobe.c; default VAN_TEST_GPUPROBE) passing within
+# 120 s: an OpenGL ES 3.1 context for Unreal Engine 4's attribute list
+# (EGL_CONTEXT_FLAGS_KHR 0), its compute shader's result, a Vulkan device
+# with its host-visible memory written by the CPU, copied by the GPU and
+# read back, and mapped and freed again. A bug report the guest
 # asks for (bugreportd: UwbServiceCore requested one soon after boot while
 # nothing answered the UWB HAL's port; any ANR may) redraws the status bar and
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
@@ -129,10 +139,11 @@ set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--engine-units <page set> [--engine-units-map pinned|state]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--engine-units <page set> [--engine-units-map pinned|state]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan --gpuprobe <file>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
 profile_root= units_file= units_map=pinned low_window=0 hw_timeout_multiplier=20 vkprobe=${VAN_TEST_VKPROBE:-}
+vulkan=0 gpuprobe=${VAN_TEST_GPUPROBE:-}
 vcpus=${VAN_TEST_VCPUS:-1}
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -159,6 +170,8 @@ while [ $# -gt 0 ]; do
 	--low-window) low_window=1; shift ;;
 	--hw-timeout-multiplier) hw_timeout_multiplier=$2; shift 2 ;;
 	--vkprobe) vkprobe=$2; shift 2 ;;
+	--vulkan) vulkan=1; shift ;;
+	--gpuprobe) gpuprobe=$2; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -192,6 +205,8 @@ case $hw_timeout_multiplier in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $units_map in pinned|state) ;; *) echo "$usage" >&2; exit 2 ;; esac
 [ -z "$units_file" ] || [ -f "$units_file" ] || { echo "android-boot-test: no page set at $units_file" >&2; exit 2; }
 [ -z "$vkprobe" ] || [ -f "$vkprobe" ] || { echo "android-boot-test: no guest probe at $vkprobe" >&2; exit 2; }
+[ "$vulkan" -eq 0 ] || [ -f "$gpuprobe" ] ||
+	{ echo "android-boot-test: --vulkan needs --gpuprobe <guest build of tests/guest/gpuprobe.c>" >&2; exit 2; }
 [ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ] &&
 	[ -z "$profile_dir" ] && [ -z "$units_file" ] && [ "$low_window" -eq 0 ]; } ||
 	{ echo "android-boot-test: --suspend, --host-windows, --working-set, --engine-profile, --engine-units and --low-window need --kernel and --launcher" >&2; exit 2; }
@@ -253,8 +268,11 @@ vm=$scratch/vm logs=$scratch/logs
 rm -rf "$logs"
 multiplier=()
 [ "$hw_timeout_multiplier" -eq 0 ] || multiplier=(--hw-timeout-multiplier "$hw_timeout_multiplier")
+launch_options=()
+[ "$vulkan" -eq 0 ] || launch_options=(--vulkan)
 timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-anim \
-	${multiplier[@]+"${multiplier[@]}"} --selinux "$selinux" --reset-data </dev/null >"$scratch/prepare.log"
+	${multiplier[@]+"${multiplier[@]}"} ${launch_options[@]+"${launch_options[@]}"} --selinux "$selinux" --reset-data \
+	</dev/null >"$scratch/prepare.log"
 
 exts=(--extensions android --ext "android.gfx=$gfx" --ext "android.gfx_features=HostComposition:disabled"
       --ext "android.screenshot=$logs/screen.png" --ext android.screenshot_period=1)
@@ -556,9 +574,19 @@ bootvk=$(adb 'getprop ro.boot.hardware.vulkan' | tr -d '\r\n')
 responsive
 # the instance names no driver; the one the image's vendor names itself
 # on API 33 and 34 (their build.prop: ranchu) must answer the probe, and
-# no other level may name one
-[ -z "$bootvk" ] || webview+=("the instance names a Vulkan driver: ro.boot.hardware.vulkan is '$bootvk'")
-if [ -n "$vk" ]; then
+# no other level may name one; with --vulkan the instance's driver, on the
+# renderer's Vulkan, and the guest's ANGLE as its EGL
+if [ "$vulkan" -eq 1 ]; then
+	egl=$(adb 'getprop ro.hardware.egl' | tr -d '\r\n')
+	[ "$bootvk:$vk:$egl" = ranchu:ranchu:angle ] ||
+		webview+=("--vulkan: ro.boot.hardware.vulkan '$bootvk', ro.hardware.vulkan '$vk', ro.hardware.egl '$egl'")
+	grep -a -q -E '^van-rt: android: renderer .*, Vulkan [^,]+$' "$logs/runtime.log" &&
+		! grep -a -q -E '^van-rt: android: renderer .*, Vulkan off$' "$logs/runtime.log" ||
+		webview+=("--vulkan: the runtime's renderer line names no Vulkan device")
+elif [ -n "$bootvk" ]; then
+	webview+=("the instance names a Vulkan driver: ro.boot.hardware.vulkan is '$bootvk'")
+fi
+if [ -n "$vk" ] && [ "$vulkan" -eq 0 ]; then
 	case $sdk:$vk in
 	33:ranchu|34:ranchu)
 		[ -n "$vkprobe" ] || webview+=("ro.hardware.vulkan is the image's '$vk': its driver needs the probe (--vkprobe)") ;;
@@ -594,6 +622,30 @@ if [ -n "$vkprobe" ]; then
 			webview+=("vkEnumerateInstanceVersion did not answer within 1 s: ${probe:-no output}")
 	fi
 fi
+gpu="skipped (no --vulkan)"
+if [ "$vulkan" -eq 1 ]; then
+	if ! err=$(timeout 90 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
+		--timeout 60 push "$gpuprobe" /data/local/tmp/gpuprobe </dev/null 2>&1); then
+		webview+=("the GPU probe was not copied: $err")
+	else
+		# its output in a file, its status last (adb.py's shell gives no status)
+		timeout 200 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 180 \
+			shell 'timeout 120 /data/local/tmp/gpuprobe >/data/local/tmp/gpuprobe.txt 2>&1; echo "status $?"; cat /data/local/tmp/gpuprobe.txt' \
+			</dev/null | tr -d '\r' >"$scratch/gpuprobe.txt" || true
+		responsive
+		for want in '^status 0$' '^gpuprobe: context khr3\.1\+flags0: OpenGL ES 3\.1 ' \
+			'^gpuprobe: context khr3\.1\+flags0: compute ok' '^gpuprobe: vulkan device 0 create: 0$' \
+			'^gpuprobe: vulkan memory: GPU copy and fill of 1 MiB read back ok$' \
+			'^gpuprobe: vulkan memory: 64 MiB mapped, written and freed 8 times$' \
+			'^gpuprobe: vulkan memory: 16 allocations each of 1 B to 68 KiB mapped and kept apart$'; do
+			grep -q -E "$want" "$scratch/gpuprobe.txt" || webview+=("the GPU probe gave no line $want ($scratch/gpuprobe.txt)")
+		done
+		! grep -E 'FAIL|HANG' "$scratch/gpuprobe.txt" >&2 || webview+=("the GPU probe failed ($scratch/gpuprobe.txt)")
+		gpu=$(sed -n 's/^gpuprobe: context khr3\.1+flags0: \([^|]*\)|.*/\1/p' "$scratch/gpuprobe.txt" | head -n 1)
+		gpu="${gpu:-?}, $(sed -n 's/^gpuprobe: vulkan device 0: \([^|]*\)| api \([0-9.]*\).*/\1Vulkan \2/p' \
+			"$scratch/gpuprobe.txt" | head -n 1)"
+	fi
+fi
 # the logcat of the app's run, before its stop (a file: grep -q's early
 # exit must not end a writer)
 tail -c +$((from + 1)) "$logs/logcat.log" | tr -d '\r' >"$scratch/webview-logcat.txt"
@@ -614,7 +666,7 @@ vk_said="ro.hardware.vulkan empty"
 echo "android-boot-test: webview: $vk_said, ${displayed#ActivityTaskManager: }, no ANR in 15 s," \
 	"the sandboxed renderer started, no SIGSYS sanity failure, death or tombstone of it or HTML Viewer" \
 	"(multiplier $hw_timeout_multiplier: the input ANR would come after $((5 * (hw_timeout_multiplier > 0 ? hw_timeout_multiplier : 1))) s);" \
-	"vkprobe: ${probe#vkprobe: }"
+	"vkprobe: ${probe#vkprobe: }; gpuprobe: $gpu"
 
 # A suspension of the kernel process (an iOS application in the
 # background): the guest's monotonic clock (and the kernel log's

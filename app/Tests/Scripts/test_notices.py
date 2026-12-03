@@ -9,11 +9,14 @@ series' patch count and last tree, the fragments, the image's SHA-256 and
 banner) and the prefix's gfxstream and ANGLE notices with the names of
 gfx/angle.env's ANGLE_NOTICES, and a made-up libslirp tree's licences with
 the notice of each MIT file; it refuses a prefix without ANGLE's LICENSE or
-one of those notices. check passes a bundle whose Acknowledgements are that
+one of those notices. A prefix with MoltenVK gets its notices staged with
+the names of gfx/moltenvk.env's MOLTENVK_NOTICES, and is refused without
+one of them. check passes a bundle whose Acknowledgements are that
 directory, fails one without them (as the device build was before the
 embed phase copied them) and one that lacks the kernel's NOTICE, one ANGLE
-notice or, for a VanVM with libslirp in it, libslirp's notices, and passes
-a bundle that embeds none of the frameworks.
+notice, one MoltenVK notice (a bundle that embeds MoltenVK) or, for a
+VanVM with libslirp in it, libslirp's notices, and passes a bundle that
+embeds none of the frameworks.
 
 usage: test_notices.py --source <checkout>
 """
@@ -61,6 +64,11 @@ def main():
         if line.startswith("ANGLE_NOTICES="):
             names = [i.split("=", 1)[0] for i in line.split("=", 1)[1].strip().strip('"').split()]
     check("gfx/angle.env names ANGLE's notices", len(names) > 0)
+    mvk_names = []
+    for line in open(os.path.join(source, "gfx", "moltenvk.env"), encoding="utf-8"):
+        if line.startswith("MOLTENVK_NOTICES="):
+            mvk_names = [i.split("=", 1)[0] for i in line.split("=", 1)[1].strip().strip('"').split()]
+    check("gfx/moltenvk.env names MoltenVK's notices", len(mvk_names) > 0)
 
     prefix = os.path.join(work, "prefix")
     write(os.path.join(prefix, "share", "gfxstream", "LICENSE"), "gfxstream licence\n")
@@ -69,6 +77,10 @@ def main():
     write(os.path.join(prefix, "share", "angle", "LICENSE"), "ANGLE licence\n")
     for n in names:
         write(os.path.join(prefix, "share", "angle", "third_party", n, "LICENSE"), n + " licence\n")
+    write(os.path.join(prefix, "lib", "libMoltenVK.dylib"), "binary\n")
+    write(os.path.join(prefix, "share", "moltenvk", "LICENSE"), "MoltenVK licence\n")
+    for n in mvk_names:
+        write(os.path.join(prefix, "share", "moltenvk", "third_party", n, "LICENSE"), n + " licence\n")
     kernel = os.path.join(work, "kernel.elf")
     with open(kernel, "wb") as f:
         f.write(b"\x7fELF" + b"\0" * 60 + b"Linux version 6.18.64 (kernel@virtualandroidnext) #1 SMP\n\0tail")
@@ -120,12 +132,17 @@ def main():
               + [("angle", "third_party", n, "LICENSE") for n in names]))
     check("ANGLE's notice names are recorded",
           rc == 0 and open(os.path.join(out, "angle", "angle-notices.txt")).read().split() == names)
+    check("MoltenVK's notices and their names are staged",
+          rc == 0 and os.path.isfile(os.path.join(out, "moltenvk", "LICENSE"))
+          and all(os.path.isfile(os.path.join(out, "moltenvk", "third_party", n, "LICENSE")) for n in mvk_names)
+          and open(os.path.join(out, "moltenvk", "moltenvk-notices.txt")).read().split() == mvk_names
+          and "libMoltenVK.dylib" in open(os.path.join(out, "README.txt"), encoding="utf-8").read())
 
     def bundle(name, notices=True):
         app = os.path.join(work, name, "VirtualAndroidNext.app")
         shutil.rmtree(os.path.dirname(app), ignore_errors=True)
         for item in ("VanVM.framework/VanVM", "VanKernel.framework/VanKernel", "libvan_gfx.dylib",
-                     "libgfxstream_backend.dylib", "libGLESv2.dylib"):
+                     "libgfxstream_backend.dylib", "libGLESv2.dylib", "libMoltenVK.dylib"):
             write(os.path.join(app, "Frameworks", item),
                   "binary net: slirp (libslirp 4.9.7)\n" if item.startswith("VanVM") else "binary\n")
         if notices:
@@ -145,6 +162,11 @@ def main():
     shutil.rmtree(os.path.join(app, "Acknowledgements", "angle", "third_party", names[-1]))
     rc, text = run("check", app)
     check(f"check: no {names[-1]} notice fails", rc == 1 and f"angle/third_party/{names[-1]}" in text)
+    app = bundle("no-moltenvk-notice")
+    shutil.rmtree(os.path.join(app, "Acknowledgements", "moltenvk", "third_party", mvk_names[0]))
+    rc, text = run("check", app)
+    check(f"check: no MoltenVK {mvk_names[0]} notice fails",
+          rc == 1 and f"moltenvk/third_party/{mvk_names[0]}" in text)
     app = bundle("no-slirp-notice")
     shutil.rmtree(os.path.join(app, "Acknowledgements", "libslirp"))
     rc, text = run("check", app)
@@ -155,6 +177,16 @@ def main():
     rc, text = run("check", app)
     check("check: a bundle without the frameworks passes", rc == 0)
 
+    shutil.rmtree(os.path.join(prefix, "share", "moltenvk", "third_party", mvk_names[-1]))
+    rc, text = run("stage", "--root", source, "--out", os.path.join(work, "refused"), "--kernel", kernel,
+                   "--gfx-prefix", prefix)
+    check(f"stage: a prefix with MoltenVK without its {mvk_names[-1]} notice is refused",
+          rc == 1 and mvk_names[-1] in text and not os.path.exists(os.path.join(work, "refused")))
+    os.remove(os.path.join(prefix, "lib", "libMoltenVK.dylib"))
+    rc, text = run("stage", "--root", source, "--out", os.path.join(work, "no-mvk"), "--kernel", kernel,
+                   "--gfx-prefix", prefix)
+    check("stage: a prefix without MoltenVK stages no MoltenVK notices",
+          rc == 0 and not os.path.exists(os.path.join(work, "no-mvk", "moltenvk")))
     shutil.rmtree(os.path.join(prefix, "share", "angle", "third_party", names[0]))
     rc, text = run("stage", "--root", source, "--out", os.path.join(work, "refused"), "--kernel", kernel,
                    "--gfx-prefix", prefix)

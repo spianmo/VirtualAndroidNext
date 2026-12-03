@@ -31,6 +31,13 @@ console2_ports = - port:modem
 # ro.boot.qemu.hwcodec.<family> is 2); VP8/VP9 (vpxdec) stay the guest's.
 [options]
 host_codecs = props:qemu.hwcodec.avcdec=2 props:qemu.hwcodec.hevcdec=2
+# The guest's Vulkan driver (vulkan.ranchu) on the renderer's Vulkan, and the
+# image's ANGLE (/system/lib64/libGLESv2_angle.so: OpenGL ES 3.1 on that
+# Vulkan) as every process's GLES (init.ranchu.rc: ro.hardware.egl from
+# hardwareegl), its MSAA render-to-texture emulation off (antialiased paths
+# come out as noise on MoltenVK; init.ranchu.rc maps the property to
+# debug.angle.feature_overrides_disabled)
+vulkan = props:hardware.vulkan=ranchu props:hardwareegl=angle props:hardware.angle_feature_overrides_disabled=enableMultisampledRenderToTexture
 
 [transport]
 pipe_device = goldfish_pipe_dprctd

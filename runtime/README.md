@@ -27,7 +27,7 @@ the fault hook).
 | `include/van/runtime/device_memory.h` | device memory (the goldfish_address_space area) |
 | `src/` | the implementation; `host_io.*` holds console sinks, stdin and the adb forward; `port_models.*` the console ports' model endpoints (the modem, the UWB controller); `working_set.*` the boot's working set; `kernel_image.*` the freestanding image's format, `kernel_host.cpp` its host (the part every platform shares), `guest_clock.h` the guest's clock, `vcpu_qos.h` the vCPU's scheduling class, `kernel_host_platform.h` what differs, `kernel_host_linux.cpp` and `kernel_host_darwin.cpp` the platforms, `kernel_package.S.in` a kernel package, `call_on_stack.S` the stack switch, `van_kernel_main.cpp` the launcher, `van_run_main.cpp` the instance launcher, `instance.*` an instance's boot (boot.json to the kernel's command line and the option file, the instance's lock, van-run's and the in-process guest's; `van_runtime_instance`, not in the Linux-host kernel's bundle, whose C++ runtime has no streams), `kernel_cmdline.*` the kernel's command line as Linux splits it (quoted words), `vm.cpp` the in-process guest, `native_*` its native code (Native code), `vm_files.cpp` its file API (The guest's files), `vm_input.*` its input mapping, `vm_host.*` its host peripherals' checks and the cameras' latest-frame buffer, `host_audio.*` the host's audio rings, `adb_auth.*` and `adb_network.*` adb on the network (adb's authentication, the listener), `van_vm.exp` its exported symbols, `net_slirp.*` the slirp network (virtio-net's and the Wi-Fi's), `slirp_glib/` the GLib shim libslirp builds against (`third_party/libslirp/README.md`) |
 | `android/` | the Android extension (`android_extension.cpp`), what an embedder gets from it (`android_host.h`), its decision on the guest's Vulkan driver (`guest_vulkan.h`), its adb client of the guest's adbd with the guest changes it makes (`guest_adb.*`: the guest settings, the Wi-Fi's rejoin, the keyboard haptics overlay; `overlays/`: the overlay's sources, its generator `build-overlay.py` and the generated APK `latinime_haptics_apk.inc`), the guest's files through it (`guest_files.*`: The guest's files), its plan for the guest's default overlays, the display cutout (`guest_cutout.*`), its reader of the guest's fingerprint requests (`fingerprint_requests.*`), its reader of Telecom's ring vibration (`ring_vibration.*`: Host bridges, the ring's end), its keyboard's writer of the guest's `show_ime_with_hard_keyboard` (`guest_keyboard.*`: Guest settings), the userdata filesystem's grow (`userdata_grow.*`: Growing the userdata filesystem) and its Bluetooth controller's port endpoint (`bluetooth.*`) |
-| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-android-gpu`, `runtime-vm-host`, `runtime-native`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probe (`vkprobe.c`, built with the NDK) |
+| `tests/` | unit tests (`runtime-config`, `runtime-board`, `runtime-port-models`, `runtime-android`, `runtime-android-renderer`, `runtime-android-gpu`, `runtime-android-vulkan`, `runtime-vm-host`, `runtime-native`, `runtime-guest-adb`, `runtime-fingerprint-requests`, `runtime-ring-vibration`, `runtime-guest-files`, `runtime-audio-ring`, `runtime-net-slirp`, `runtime-adb-network`, `runtime-vm-adb-network`), `runtime-adb-network-adb` (integration, with Android's adb), the launcher's tooling test (`runtime-scripts`), the haptics overlay's (`runtime-haptics-overlay`), the test extension and the Android extension's stand-in renderer; `tests/bridges/` the bridges boot test's synthetic host (`van-run-bridges`), its checks and its guest probe; `tests/host_check/` the kernel host's checks as a framework for an iPhone (iOS); `tests/guest/` the Android boot test's guest probes (`vkprobe.c`; `gpuprobe.c`: EGL contexts, ES 3.1 compute, Vulkan device and memory; built with the NDK) |
 
 ## Option file (`vanrt=<path>`)
 
@@ -513,6 +513,7 @@ shared slots) and the renderer's own memory in the area
 |---|---|
 | `gfx` | path of `libvan_gfx.so`; absent or `none`: no renderer (the guest's graphics pipes are refused, so SurfaceFlinger cannot start) |
 | `gfx_features` | gfxstream feature overrides (`VanGfxConfig.feature_overrides`) |
+| `gfx_vulkan` | the renderer's Vulkan library for a guest with a Vulkan driver (Vulkan, below): a path, or a file name beside gfxstream; absent: `libMoltenVK.dylib` on Apple hosts, none elsewhere; `none`: none |
 | `gfx_log` | `error`, `warning` (default), `info` or `debug` |
 | `screenshot`, `screenshot_period` | write the frame last posted on display 0 as a PNG to this path, checked every period (seconds, default 30) and written when it changed |
 | `sensors_min_period` | fastest sensor report period in ms (default 10) |
@@ -531,15 +532,31 @@ puts the C library's `libm.so.6` into the global scope (llvmpipe's JIT
 resolves the math functions of shaders with `dlsym(RTLD_DEFAULT)`). The
 renderer needs a dynamically linked kernel (`kernel/config/renderer.fragment`).
 The runtime log has `android: renderer <GL_RENDERER> ..., read color buffer
-DMA on|off` once it runs and `android: guest boot completed` when
-`QemuMiscPipe` reports it. At each start it logs `android: warning:
-androidboot.hardware.vulkan=<value> but the renderer has no Vulkan ...`
-when the instance's bootconfig names the guest's Vulkan driver while the
-renderer's Vulkan is off (gfxstream's default, unless the last `Vulkan:`
-item of `gfx_features` or `VAN_GFX_FEATURES` enables it): that driver's
-first call never gets an answer, so WebView and Vulkan apps hang. Profiles
-leave `hardware.vulkan` out (`images/README.md`); the bootconfig is
-prepare's, so an instance prepared before that is prepared again.
+DMA on|off, Vulkan <device>|off` once it runs and `android: guest boot
+completed` when `QemuMiscPipe` reports it. Vulkan:
+
+- A guest whose bootconfig names its Vulkan driver
+  (`androidboot.hardware.vulkan`, the `vulkan` launch option:
+  images/README.md) gets a renderer with Vulkan: the run's renderer is
+  given `gfx_vulkan`'s library (`VanGfxConfig.vulkan_library`; on Apple
+  hosts MoltenVK beside the renderer, gfx/README.md, Vulkan), and the run
+  does not start when the renderer has no Vulkan afterwards
+  (`VanGfxInfo.vulkan` 0: no library, `none`, or its Vulkan did not
+  start; the error names the driver and the library), since that driver's
+  first call never gets an answer and every app that draws (on the guest's
+  ANGLE) or probes Vulkan would hang. A guest without a driver gives the
+  renderer no library.
+- The renderer is the process's: one started without Vulkan serves later
+  guests without a driver, and a guest with one is refused before its
+  display is given to it ("this process's renderer started without
+  Vulkan"; `renderer_serves_vulkan()` gives the same answer before a boot,
+  which the in-process guest asks in `van_vm_start()`); one with Vulkan
+  serves both. The app's switch thus applies at the next start of the app
+  when the renderer of this process ran without Vulkan.
+- The guest's OpenGL ES with the launch option is the image's ANGLE on that
+  Vulkan (OpenGL ES 3.1 on MoltenVK), every process's (its EGL refuses no
+  context attribute an engine passes, unlike the image's emulation EGL);
+  SurfaceFlinger and HWUI draw through it too.
 `gfx_features=HasSharedSlotsHostMemoryAllocator:disabled`
 turns read color buffer DMA off (gralloc then uses the host-memory
 allocator, and `screencap` aborts in mapper.ranchu). The services are not
@@ -940,7 +957,10 @@ go on the kernel's command line quoted, as van-run's.
   renderer cannot serve (`android::renderer_serves()`: a display it takes
   in no case, torn down, another library, a display it cannot change to)
   fails in `van_vm_start()`,
-  before the boot, with `the display WxH cannot start: <reason>`; a run
+  before the boot, with `the display WxH cannot start: <reason>`, and so
+  does a guest with a Vulkan driver on a renderer that started without
+  Vulkan (`android::renderer_serves_vulkan()`; Android extension, Vulkan);
+  a run
   that ends in the kernel's panic (The freestanding kernel, below: an
   extension's init or start that fails is one, as the kernel panics on it)
   reports `FAILED` with `the kernel panicked: <message>` in
@@ -1160,6 +1180,16 @@ reach a stop point fails with `VAN_VM_PAUSE_E_TIMEOUT` and its reason,
 the guest running on; `-pause-end`: a pause while a run ends by itself
 (the image's end mode, which asks for a reboot) is `LOADING` with `the
 run ends by itself`, as is every ask over the reboots that follow.
+`runtime-android-vulkan` (unit) checks the renderer's Vulkan for the
+guest's driver with the stand-in renderer and an embedder that keeps it: a
+guest with a driver gets the host's default library (MoltenVK on Apple
+hosts, an option's library elsewhere) and starts with the device in the
+log, a guest without one then gets the same renderer;
+`runtime-android-vulkan-refused` (unit) a renderer whose Vulkan does not
+start: the run is refused with the driver and the library named, the
+renderer kept for a guest without a driver, `renderer_serves_vulkan()`
+refusing a guest with one and the run's start refusing it before its
+display reaches the renderer (a renderer with Vulkan serves both).
 `runtime-android-renderer` (unit) checks the extension's side with the
 stand-in renderer: the display given to the kept renderer once per change,
 `renderer_serves()`, a refused display failing the run's start, a display
@@ -3884,11 +3914,10 @@ threads, at start and at teardown, block SIGALRM and SIGIO although the
 calling thread does not, and leave SIGSEGV unblocked
 (`set_host_thread_faults(true)`), and its DMA hook answers only ranges inside one
 shared slot (not into the adjacent slot, the free space or past the area);
-with a bootconfig that names the guest's Vulkan driver and overrides whose
-last `Vulkan:` item turns it off (and `VAN_GFX_FEATURES` unset), the run
-logs the Vulkan warning once; `android/guest_vulkan.h` alone: the
-renderer's Vulkan from the overrides and the environment (the last exact
-item wins, both ways) and the guest's driver waiting only without it.
+a guest without a Vulkan driver gives the renderer no Vulkan library;
+`android/guest_vulkan.h` alone: the renderer's Vulkan library for a guest
+with a driver (the option's, the host's default, `none`) and the guest's
+driver waiting only without the renderer's Vulkan.
 With an embedder's `van_vm_host` of two cameras (the front one refusing
 its start), the acceleration and a hinge angle, through the guest's pipes
 (`services/tests/support/fake_pipe.h` on the pipe core): both cameras
@@ -4024,7 +4053,9 @@ by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
 pages of `--host-page` (default 16384); the same mode runs on Linux with
 the ELF and Mesa, where the host then enforces 16 KiB pages too.
 `runtime-android-suspend-darwin` (macOS) is that boot with `--suspend
-600`. `-DVAN_ANDROID_TIER_IMAGES=<store directories>` (a list of
+600`; `runtime-android-boot-darwin-vulkan` (macOS) with `--vulkan`, on a
+gfxstream prefix with MoltenVK and with `-DVAN_TEST_GPUPROBE` (a guest
+build of `tests/guest/gpuprobe.c`). `-DVAN_ANDROID_TIER_IMAGES=<store directories>` (a list of
 installed images of the older supported levels, 33 to 36;
 images/README.md, Support) registers the same test of each:
 `runtime-android-boot-api<level>` (the freestanding kernel of

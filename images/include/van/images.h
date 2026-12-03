@@ -31,8 +31,9 @@ extern "C" {
  *    _grow_retry, _grow_cancel; VAN_IMG_ERR_BUSY, VAN_IMG_ERR_NO_SPACE)
  * 7: snapshots of an instance's storage (van_img_snapshots_*, van_img_snapshot_*;
  *    VAN_IMG_ERR_OTHER_IMAGE)
- * 8: van_img_prepare_args.host_codecs, van_img_profile_has_option */
-#define VAN_IMG_API_VERSION 8
+ * 8: van_img_prepare_args.host_codecs, van_img_profile_has_option
+ * 9: van_img_prepare_args.vulkan */
+#define VAN_IMG_API_VERSION 9
 
 enum {
     VAN_IMG_OK = 0,
@@ -77,7 +78,7 @@ void van_img_profiles_free(van_img_profiles *profiles);
  * profile or the key is missing or the value is not an integer. */
 bool van_img_profile_default(const van_img_profiles *profiles, const char *profile_id, const char *key,
                              int64_t *out);
-/* Whether the launch option `option` ("host_codecs", "no_boot_animation")
+/* Whether the launch option `option` ("host_codecs", "no_boot_animation", "vulkan")
  * changes the boot inputs of the profile's images: the profile has its
  * [options] entry with an effect. False for an unknown profile. */
 bool van_img_profile_has_option(const van_img_profiles *profiles, const char *profile_id, const char *option);
@@ -300,6 +301,12 @@ typedef struct van_img_prepare_args {
      * nothing for a profile without it): set it only where the host serves
      * the guest's decoders (runtime/README.md, Host video decoding). */
     bool host_codecs;
+    /* The guest's Vulkan driver, and its ANGLE (OpenGL ES 3.1 on that
+     * Vulkan) as the system's GLES (the profile's options.vulkan; nothing
+     * for a profile without it): set it only for a renderer with Vulkan
+     * (runtime/README.md, Vulkan), whose run refuses such a guest
+     * otherwise. */
+    bool vulkan;
 } van_img_prepare_args;
 
 /* On success writes the path of boot.json (the runtime's input; may be

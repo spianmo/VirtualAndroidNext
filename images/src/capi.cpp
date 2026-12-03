@@ -690,6 +690,7 @@ int van_img_prepare(const van_img_prepare_args *args, van_img_progress_fn progre
             s.selinux = args->selinux;
         s.no_boot_animation = args->no_boot_animation;
         s.host_codecs = args->host_codecs;
+        s.vulkan = args->vulkan;
         s.hw_timeout_multiplier = args->hw_timeout_multiplier;
         for (std::size_t i = 0; i < args->debug_prop_count; i++)
             s.debug_props[args->debug_prop_keys[i] ? args->debug_prop_keys[i] : ""] =

@@ -199,11 +199,11 @@ inherited entry is removed by setting it empty.
 | `props` | `androidboot.<key>` values |
 | `cmdline_props` | plain `key=value` command-line words (API 28-30 `qemu.*`) |
 | `qemud_props` | properties the host serves on the qemud `boot-properties` service |
-| `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`, or `none` alone (no effect on the level): `no_boot_animation` (required; `none` on 33 and 34, whose composer crashes at the first frame without the boot animation), `host_codecs` (optional: only images whose goldfish decoders were checked; 37.0: `qemu.hwcodec.avcdec=2 qemu.hwcodec.hevcdec=2`) |
+| `options` | effect of each launch option, as `<target>:<key>=<value>` tokens with target `props`, `qemud_props` or `cmdline_props`, or `none` alone (no effect on the level): `no_boot_animation` (required; `none` on 33 and 34, whose composer crashes at the first frame without the boot animation), `host_codecs` (optional: only images whose goldfish decoders were checked; 37.0: `qemu.hwcodec.avcdec=2 qemu.hwcodec.hevcdec=2`), `vulkan` (optional: only images whose Vulkan driver and ANGLE were checked; 37.0: `hardware.vulkan=ranchu hardwareegl=angle hardware.angle_feature_overrides_disabled=enableMultisampledRenderToTexture`) |
 | `transport` | `pipe_device` (`goldfish_pipe` or `goldfish_pipe_dprctd`: the guest's misc device), `graphics` (`goldfish_pipe`), `graphics_services` (service names), `services` (`vsock` or `goldfish_pipe`), `services_fallback` (`goldfish_pipe` or `none`), `adb` (`vsock` or `qemud`), `binder` (`binderfs` or `devices`), and the integers `vsock_guest_cid`, `vsock_host_cid`, `vsock_pipe_port`, `vsock_refused_port`, `adb_port`; no other keys |
 | `devices` | board switches `rng net battery sync rtc pipe address_space vsock console keyboard goldfish_events` (`0`/`1`), `touchscreens` (0-11), `console_ports` (`hvc`, `hvc:<name>`, `port:<name>` tokens, `-` for an unused id; port id = position; set exactly when `console = 1`); optional (absent: `0`): `console2` (a second virtio-serial device after the first, as the stock board's) with `console2_ports` (`port:<name>` and `-` tokens, set exactly when `console2 = 1`; a port name on one console only; set from 36, Per API level), `sound` (virtio-snd: 1 from API 33 on, with the kernel feature `virtio_snd`, as the stock emulator gives those images a sound card) and `wifi` (virtio mac80211_hwsim, the radio of the host's access point), on in every profile from 31 (`era-bootconfig.inc`) with `androidboot.qemu.virtiowifi=1` |
 | `disks` | `vda` .. `vde` = `system cache userdata metadata vendor` (fixed) |
-| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan` (empty: no `hardware.vulkan`, the host renderer has no Vulkan), `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
+| `defaults` | `ram_mib`, `userdata_mib`, `cache_mib`, `lcd_density`, `skin`, `vsync`, `dalvik_heap`, `opengles_version` (196608: GLES 3.0 from gfxstream over ANGLE), `vulkan` (empty: no `hardware.vulkan` by default; the renderer has Vulkan only for an instance with the `vulkan` launch option), `logcat` (filter of the host log stream), `wifi`, `first_stage_console` |
 | `archive` | expected layout: `system`, `userdata`, `vendor`, `metadata` |
 | `board` | `hardware` (`/firmware/android/hardware`), `disk_mmio_base` and `disk_mmio_stride` (`0x...`: slot n of vda..vde is at base + n * stride; `common.inc` has `0xa003600` and `0x200`, the table in docs/architecture.md) |
 | `dt_fstab` | `<partition>.<property>` nodes under `/firmware/android/fstab` (API 28) |
@@ -229,9 +229,10 @@ the command line and `binderfs` without it, the `[options]` tokens, known
 features and placeholders. The tooling test `images-profiles`
 (`tests/tooling/check_profiles.py`) reads every profile again on its own
 against the per-API contract, which includes no guest Vulkan driver in
-any profile (`defaults.vulkan` empty, `hardware.vulkan` only as the empty
-`${vulkan?}`; API 33 and 34's vendor `build.prop` names `ranchu` itself, a driver
-that answers without the host's Vulkan: the Android boot test's probe),
+any profile by default (`defaults.vulkan` empty, `hardware.vulkan` only as
+the empty `${vulkan?}`; API 33 and 34's vendor `build.prop` names `ranchu` itself, a driver
+that answers without the host's Vulkan: the Android boot test's probe)
+and the `vulkan` launch option on 37.0 alone,
 and checks that its rules refuse a profile that breaks them
 (a trailing comment; `vulkan = ranchu` in one profile's defaults).
 
@@ -311,6 +312,7 @@ ones it is given:
 | `serial`, `avd_name`, `adb_pubkey`, `timezone` | as named |
 | `selinux` | `permissive` adds `androidboot.selinux=permissive` (userdebug images honour it); `enforcing` drops it; empty: `boot.selinux` |
 | `no_boot_animation` | the profile's `options.no_boot_animation` (bootconfig `debug.sf.nobootanimation=1`; on 28-30 the qemud property `qemu.android.bootanim=0`; on 33 and 34 `none`: the boot animation stays, boot.json's `boot_animation` true) |
+| `vulkan` | the profile's `options.vulkan` (37.0: bootconfig `hardware.vulkan=ranchu`: the image's Vulkan driver on the renderer's Vulkan; `hardwareegl=angle`: the image's ANGLE, OpenGL ES 3.1 on that Vulkan, as every process's GLES, `ro.hardware.egl`; `hardware.angle_feature_overrides_disabled=enableMultisampledRenderToTexture`: ANGLE's MSAA render-to-texture emulation off, which draws antialiased paths as noise on MoltenVK); nothing for a profile without it. Only for a renderer with Vulkan (runtime/README.md, Vulkan), whose run refuses such an instance otherwise |
 | `host_codecs` | the profile's `options.host_codecs` (37.0: bootconfig `qemu.hwcodec.avcdec=2`, `qemu.hwcodec.hevcdec=2`: the image's `c2.goldfish` H.264 and HEVC decoders decode on the host); nothing for a profile without it. Only for a runtime that serves them (runtime/README.md, Host video decoding): without the host's media sub-device the guest's codec service faults |
 | `hw_timeout_multiplier`, `debug_props` | the debug ramdisk: `adb_debug.prop` with `ro.hw_timeout_multiplier=<n>` (1-1000) and the given lines, `/force_debuggable`, and `androidboot.verifiedbootstate=orange`. First-stage init copies the file to `/debug_ramdisk` when `/force_debuggable` exists; second-stage init loads it last only on an unlocked device (`verifiedbootstate` not `green`), so `ro.*` values there override the image's. Refused where `boot.debug_ramdisk = none` (28-31) |
 | `props` | `androidboot.*` overrides, applied last (`""` removes one) |
@@ -465,8 +467,9 @@ Differences from the stock emulator 37.2.13 on the same image
 | `logcat=*:V` | `*:I` | the log stream costs guest CPU |
 | `qemu.hwcodec.{avcdec,hevcdec}=2` | with the `host_codecs` launch option only (`--host-codecs`, the app where the iPhone decodes H.264 and HEVC in hardware) | the host's video decoders serve the image's `c2.goldfish` decoders (runtime/README.md, Host video decoding); without it the guest's software decoders |
 | `qemu.hwcodec.vpxdec=2` | absent | no host VP8/VP9 decoder (VideoToolbox's VP9 is macOS-only); the guest's software VP8/VP9 |
-| `hardware.vulkan=ranchu` | absent | host Vulkan is off: the guest's Vulkan driver would wait forever for the renderer (the stock emulator also sets it only with Vulkan on) |
-| `qemu.cpuvulkan.version=4210688` | absent | host Vulkan is off |
+| `hardware.vulkan=ranchu` | with the `vulkan` launch option only (`--vulkan`, the app's Graphics switch where it embeds MoltenVK) | the guest's Vulkan driver needs the renderer's Vulkan, or it waits forever (the stock emulator also sets it only with Vulkan on) |
+| `hardwareegl` absent (`emulation`) | `angle` with the `vulkan` launch option | the image's emulation EGL refuses `EGL_CONTEXT_FLAGS_KHR` and offers ES 3.0; its ANGLE on the renderer's Vulkan offers ES 3.1 |
+| `qemu.cpuvulkan.version=4210688` | absent | no CPU Vulkan (SwiftShader) on the host |
 | `qemu.camera_hq_edge_processing=0` | absent | camera HAL tuning; the camera is a stub |
 | `qemu.avd_name` | absent | no consumer in the image |
 | `qemu.adb.pubkey` | absent | not needed with `ro.adb.secure=0`; the `adb_pubkey` launch option adds it |
@@ -597,7 +600,7 @@ vanimg remove <installed-dir> --store DIR
 vanimg clean --store DIR
 vanimg prepare <installed-dir> --out DIR [--ram MiB] [--userdata-size GiB] [--serial S]
                [--skin WxH] [--density DPI] [--adb-pubkey FILE] [--avd-name N] [--timezone TZ]
-               [--selinux enforcing|permissive] [--no-boot-anim] [--host-codecs]
+               [--selinux enforcing|permissive] [--no-boot-anim] [--host-codecs] [--vulkan]
                [--hw-timeout-multiplier N] [--debug-prop k=v]... [--prop k=v]... [--reset-data]
                [--unsupported-level]
 vanimg snapshot create <instance> [--name N] [--creator TEXT]

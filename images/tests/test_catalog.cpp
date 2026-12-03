@@ -477,6 +477,10 @@ TEST(profiles, format)
     CHECK(problems("[options]\nhost_codecs = qemu.hwcodec.avcdec=2\n").find("options.host_codecs") !=
           std::string::npos);
     CHECK(problems("").find("options.host_codecs") == std::string::npos);
+    // vulkan: optional too
+    CHECK(problems("[options]\nvulkan = props:hardware.vulkan=ranchu\n").find("options.vulkan") == std::string::npos);
+    CHECK(problems("[options]\nvulkan = hardware.vulkan=ranchu\n").find("options.vulkan") != std::string::npos);
+    CHECK(problems("").find("options.vulkan") == std::string::npos);
     CHECK(problems("[defaults]\nskin = 0x10\n").find("defaults.skin") != std::string::npos);
 
     auto ports = parse_console_ports("hvc hvc hvc:uwb port:bluetooth");

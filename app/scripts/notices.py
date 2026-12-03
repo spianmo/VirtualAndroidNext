@@ -20,13 +20,18 @@ stage writes the notices directory that the app's embed phase copies to
                           source.env, build.env, patches/)
   angle/                  <prefix>/share/angle (LICENSE, third_party/<name>/
                           for each of gfx/angle.env's ANGLE_NOTICES, build.env)
+  moltenvk/               <prefix>/share/moltenvk, where the prefix has MoltenVK
+                          (LICENSE, third_party/<name>/ for each of
+                          gfx/moltenvk.env's MOLTENVK_NOTICES, build.env)
   libslirp/               with --slirp (the tree third_party/libslirp/
                           fetch.sh extracted, which VanVM.framework links):
                           LICENSE, COPYRIGHT, MIT-NOTICES (the notice of
                           each MIT-licensed source file), SOURCE (the pin)
 
 It refuses a prefix without gfxstream's LICENSE, ANGLE's LICENSE or one of
-the ANGLE_NOTICES, and a libslirp tree without its LICENSE. check fails
+the ANGLE_NOTICES, one with MoltenVK (lib/libMoltenVK.dylib) without its
+LICENSE or one of the MOLTENVK_NOTICES, and a libslirp tree without its
+LICENSE. check fails
 (exit 1, naming what is missing) unless the bundle's Acknowledgements has
 every notice the binaries in its Frameworks need: VanVM.framework and
 libvan_gfx.dylib the project's (with the Apache-2.0 text of the app's
@@ -34,7 +39,9 @@ ported bridges), and VanVM.framework with libslirp in it (its "(libslirp "
 string) libslirp's LICENSE and MIT-NOTICES, VanKernel.framework
 linux/NOTICE, libgfxstream_backend.dylib gfxstream's LICENSE and at least
 one third-party licence, libGLESv2.dylib ANGLE's LICENSE and each
-ANGLE_NOTICES directory (the names recorded in angle/angle-notices.txt).
+ANGLE_NOTICES directory (the names recorded in angle/angle-notices.txt),
+libMoltenVK.dylib MoltenVK's LICENSE and each MOLTENVK_NOTICES directory
+(moltenvk/moltenvk-notices.txt).
 """
 import argparse
 import hashlib
@@ -85,6 +92,11 @@ def revision(root):
         return "unknown (not a git checkout)"
 
 
+def moltenvk_notice_names(root):
+    notices = env_file(os.path.join(root, "gfx", "moltenvk.env")).get("MOLTENVK_NOTICES", "")
+    return [n.split("=", 1)[0] for n in notices.split() if "=" in n]
+
+
 def angle_notice_names(root):
     notices = env_file(os.path.join(root, "gfx", "angle.env")).get("ANGLE_NOTICES", "")
     return [item.split("=", 1)[0] for item in notices.split()]
@@ -129,6 +141,15 @@ def stage(args):
     missing += [os.path.join(angle, "third_party", n) for n in names
                 if not os.path.isdir(os.path.join(angle, "third_party", n))
                 or not os.listdir(os.path.join(angle, "third_party", n))]
+    mvk = os.path.join(prefix, "share", "moltenvk")
+    has_mvk = os.path.isfile(os.path.join(prefix, "lib", "libMoltenVK.dylib"))
+    mvk_names = moltenvk_notice_names(root)
+    if has_mvk:
+        if not os.path.isfile(os.path.join(mvk, "LICENSE")):
+            missing.append(os.path.join(mvk, "LICENSE"))
+        missing += [os.path.join(mvk, "third_party", n) for n in mvk_names
+                    if not os.path.isdir(os.path.join(mvk, "third_party", n))
+                    or not os.listdir(os.path.join(mvk, "third_party", n))]
     if missing:
         print("notices: the prefix lacks " + ", ".join(missing), file=sys.stderr)
         return 1
@@ -184,6 +205,10 @@ def stage(args):
     shutil.copytree(angle, os.path.join(out, "angle"))
     with open(os.path.join(out, "angle", "angle-notices.txt"), "w", encoding="utf-8") as f:
         f.write("".join(n + "\n" for n in names))
+    if has_mvk:
+        shutil.copytree(mvk, os.path.join(out, "moltenvk"))
+        with open(os.path.join(out, "moltenvk", "moltenvk-notices.txt"), "w", encoding="utf-8") as f:
+            f.write("".join(n + "\n" for n in mvk_names))
     if args.slirp:
         slirp_notices(os.path.abspath(args.slirp), root, out)
 
@@ -202,6 +227,8 @@ def stage(args):
             "  changes made to it: gfxstream/patches/)\n"
             "libGLESv2.dylib: ANGLE (WebKit's subset), BSD-3-Clause, with the code of\n"
             "  others it compiles in (angle/LICENSE, angle/third_party/)\n"
+            + ("libMoltenVK.dylib: MoltenVK (Vulkan on Metal), Apache-2.0, with the code\n"
+               "  of others it contains (moltenvk/LICENSE, moltenvk/third_party/)\n" if has_mvk else "")
             + ("VanVM.framework also contains libslirp, the guest's network, BSD-3-Clause\n"
                "  and MIT (libslirp/LICENSE, COPYRIGHT, MIT-NOTICES, SOURCE)\n" if args.slirp else ""))
     print(f"notices: {out}")
@@ -251,6 +278,15 @@ def check(args):
                 need(f"angle/third_party/{name}", directory=True)
         else:
             missing.append(f"{DIR}/angle/angle-notices.txt")
+    if embedded("libMoltenVK.dylib"):
+        embedded_any = True
+        need("moltenvk/LICENSE")
+        names_file = os.path.join(notices, "moltenvk", "moltenvk-notices.txt")
+        if os.path.isfile(names_file):
+            for name in open(names_file, encoding="utf-8").read().split():
+                need(f"moltenvk/third_party/{name}", directory=True)
+        else:
+            missing.append(f"{DIR}/moltenvk/moltenvk-notices.txt")
     if not embedded_any:
         print(f"notices: {app} embeds none of the guest's frameworks")
         return 0

@@ -138,8 +138,10 @@ TEST(capi, catalog)
     CHECK(!van_img_profile_default(pr, "no-such-profile", "ram_mib", &v));
     CHECK(!van_img_profile_default(pr, "api37.0", "logcat", &v));   // not an integer
     CHECK(!van_img_profile_default(nullptr, "api37.0", "ram_mib", &v));
-    // the launch options a profile has: host_codecs on 37.0 only
+    // the launch options a profile has: host_codecs and vulkan on 37.0 only
     CHECK(van_img_profile_has_option(pr, "api37.0", "host_codecs"));
+    CHECK(van_img_profile_has_option(pr, "api37.0", "vulkan"));
+    CHECK(!van_img_profile_has_option(pr, "api36", "vulkan"));
     CHECK(van_img_profile_has_option(pr, "api37.0", "no_boot_animation"));
     CHECK(!van_img_profile_has_option(pr, "api36", "host_codecs"));
     CHECK(!van_img_profile_has_option(pr, "api37.0", "no_such_option"));
@@ -258,6 +260,13 @@ TEST(capi, install_prepare_mkext4)
     CHECK_EQ(boot_prop("androidboot.qemu.hwcodec.hevcdec"), std::string("2"));
     CHECK_EQ(boot_prop("androidboot.qemu.hwcodec.vpxdec"), std::string("<absent>"));
     pa.host_codecs = false;
+    CHECK_EQ(boot_prop("androidboot.hardware.vulkan"), std::string("<absent>"));
+    pa.vulkan = true;  // the profile's options.vulkan
+    CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_OK);
+    bi = van::images::BootInputs::load(boot);
+    CHECK_EQ(boot_prop("androidboot.hardware.vulkan"), std::string("ranchu"));
+    CHECK_EQ(boot_prop("androidboot.hardwareegl"), std::string("angle"));
+    pa.vulkan = false;
     CHECK_EQ(bi.debug_props.size(), std::size_t(2));
     pa.debug_prop_keys = nullptr;
     CHECK_EQ(van_img_prepare(&pa, nullptr, nullptr, boot, sizeof boot, &err), VAN_IMG_ERR_ARGUMENT);

@@ -221,6 +221,7 @@ const std::vector<std::string_view> &optional_options()
 {
     static const std::vector<std::string_view> o = {
         "host_codecs",         // PrepareSettings::host_codecs (images whose goldfish decoders were checked)
+        "vulkan",              // PrepareSettings::vulkan (images whose Vulkan driver and ANGLE were checked)
     };
     return o;
 }

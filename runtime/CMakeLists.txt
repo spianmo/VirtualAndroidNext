@@ -782,6 +782,22 @@ if(TARGET van_runtime_android)
         COMMAND van-runtime-test-android-gpu gpu_gate_through_the_extension)
     van_add_test(NAME runtime-android-gpu-none SUITE unit COMMAND van-runtime-test-android-gpu gpu_without_a_gate)
 
+    # The renderer's Vulkan for the guest's Vulkan driver
+    # (tests/test_android_vulkan.cpp, a process of its own each): a guest with
+    # a driver gets a renderer with Vulkan, or its run does not start
+    add_executable(van-runtime-test-android-vulkan tests/test_android_vulkan.cpp)
+    target_link_libraries(van-runtime-test-android-vulkan PRIVATE
+        "$<LINK_LIBRARY:WHOLE_ARCHIVE,van_runtime_android>" ${CMAKE_DL_LIBS})
+    target_include_directories(van-runtime-test-android-vulkan PRIVATE
+        "${PROJECT_SOURCE_DIR}/gfx/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    target_compile_definitions(van-runtime-test-android-vulkan PRIVATE
+        "VAN_TEST_FAKE_GFX=\"$<TARGET_FILE:van_runtime_test_fake_gfx>\"")
+    add_dependencies(van-runtime-test-android-vulkan van_runtime_test_fake_gfx)
+    van_target_defaults(van-runtime-test-android-vulkan)
+    van_add_test(NAME runtime-android-vulkan SUITE unit COMMAND van-runtime-test-android-vulkan vulkan_with)
+    van_add_test(NAME runtime-android-vulkan-refused SUITE unit
+        COMMAND van-runtime-test-android-vulkan vulkan_refused)
+
     # The host video decoders (android/host_codecs.h, a process of its own):
     # the plan from the boot properties, the media sub-device served on the
     # board's goldfish_address_space, pictures to the renderer on a host
@@ -1007,6 +1023,8 @@ set(vkprobe_args)
 if(VAN_TEST_VKPROBE)
     set(vkprobe_args --vkprobe "${VAN_TEST_VKPROBE}")
 endif()
+set(VAN_TEST_GPUPROBE "" CACHE FILEPATH
+    "A guest build of runtime/tests/guest/gpuprobe.c for the Android boot test's --vulkan")
 # On macOS: the freestanding image of VAN_KERNEL_IMAGE (common, android,
 # board and freestanding fragments, built on the build server), packaged,
 # booted by van-run with the renderer on ANGLE Metal; one at a time with
@@ -1032,6 +1050,21 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
     # process stopped for 10 minutes (an application in the background): no
     # watchdog reset, no ANR of the system process, the guest's clocks as
     # after a suspend to RAM
+    # The same boot with the vulkan launch option (runtime/README.md,
+    # Vulkan): the renderer's Vulkan on the prefix's MoltenVK, the guest's
+    # ANGLE on it; the GPU probe's OpenGL ES 3.1 and Vulkan
+    if(EXISTS "${VAN_GFXSTREAM_PREFIX}/lib/libMoltenVK.dylib" AND VAN_TEST_GPUPROBE)
+        van_add_test(NAME runtime-android-boot-darwin-vulkan SUITE integration TIMEOUT 3600
+            COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
+                --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
+                --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
+                --selinux enforcing --timeout 2400 --vcpus 4 --vulkan --gpuprobe "${VAN_TEST_GPUPROBE}"
+            REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json" "${VAN_TEST_GPUPROBE}"
+            RESOURCE_LOCK van-mac-gpu)
+    else()
+        message(STATUS "runtime-android-boot-darwin-vulkan: skipped, needs a gfxstream prefix with MoltenVK "
+                       "and VAN_TEST_GPUPROBE")
+    endif()
     van_add_test(NAME runtime-android-suspend-darwin SUITE integration TIMEOUT 3600
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"

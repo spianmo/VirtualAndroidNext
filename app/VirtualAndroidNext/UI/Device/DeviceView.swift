@@ -51,6 +51,9 @@ struct DeviceView: View {
                         if model.offersHostVideoDecoding(image) {
                             VideoCard(image: image)
                         }
+                        if model.offersVulkan(image) {
+                            GraphicsCard(image: image)
+                        }
                         if model.offersWebViewsSwitch(image) {
                             WebViewsCard(image: image)
                         }

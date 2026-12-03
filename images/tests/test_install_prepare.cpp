@@ -659,6 +659,34 @@ TEST(prepare, host_codecs_option)
         CHECK(k.rfind("androidboot.qemu.hwcodec.", 0) != 0);
 }
 
+TEST(prepare, vulkan_option)
+{
+    // 37.0: the guest's Vulkan driver, ANGLE as the system's GLES with its
+    // MSAA render-to-texture emulation off; a later prepare without the
+    // option drops them; a profile without options.vulkan gets nothing
+    fs::path dir = vt::scratch("prepare-vulkan");
+    InstallResult inst = do_install(make_zip(dir, vt::Layout::Api37, "a.zip"), dir / "store");
+    PrepareSettings s;
+    s.userdata_mib = 64;
+    s.vulkan = true;
+    auto bc = as_map(prepare(inst.dir, dir / "vm", profiles(), s).boot.androidboot);
+    CHECK_EQ(bc.at("androidboot.hardware.vulkan"), std::string("ranchu"));
+    CHECK_EQ(bc.at("androidboot.hardwareegl"), std::string("angle"));
+    CHECK_EQ(bc.at("androidboot.hardware.angle_feature_overrides_disabled"),
+             std::string("enableMultisampledRenderToTexture"));
+    CHECK_EQ(bc.at("androidboot.opengles.version"), std::string("196608"));
+    s.vulkan = false;
+    bc = as_map(prepare(inst.dir, dir / "vm", profiles(), s).boot.androidboot);
+    CHECK(!bc.count("androidboot.hardware.vulkan"));
+    CHECK(!bc.count("androidboot.hardwareegl"));
+    CHECK(!bc.count("androidboot.hardware.angle_feature_overrides_disabled"));
+    InstallResult old = do_install(make_zip(dir, vt::Layout::Api33, "b.zip"), dir / "store33");
+    s.vulkan = true;
+    bc = as_map(prepare(old.dir, dir / "vm33", profiles(), s).boot.androidboot);
+    CHECK(!bc.count("androidboot.hardware.vulkan"));
+    CHECK(!bc.count("androidboot.hardwareegl"));
+}
+
 TEST(prepare, api37_b1_options)
 {
     // The B1 launch: no boot animation, permissive SELinux, the debug ramdisk

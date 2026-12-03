@@ -406,6 +406,13 @@ final class AppModel: ObservableObject {
         return profiles?.hasOption(profile: image.profileID, option: HostVideoDecoding.option) ?? false
     }
 
+    /// The Device tab offers Vulkan for the image: this build embeds MoltenVK
+    /// and the image's profile has the launch option
+    func offersVulkan(_ image: InstalledImage) -> Bool {
+        guard GuestVulkan.bundled, !image.profileID.isEmpty else { return false }
+        return profiles?.hasOption(profile: image.profileID, option: GuestVulkan.option) ?? false
+    }
+
     /// The Device tab offers the Web views switch for the image: its
     /// WebView reads the command-line file
     /// (LaunchOptionNotes.webViewReadsCommandLine)

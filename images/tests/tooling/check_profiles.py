@@ -4,7 +4,9 @@
 contract (reports in docs/architecture.md and images/README.md), then the
 library's own validator through `vanimg profiles --check`. Its own rules
 are checked too: a trailing comment and a guest Vulkan driver (a copy of
-the profiles with `vulkan = ranchu` in one of them) are refused."""
+the profiles with `vulkan = ranchu` in one of them) are refused. The
+guest's Vulkan driver is the `vulkan` launch option's alone (a renderer
+with Vulkan: runtime/README.md, Vulkan), on API 37.0 only."""
 from __future__ import annotations
 
 import argparse
@@ -151,14 +153,22 @@ def check(profiles: dict[str, dict[str, str]], directory: Path) -> list[str]:
         expect(problems, pid, ("mac80211_hwsim" in features) == want_wifi, "kernel feature mac80211_hwsim from 31")
         expect(problems, pid, props.get("qemu.virtiowifi", "") == ("1" if want_wifi else ""),
                "androidboot.qemu.virtiowifi=1 from 31 (the radio of devices.wifi)")
-        # van_gfx has no Vulkan (gfx/README.md): no profile, nor a per-API
-        # override, may name the guest's Vulkan driver (it would wait for
-        # the renderer for good: images/README.md)
+        # The renderer has Vulkan only for a guest whose instance asks for it
+        # (gfx/README.md, Vulkan): no profile, nor a per-API override, may
+        # name the guest's Vulkan driver by default (it would wait for a
+        # renderer without Vulkan for good: images/README.md); only the
+        # `vulkan` launch option does, on 37.0, with the guest's ANGLE as its
+        # GLES and ANGLE's MSAA render-to-texture emulation off
         expect(problems, pid, get("defaults.vulkan", "") == "",
-               f"defaults.vulkan is '{get('defaults.vulkan', '')}': the renderer has no Vulkan")
+               f"defaults.vulkan is '{get('defaults.vulkan', '')}': the renderer has no Vulkan by default")
         for sec in ("props", "cmdline_props"):
             v = vanprofile.section(p, sec).get("hardware.vulkan", "")
             expect(problems, pid, v in ("", "${vulkan?}"), f"{sec} hardware.vulkan is '{v}', not the empty vulkan")
+        want_vulkan = ("props:hardware.vulkan=ranchu props:hardwareegl=angle "
+                       "props:hardware.angle_feature_overrides_disabled=enableMultisampledRenderToTexture"
+                       if pid == "api37.0" else "")
+        expect(problems, pid, get("options.vulkan", "") == want_vulkan,
+               f"options.vulkan is '{get('options.vulkan', '')}', not '{want_vulkan}'")
         misc = "binder.misc_devices=1" in get("kernel.cmdline", "").split()
         expect(problems, pid, "mac80211_hwsim.radios=0" in get("kernel.cmdline", "").split(),
                "mac80211_hwsim.radios=0 (the built-in hwsim makes no radio)")
