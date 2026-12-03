@@ -103,7 +103,7 @@ struct Outcome {
 
 struct Totals {
     uint64_t cases = 0, runs = 0, skipped = 0, mismatches = 0, units = 0, covered = 0, reached = 0;
-    uint64_t hot = 0, cold = 0, gen_errors = 0;
+    uint64_t hot = 0, cold = 0, rare = 0, gen_errors = 0;
     van_stats st{};
     void add(const van_stats& s) {
         st.rgn_enters += s.rgn_enters;
@@ -356,7 +356,11 @@ bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& 
     for (uint64_t page = seq_pc & ~0xfffull; page <= (end_pc & ~0xfffull); page += 4096) {
         const uint16_t hint = page == (seq_pc & ~0xfffull) ? uint16_t((seq_pc & 0xfff) / 4) : 0;
         int err = 0;
-        van_codegen_unit* u = van_codegen_generate(g_copy + (page - code), &hint, 1, map, VAN_CODEGEN_F_LINT, &err);
+        // the pinned map's units take their hints as every block start (as the
+        // units tier): the code after the first transfer is rare, in the cold part
+        const uint32_t layout = map == VAN_UNIT_MAP_PINNED ? VAN_CODEGEN_F_EVERY_START : 0;
+        van_codegen_unit* u =
+            van_codegen_generate(g_copy + (page - code), &hint, 1, map, VAN_CODEGEN_F_LINT | layout, &err);
         if (!u) {
             if (err == VAN_CODEGEN_E_EMPTY) continue;
             ++t.gen_errors;
@@ -370,6 +374,7 @@ bool make_units(Eng& g, uint32_t map, uint64_t seq_pc, uint64_t end_pc, Totals& 
         t.reached += s->reached;
         t.hot += s->hot_words;
         t.cold += s->cold_words;
+        t.rare += s->rare_words;
         van_unit d;
         if (!van::cg::test::place_apart(g.arena, u, (page >> 12) & 1, &d)) return false;
         const void* at = d.code;
@@ -903,10 +908,10 @@ int main(int argc, char** argv) {
             }
         }
         std::printf("%-12s cases %5" PRIu64 " runs %7" PRIu64 " skipped %4" PRIu64 " units %5" PRIu64
-                    " covered %5.1f%% enters %7" PRIu64 " exits %6" PRIu64 " steps %6" PRIu64 " polls %6" PRIu64
-                    " fills %6" PRIu64 " mismatches %" PRIu64 "\n",
+                    " covered %5.1f%% rare %6" PRIu64 " enters %7" PRIu64 " exits %6" PRIu64 " steps %6" PRIu64
+                    " polls %6" PRIu64 " fills %6" PRIu64 " mismatches %" PRIu64 "\n",
                     k.name, t.cases, t.runs, t.skipped, t.units,
-                    t.reached ? 100.0 * double(t.covered) / double(t.reached) : 0.0, t.st.rgn_enters,
+                    t.reached ? 100.0 * double(t.covered) / double(t.reached) : 0.0, t.rare, t.st.rgn_enters,
                     t.st.rgn_exits, t.st.rgn_steps, t.st.rgn_polls, t.st.rgn_fills, t.mismatches);
         all_mismatch += t.mismatches;
         if (t.mismatches || t.gen_errors) failed = 1;

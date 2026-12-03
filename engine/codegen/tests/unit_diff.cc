@@ -61,7 +61,7 @@ struct Diff {
     const char* cls;
     bool verbose;
     uint64_t mismatches = 0, cases = 0, runs = 0, unfinished = 0, entries = 0;
-    uint64_t covered = 0, reached = 0, words_hot = 0, words_cold = 0, unit_count = 0;
+    uint64_t covered = 0, reached = 0, words_hot = 0, words_cold = 0, unit_count = 0, rare = 0;
     uint64_t lint_errors = 0, gen_errors = 0;
 
     // the engine alone, from st at pc
@@ -181,8 +181,12 @@ struct Diff {
         return {};
     }
 
-    // Generates units for the sequence's code pages into rt.
+    // Generates units for the sequence's code pages into rt. The pinned map's
+    // units take their hints as every block start (VAN_CODEGEN_F_EVERY_START,
+    // as the units tier), so the code after the first transfer is rare: the
+    // cold part's guest code runs too.
     bool units(standin::Runtime& rt, uint32_t map, uint64_t seq_pc, uint64_t end_pc) {
+        const uint32_t layout = map == VAN_UNIT_MAP_PINNED ? VAN_CODEGEN_F_EVERY_START : 0;
         const uint64_t code = reinterpret_cast<uint64_t>(g_code);
         for (uint64_t page = seq_pc & ~0xfffull; page <= (end_pc & ~0xfffull); page += 4096) {
             std::vector<uint16_t> hints;
@@ -190,7 +194,7 @@ struct Diff {
             else hints.push_back(0);
             int err = 0;
             van_codegen_unit* u = van_codegen_generate(g_copy + (page - code), hints.data(), hints.size(), map,
-                                                       VAN_CODEGEN_F_LINT, &err);
+                                                       VAN_CODEGEN_F_LINT | layout, &err);
             if (!u) {
                 if (err == VAN_CODEGEN_E_LINT) {
                     ++lint_errors;
@@ -207,6 +211,7 @@ struct Diff {
             reached += s->reached;
             words_hot += s->hot_words;
             words_cold += s->cold_words;
+            rare += s->rare_words;
             ++unit_count;
             rt.add(page, u);
         }
@@ -282,7 +287,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(maps, "state") || !std::strcmp(maps, "both")) map_list.push_back(VAN_UNIT_MAP_STATE);
     Rng pool_rng(seed ^ 0x5eed);
     int failed = 0;
-    uint64_t total_mismatch = 0;
+    uint64_t total_mismatch = 0, total_rare = 0;
     for (const Cls& k : classes) {
         if (only && std::strcmp(only, k.name) != 0) continue;
         if (!host_linux && !std::strcmp(k.name, "svc")) continue;
@@ -372,15 +377,23 @@ int main(int argc, char** argv) {
             }
         }
         std::printf("%-12s cases %6" PRIu64 " runs %7" PRIu64 " unfinished %4" PRIu64 " units %6" PRIu64
-                    " covered %5.1f%% host/guest %.2f+%.2f entries %8" PRIu64 " mismatches %" PRIu64 "\n",
+                    " covered %5.1f%% rare %6" PRIu64 " host/guest %.2f+%.2f entries %8" PRIu64 " mismatches %" PRIu64
+                    "\n",
                     k.name, d.cases, d.runs, d.unfinished, d.unit_count,
-                    d.reached ? 100.0 * double(d.covered) / double(d.reached) : 0.0,
+                    d.reached ? 100.0 * double(d.covered) / double(d.reached) : 0.0, d.rare,
                     d.covered ? double(d.words_hot) / double(d.covered) : 0.0,
                     d.covered ? double(d.words_cold) / double(d.covered) : 0.0, d.entries, d.mismatches);
+        total_rare += d.rare;
         total_mismatch += d.mismatches;
         if (d.mismatches || d.lint_errors || d.gen_errors) failed = 1;
     }
     van_engine_destroy(e);
-    std::printf("unit-diff: %s (%" PRIu64 " mismatches)\n", failed ? "FAILED" : "ok", total_mismatch);
+    // the pinned map's units have rare code (the cold part's guest code is checked)
+    if (std::strcmp(maps, "state") != 0 && !only && total_rare == 0) {
+        std::fprintf(stderr, "no rare code was generated\n");
+        failed = 1;
+    }
+    std::printf("unit-diff: %s (%" PRIu64 " mismatches, %" PRIu64 " rare words)\n", failed ? "FAILED" : "ok",
+                total_mismatch, total_rare);
     return failed;
 }

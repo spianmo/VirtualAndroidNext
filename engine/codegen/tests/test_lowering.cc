@@ -541,6 +541,56 @@ void run_lowering_tests() {
             van_codegen_free(u);
         }
     }
+    // ---- a rare block (VAN_CODEGEN_F_EVERY_START: outside the hints' straight-line extents) in the cold
+    // part: it charges its words like any block, and falls through into the hot block after it by a B
+    // (a relocation) ----
+    {
+        Page p;
+        p.w[0] = 0xB5000060u;  // cbnz x0, word 3
+        p.w[1] = 0x91000400u;  // add x0, x0, #1
+        p.w[2] = 0xD65F03C0u;  // ret: the hint's extent ends here
+        p.w[3] = 0x91000821u;  // add x1, x1, #2   rare
+        p.w[4] = 0x91000C42u;  // add x2, x2, #3   rare, falls through into word 5
+        p.w[5] = 0x91001063u;  // add x3, x3, #4   a hint: hot
+        p.w[6] = 0xD65F03C0u;  // ret
+        const uint16_t hints[] = {0, 5};
+        int err = 0;
+        van_codegen_unit* u = van_codegen_generate(p.w, hints, 2, VAN_UNIT_MAP_PINNED,
+                                                   VAN_CODEGEN_F_LINT | VAN_CODEGEN_F_EVERY_START, &err);
+        CHECK(u && err == 0);
+        if (u) {
+            const uint32_t* c = van_codegen_code(u);
+            const size_t n = van_codegen_code_size(u) / 4, hot = van_codegen_hot_size(u) / 4;
+            for (uint32_t i : {0u, 1u, 2u, 5u, 6u}) CHECK(van_codegen_word_cold(u, i) == 0);
+            for (uint32_t i : {0u, 1u, 5u}) CHECK(van_codegen_entry(u, i) < hot);  // block starts (an entry inside a block is a stub)
+            for (uint32_t i : {3u, 4u}) CHECK(van_codegen_word_cold(u, i) == 1 && van_codegen_entry(u, i) >= hot);
+            CHECK(van_codegen_unit_stats(u)->rare_words == 2);
+            const size_t r = van_codegen_entry(u, 3);
+            CHECK(r == hot);  // the rare stream starts the cold part
+            const bool listed = expect_list(c, n, r, {"ADD_imm rd=1 rn=1 imm12=2", "ADD_imm rd=2 rn=2 imm12=3",
+                                                      "SUB_imm rd=26 rn=26 imm12=2", "B"});
+            CHECK(listed);
+            if (listed) CHECK(branch_target(u, c, r + 3) == van_codegen_entry(u, 5));
+            // the B is a relocation, and so is the cbnz's veneer in the hot part's island
+            size_t nr = 0;
+            const uint32_t* rel = van_codegen_relocs(u, &nr);
+            bool fall = false;
+            for (size_t k = 0; k < nr; ++k) fall = fall || rel[k] == r + 3;
+            CHECK(fall && nr >= 2);
+            // the hot block before it: the cbnz to the rare block goes through a veneer
+            const bool cbnz = expect_list(c, n, 1, {"SUB_imm rd=26 rn=26 imm12=1", "CBNZ rt=0"});
+            CHECK(cbnz);
+            if (cbnz) CHECK(branch_target(u, c, 2) == r);
+            van_codegen_free(u);
+        }
+        // without the flag (sampled hints) the block is hot: only landing pads' blocks are rare
+        u = van_codegen_generate(p.w, hints, 2, VAN_UNIT_MAP_PINNED, VAN_CODEGEN_F_LINT, &err);
+        CHECK(u);
+        if (u) {
+            CHECK(van_codegen_unit_stats(u)->rare_words == 0 && van_codegen_word_cold(u, 3) == 0);
+            van_codegen_free(u);
+        }
+    }
     // ---- the state map: every register through van_cpu_state ----
     {
         Page p;
