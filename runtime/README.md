@@ -3305,7 +3305,8 @@ tells it (`van_kernel_host_options.native`).
 - `runtime-native` (unit): on every host the profile (counts, hints, a
   changed frame, decay, the frame limit, the bounded rings), the
   directory (other images', leftovers, a load marker, headers of another
-  generator, image or number, damaged files, the budget's order kept in
+  generator, image or number, a pack of format 1 (an earlier app's),
+  damaged files, the budget's order kept in
   `state.json`, low disk, forget) and the fingerprint; on macOS on arm64
   the whole path on an engine of its own: a guest page's samples, a pack
   made, signed ad hoc, written, loaded and registered, the guest's code

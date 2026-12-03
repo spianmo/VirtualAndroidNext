@@ -317,6 +317,17 @@ TEST(store_keeps_what_matches)
     put_file(dir + "/pack-000008.dylib", synthetic_pack(killed, 18));
     write_text(dir + "/pack-000008.dylib.attempt", "");
     write_text(dir + "/stray", "x");
+    // a pack of format 1 (one code range per unit), as an earlier app left on a device: its header's
+    // format field rewritten, everything else valid
+    van_pack_native_info f1 = expect;
+    f1.sequence = 9;
+    std::vector<uint8_t> old_format = synthetic_pack(f1, 19);
+    uint64_t at = 0;
+    char err[128];
+    REQUIRE(van_pack_native_header_offset(old_format.data(), old_format.size(), &at, err, sizeof(err)) == 0);
+    REQUIRE(at + 12 <= old_format.size() && old_format[at + 8] == VAN_PACK_FORMAT_VERSION);
+    old_format[at + 8] = 1;
+    put_file(dir + "/pack-000009.dylib", old_format);
 
     Store s;
     std::string why;
@@ -330,6 +341,8 @@ TEST(store_keeps_what_matches)
     CHECK(logged(lines, "another generator"));
     CHECK(logged(lines, "another image"));
     CHECK(logged(lines, "loading it ended the process"));
+    CHECK(!exists(dir + "/pack-000009.dylib"));
+    CHECK(logged(lines, "deleted pack-000009.dylib: pack: format 1, this reader knows 2"));
     const std::vector<std::string> left = names(dir);
     CHECK(left.size() == 2);   // the good pack and state.json
     CHECK(s.next_sequence() >= 2);
