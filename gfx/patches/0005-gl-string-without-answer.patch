@@ -1,0 +1,42 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: An empty GL string for a name the current context does not answer
+
+EmulationGl::getGlString() assigned what the current context's
+glGetString() returned to a std::string without a check. The translator
+answers NULL (and sets GL_INVALID_ENUM) for a name its version does not
+have: the GLES 1 translator for GL_SHADING_LANGUAGE_VERSION, which the
+guest's GLESv1 library passes to rcGetGLString for an app's
+glGetString(GL_SHADING_LANGUAGE_VERSION) on an ES 1 context, and either
+translator for any other name a guest sends. strlen(NULL) then faulted
+on the render thread: the process died or, on a thread with SIGSEGV
+blocked (macOS repeats such a fault), the thread spun at 100 % CPU and
+the guest's call never got an answer. Such a name now answers an empty
+string (the guest's EGL returns "" for it); the context keeps the
+translator's GL_INVALID_ENUM, as a GLES driver's glGetString leaves it.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env after 0004-post-host-composition.patch.
+---
+diff --git a/host/gl/emulation_gl.cpp b/host/gl/emulation_gl.cpp
+--- a/host/gl/emulation_gl.cpp
++++ b/host/gl/emulation_gl.cpp
+@@ -720,10 +720,14 @@
+ 
+     RenderThreadInfoGl* const tInfo = RenderThreadInfoGl::get();
+     if (tInfo && tInfo->currContext.get()) {
+-        if (tInfo->currContext->clientVersion() > GLESApi_CM) {
+-            str = (const char*)s_gles2.glGetString(name);
+-        } else {
+-            str = (const char*)s_gles1.glGetString(name);
++        // NULL for a name the current context does not answer (the GLES 1
++        // translator's GL_SHADING_LANGUAGE_VERSION, any unknown name the
++        // guest sends): the string stays empty
++        const GLubyte* answer = tInfo->currContext->clientVersion() > GLESApi_CM
++                                    ? s_gles2.glGetString(name)
++                                    : s_gles1.glGetString(name);
++        if (answer) {
++            str = (const char*)answer;
+         }
+     }
+ 
