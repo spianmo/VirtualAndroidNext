@@ -1269,10 +1269,10 @@ constexpr uint32_t GL_SHADING_LANGUAGE_VERSION = 0x8B8C, GL_INVALID_ENUM = 0x050
 // GL strings of an ES 1 context (patches/0005): the GLES 1 translator has
 // no GL_SHADING_LANGUAGE_VERSION, which the guest's GLESv1 library asks the
 // host for; the answer is an empty string, and so is any name a context
-// does not answer (an unknown one, also on an ES 2 context). As in the
-// runtime, the connection is opened from a thread with the fault signals
-// blocked, whose mask its render thread inherits: a fault there repeats
-// (macOS) or ends the process (Linux) instead of being reported.
+// does not answer (an unknown one, also on an ES 2 context). The
+// connection is opened from a thread with the fault signals blocked, whose
+// mask its render thread inherits: a fault there repeats forever on macOS,
+// as the render thread's did in van-run, and ends the process on Linux.
 TEST(gles1)
 {
     REQUIRE(start_renderer() == 0);
