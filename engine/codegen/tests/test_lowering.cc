@@ -600,8 +600,23 @@ void run_lowering_tests() {
             CHECK(van_codegen_word_state(u, 4) == 0 && van_codegen_word_state(u, 5) == 1);
             CHECK(van_codegen_word_state(u, 1023) == 2);
             for (uint32_t i = 0; i < 1024; ++i)
-                CHECK((d.entries[i] != 0) == (van_codegen_word_state(u, i) == 2) &&
-                      uint64_t(d.entries[i]) * 4 < d.code_size);
+                CHECK((d.entries[i] != 0) == (van_codegen_word_state(u, i) == 2) && d.entries[i] >= 0 &&
+                      uint64_t(d.entries[i]) * 4 < d.code_size + d.cold_size);
+            // br x8: the site's IC; on a miss an empty slot (its pc VAN_RGN_NO_PC) goes to the
+            // resolver before the native table, a filled one to the table
+            size_t at = van_codegen_entry(u, 2);
+            while (at + 1 < nw && !(c[at] == 0xCA1003DEu && (c[at + 1] & 0xFF00001Fu) == 0xB500001Eu)) ++at;
+            CHECK(at + 1 < nw);  // eor x30, x30, x16; cbnz x30, miss
+            if (at + 1 < nw) {
+                const size_t miss = branch_target(u, c, at + 1);
+                CHECK(expect_list(c, nw, miss, {"EOR_reg rd=30 rn=30 rm=16", "ADD_imm rd=30 rn=30 imm12=4",
+                                                "EOR_imm rd=30 rn=30 N=1 immr=8 imms=0", "CBZ rt=30",
+                                                "EOR_reg rd=17 rn=16 rm=16"}));
+                const size_t res = branch_target(u, c, miss + 3);
+                CHECK(expect_list(c, nw, res, {"ADD_imm rd=17 rn=27", "LDR_x_uimm rt=30 rn=25 imm12=" +
+                                                   std::to_string((VAN_RGN_VC_RH + 8 * VAN_RGN_RH_RESOLVE) / 8),
+                                               "BLR rn=30", "CBZ rt=17"}));
+            }
             van_codegen_free(u);
         }
     }

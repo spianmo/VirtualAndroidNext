@@ -61,15 +61,25 @@ void ring_push(Gen& g, uint32_t r, Label ret) {
 
 // x16 = BranchAddr target: the native target table, then the resolver
 // (IC slot j or none), then X5. `call`: continue at `site` (the blr) on a hit.
+// With an IC slot (a BR/BLR site's IC missed: x30 = the slot's pc ^ x16) an
+// empty slot asks the resolver first, which fills it: a target already in
+// the table would otherwise never fill the site's IC.
 void table_lookup(Gen& g, uint32_t ic, Label site, bool call) {
     Asm& a = g.a;
+    const Label res = a.label();
+    if (ic != UINT32_MAX) {
+        a.eor_reg(true, kS30, kS30, kS16);  // the slot's pc
+        a.add_imm(true, kS30, kS30, 4);
+        static_assert(VAN_RGN_NO_PC + 4 == (1ull << 56), "the empty slot's pc");
+        a.eor_imm(true, kS30, kS30, 1ull << 56);
+        a.cbz(true, kS30, res);
+    }
     a.eor_reg(true, kS17, kS16, kS16, LSR, VAN_RGN_NT_SHIFT);
     a.ubfx(kS17, kS17, 2, VAN_RGN_NT_BITS);
     a.ldr_u(3, kS30, kVcpu, VAN_RGN_VC_NTAB);
     a.add_reg(true, kS17, kS30, kS17, LSL, 4);
     a.ldp(true, kS30, kS17, kS17, 0);
     a.eor_reg(true, kS30, kS30, kS16);
-    const Label res = a.label();
     a.cbnz(true, kS30, res);
     a.ldp(true, kS16, kBinding, kS17, 0);
     if (call) a.b(site);

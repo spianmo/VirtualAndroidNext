@@ -428,7 +428,8 @@ owns the code, the engine never writes or frees it).
   per-vCPU region return ring that RET compares; the ring is cleared with the
   gadget ring (quiescent points after a retirement, selection changes) and
   when the vCPU sees the internal pending bit. Indirect branches try the
-  site's inline cache, then the space's 8192-entry native target table
+  site's inline cache (an empty one asks the resolver, which fills it),
+  then the space's 8192-entry native target table
   (filled by the resolver, which only tries the engine mutex, and by the
   dispatcher when it enters a head block in the gadget table), then the
   gadget path. A mapped target no unit covers gets a record of its own (one
