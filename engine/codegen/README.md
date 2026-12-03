@@ -117,7 +117,9 @@ x27) at run time. It never names x18.
   instruction, which has not run, or at word 1024 for the fall-through at the
   page end and the word after an ISB, which have. A basic block is charged at
   its end (before its last instruction when that one transfers control); an
-  entry inside a block credits the words before it, saturating (an
+  entry inside a block credits the words before it through the unit's one
+  credit routine (`movz x16, #words; bl credit`, x30 being free at an
+  entry), saturating (an
   unlimited budget is INT64_MAX: a credit that would turn a non-negative
   budget negative is skipped); region code leaves within 1024 guest
   instructions of a pending bit or the budget's end.

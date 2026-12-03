@@ -317,19 +317,15 @@ bool lower_all(Gen& g) {
         } else {
             g.a.bind(g.body[w]);
             // an entry inside the block: credit the words before it (the
-            // block's end charges the whole block), saturating: an unlimited
-            // budget is INT64_MAX, which the credit must not wrap (no flags:
-            // the credit is skipped when a non-negative budget would turn
-            // negative); then re-establish the facts the code after it assumes
+            // block's end charges the whole block) through the unit's credit
+            // routine (x16, x17 and x30 are free at an entry: a caller's
+            // return address is in the ring); then re-establish the facts
+            // the code after it assumes
             ColdScope cs(g.a);
             g.a.bind(g.entry[w]);
-            const Label kept = g.a.label();
-            g.a.add_imm(true, kS16, kBudget, w - block_start);
-            g.a.eor_reg(true, kS17, kS16, kBudget);
-            g.a.bic_reg(true, kS17, kS17, kBudget);
-            g.a.tbnz(kS17, 63, kept);
-            g.a.mov(kBudget, kS16);
-            g.a.bind(kept);
+            if (!g.credit.valid()) g.credit = g.a.label();
+            g.a.movz(true, kS16, w - block_start, 0);
+            g.a.bl(g.credit);
             if (g.sp_ok) sp_test(g);
             v_reload(g);
             mid_entry(g, w);
@@ -359,6 +355,21 @@ bool lower_all(Gen& g) {
             else if (!g.in[w + 1].covered) g.a.b(g.exit_to(g.off_of(w + 1), VAN_UNIT_EXIT_STEP));
             else if (g.sec(w + 1) != g.sec(w)) g.a.b(g.body[w + 1]);
         }
+    }
+    if (g.credit.valid()) {
+        // x26 += x16 saturating: an unlimited budget is INT64_MAX, which the
+        // credit must not wrap (no flags: the credit is skipped when a
+        // non-negative budget would turn negative)
+        ColdScope cs(g.a);
+        g.a.bind(g.credit);
+        const Label kept = g.a.label();
+        g.a.add_reg(true, kS16, kBudget, kS16);
+        g.a.eor_reg(true, kS17, kS16, kBudget);
+        g.a.bic_reg(true, kS17, kS17, kBudget);
+        g.a.tbnz(kS17, 63, kept);
+        g.a.mov(kBudget, kS16);
+        g.a.bind(kept);
+        g.a.ret(kS30);
     }
     return true;
 }

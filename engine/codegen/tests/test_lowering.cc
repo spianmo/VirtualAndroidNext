@@ -425,9 +425,9 @@ void run_lowering_tests() {
                                            "LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
                                            "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=3 rn=20 imm12=35",
                                            "CBZ rt=16"}));
-            // an entry in the middle of the block loads them too
+            // an entry in the middle of the block loads them too (after its credit: movz, bl)
             const uint32_t e1 = van_codegen_entry(u, 2);
-            CHECK(expect_list(c, n, e1 + 5, {"LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
+            CHECK(expect_list(c, n, e1 + 2, {"LDR_v_uimm rt=0 rn=20 imm12=32", "LDR_v_uimm rt=1 rn=20 imm12=33",
                                              "LDR_v_uimm rt=2 rn=20 imm12=34", "LDR_v_uimm rt=3 rn=20 imm12=35", "B"}));
             van_codegen_free(u);
         }
@@ -519,16 +519,25 @@ void run_lowering_tests() {
             van_unit_digest(p.w, dg);
             CHECK(!std::memcmp(dg, d.digest, 16));
             // entries inside the block are stubs that credit the words before
-            // them (the block's end charges it whole), saturating so that an
-            // unlimited budget (INT64_MAX) never wraps
+            // them (the block's end charges it whole) through the unit's one
+            // credit routine, saturating so that an unlimited budget
+            // (INT64_MAX) never wraps
+            size_t credit = 0;
             for (uint32_t i = 1; i < 5; ++i) {
                 const uint32_t e = van_codegen_entry(u, i);
-                CHECK(e > 1 && e + 5 < n);
-                if (e > 1 && e + 5 < n)
-                    CHECK(expect_list(c, n, e, {"ADD_imm rd=16 rn=26 imm12=" + std::to_string(i),
-                                                "EOR_reg rd=17 rn=16 rm=26", "BIC_reg rd=17 rn=17 rm=26",
-                                                "TBNZ rt=17 b5=1 b40=31", "ORR_reg rd=26 rn=31 rm=16"}));
+                CHECK(e > 1 && e + 2 < n);
+                if (e > 1 && e + 2 < n) {
+                    CHECK(expect_list(c, n, e, {"MOVZ rd=16 imm16=" + std::to_string(i), "BL"}));
+                    const size_t r = branch_target(u, c, e + 1);
+                    CHECK(!credit || r == credit);
+                    credit = r;
+                }
             }
+            CHECK(credit > 1);
+            if (credit > 1)
+                CHECK(expect_list(c, n, credit, {"ADD_reg rd=16 rn=26 rm=16", "EOR_reg rd=17 rn=16 rm=26",
+                                                 "BIC_reg rd=17 rn=17 rm=26", "TBNZ rt=17 b5=1 b40=31",
+                                                 "ORR_reg rd=26 rn=31 rm=16", "RET rn=30"}));
             van_codegen_free(u);
         }
     }

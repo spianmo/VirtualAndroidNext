@@ -95,6 +95,9 @@ struct Gen {
     Label entry[kWords];  // where an entry at word i starts (block start: its charge)
     Label body[kWords];   // the instruction's own code (after its block's charge)
     std::vector<Label> step_stub, poll_stub, exit_stub;  // lazily bound cold stubs
+    // the unit's credit routine for entries inside a block (x16 = words
+    // before the entry; saturating; returns with x30), made after the code
+    Label credit;
     std::vector<uint16_t> entries = std::vector<uint16_t>(kWords, 0);
 
     // binding data

@@ -32,8 +32,9 @@ uint32_t van_codegen_abi_version(void);
    when it differs). 1: phase 2 (page memo with warm slots, V registers held
    in a block, landing-pad entries); 2: an immediate shifted by 12 leaves the
    base's page memo slot; 3: hot and cold parts (ABI 3), veneers between them; 4: a BR/BLR
-   site whose inline cache is empty asks the resolver before the native table. */
-#define VAN_CODEGEN_VERSION 4u
+   site whose inline cache is empty asks the resolver before the native table; 5: entries
+   inside a block call one credit routine per unit. */
+#define VAN_CODEGEN_VERSION 5u
 uint32_t van_codegen_version(void);
 
 /* Host register that holds guest register guest (0-30 for x0-x30, 31 for SP)
