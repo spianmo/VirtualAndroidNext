@@ -5,14 +5,17 @@
 // (PipeCore::global() through the AndroidPipe C ABI) and fake goldfish_sync,
 // and plays the guest's side of a goldfish pipe: "pipe:<service>\0", then
 // the service streams, every call under the pipe lock, AGAIN answered with
-// wakeOn() and a bounded wait for the wake. The renderControl and GLESv2
-// commands are encoded by hand from gfxstream's protocol definitions
-// (renderControl.in, gles2.in; checksums off): no guest library is involved.
+// wakeOn() and a bounded wait for the wake. The renderControl, GLESv2 and
+// GLESv1 commands are encoded by hand from gfxstream's protocol definitions
+// (renderControl.in, gles2.in, gles1.in; checksums off): no guest library is
+// involved.
 //
 // usage: van-gfx-test-protocol --lib <libvan_gfx.so> [--expect-renderer <s>]
 //                              [--out <dir>] <case>
 // Each case runs in its own process (one renderer per process).
 #include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -576,7 +579,7 @@ constexpr uint32_t GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02
                    GL_EXTENSIONS = 0x1F03, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401,
                    GL_COLOR_BUFFER_BIT = 0x4000, GL_SCISSOR_TEST = 0x0C11;
 constexpr uint32_t FB_WIDTH = 1, FB_HEIGHT = 2, FB_XDPI = 3, FB_FPS = 5;
-constexpr uint32_t GLES_API_2 = 2, GLES_API_3_0 = 3;
+constexpr uint32_t GLES_API_CM = 1, GLES_API_2 = 2, GLES_API_3_0 = 3;
 constexpr uint32_t GL_ARRAY_BUFFER = 0x8892, GL_STATIC_DRAW = 0x88E4, GL_MAP_READ_BIT = 0x1,
                    GL_MAP_WRITE_BIT = 0x2;
 
@@ -1233,6 +1236,117 @@ TEST(protocol)
 #endif
     std::lock_guard lock(g_frames.mu);
     CHECK(g_frames.with_pipe_lock == 0);
+}
+
+// The guest EGL's query of a GL string (getGLString): its size without a
+// buffer (the negative size of the string with its NUL), then the string.
+// Each answer must come within kGlStringBound.
+constexpr auto kGlStringBound = 5s;
+
+std::string guest_gl_string(Gl& gl, uint32_t name)
+{
+    const auto t0 = std::chrono::steady_clock::now();
+    Packet p(OP_rcGetGLString);
+    p.u32(name).out(0).i32(0);
+    gl.send(p);
+    const int32_t size = static_cast<int32_t>(gl.u32());
+    REQUIRE(size < 0);
+    Packet q(OP_rcGetGLString);
+    q.u32(name).out(static_cast<uint32_t>(-size)).i32(-size);
+    gl.send(q);
+    const std::vector<uint8_t> buf = gl.bytes(static_cast<size_t>(-size));
+    const int32_t n = static_cast<int32_t>(gl.u32());
+    const auto took = std::chrono::steady_clock::now() - t0;
+    CHECK(took < kGlStringBound);
+    CHECK(n == -size && buf.back() == 0);
+    return std::string(reinterpret_cast<const char*>(buf.data()),
+                       strnlen(reinterpret_cast<const char*>(buf.data()), buf.size()));
+}
+
+constexpr uint32_t OP_gles1_glGetError = 1105;  // gles1.in (GLESv1 encoder)
+constexpr uint32_t GL_SHADING_LANGUAGE_VERSION = 0x8B8C, GL_INVALID_ENUM = 0x0500;
+
+// GL strings of an ES 1 context (patches/0005): the GLES 1 translator has
+// no GL_SHADING_LANGUAGE_VERSION, which the guest's GLESv1 library asks the
+// host for; the answer is an empty string, and so is any name a context
+// does not answer (an unknown one, also on an ES 2 context). As in the
+// runtime, the connection is opened from a thread with the fault signals
+// blocked, whose mask its render thread inherits: a fault there repeats
+// (macOS) or ends the process (Linux) instead of being reported.
+TEST(gles1)
+{
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    GuestPipe pipe;
+    Gl gl(pipe);
+    bool connected = false;
+    std::thread([&] {
+        sigset_t faults;
+        sigemptyset(&faults);
+        for (int sig : {SIGSEGV, SIGBUS}) sigaddset(&faults, sig);
+        pthread_sigmask(SIG_BLOCK, &faults, nullptr);
+        connected = pipe.connect("opengles");
+    }).join();
+    REQUIRE(connected);
+    const uint32_t client_flags = 0;
+    REQUIRE(pipe.write_all(&client_flags, 4));
+    {
+        Packet p(OP_rcSetPuid);
+        p.u64(puid);
+        gl.send(p);
+    }
+    REQUIRE(gl.renderer_version() == 1);
+    const uint32_t config = gl.choose_config();
+    REQUIRE(config != 0xffffffffu);
+    const uint32_t es1 = gl.call(OP_rcCreateContext, {config, 0, GLES_API_CM}, true);
+    const uint32_t es2 = gl.call(OP_rcCreateContext, {config, 0, GLES_API_2}, true);
+    const uint32_t surf = gl.call(OP_rcCreateWindowSurface, {config, kW, kH}, true);
+    const uint32_t cb = gl.call(OP_rcCreateColorBuffer, {kW, kH, GL_RGBA}, true);
+    REQUIRE(es1 && es2 && surf && cb);
+    GuestPipe ref;
+    REQUIRE(ref.connect("refcount"));
+    REQUIRE(ref.write_all(&cb, 4));
+    gl.call(OP_rcSetWindowColorBuffer, {surf, cb}, false);
+
+    REQUIRE(gl.call(OP_rcMakeCurrent, {es1, surf, surf}, true) == 1);
+    const std::string version = guest_gl_string(gl, GL_VERSION);
+    const std::string vendor = guest_gl_string(gl, GL_VENDOR);
+    const std::string renderer = guest_gl_string(gl, GL_RENDERER);
+    const std::string extensions = guest_gl_string(gl, GL_EXTENSIONS);
+    std::printf("ES 1: GL_VERSION %s\nES 1: GL_VENDOR %s\nES 1: GL_RENDERER %s\n", version.c_str(),
+                vendor.c_str(), renderer.c_str());
+    CHECK(version.rfind("OpenGL ES-CM 1.1", 0) == 0);
+    CHECK(!vendor.empty() && !renderer.empty());
+    if (!g_opt.expect_renderer.empty()) CHECK(renderer.find(g_opt.expect_renderer) != std::string::npos);
+    CHECK(has_token(extensions, "GL_OES_point_sprite"));
+    const std::string shading = guest_gl_string(gl, GL_SHADING_LANGUAGE_VERSION);
+    std::printf("ES 1: GL_SHADING_LANGUAGE_VERSION \"%s\"\n", shading.c_str());
+    CHECK(shading.empty());
+    CHECK(guest_gl_string(gl, 0x1F04).empty());
+    // the context still answers: the translator's GL_INVALID_ENUM of the
+    // queries, once
+    CHECK(gl.call(OP_gles1_glGetError, {}, true) == GL_INVALID_ENUM);
+    CHECK(gl.call(OP_gles1_glGetError, {}, true) == 0);
+    CHECK(guest_gl_string(gl, GL_VERSION) == version);
+
+    REQUIRE(gl.call(OP_rcMakeCurrent, {es2, surf, surf}, true) == 1);
+    const std::string shading2 = guest_gl_string(gl, GL_SHADING_LANGUAGE_VERSION);
+    std::printf("ES 2: GL_SHADING_LANGUAGE_VERSION %s\n", shading2.c_str());
+    CHECK(shading2.rfind("OpenGL ES GLSL ES ", 0) == 0);
+    CHECK(guest_gl_string(gl, 0x1F04).empty());
+    CHECK(guest_gl_string(gl, GL_VERSION).rfind("OpenGL ES ", 0) == 0);
+
+    CHECK(gl.call(OP_rcMakeCurrent, {0, 0, 0}, true) == 1);
+    gl.call(OP_rcDestroyWindowSurface, {surf}, false);
+    gl.call(OP_rcDestroyContext, {es1}, false);
+    gl.call(OP_rcDestroyContext, {es2}, false);
+    ref.close();
+    (void)gl.renderer_version();
+    pipe.close();
+    proc.close();
+    // the render thread ends: none is left in a fault
+    CHECK(g_api.teardown(10000) == 0);
 }
 
 TEST(processes)
