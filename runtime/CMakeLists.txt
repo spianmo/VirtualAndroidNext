@@ -1051,8 +1051,9 @@ if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-ru
     # watchdog reset, no ANR of the system process, the guest's clocks as
     # after a suspend to RAM
     # The same boot with the vulkan launch option (runtime/README.md,
-    # Vulkan): the renderer's Vulkan on the prefix's MoltenVK, the guest's
-    # ANGLE on it; the GPU probe's OpenGL ES 3.1 and Vulkan
+    # Vulkan) and the host's video decoders: the renderer's Vulkan on the
+    # prefix's MoltenVK, the guest's ANGLE on it; the GPU probe's OpenGL ES
+    # 3.1 and Vulkan, a video of each decoder drawn as a SurfaceTexture's
     if(EXISTS "${VAN_GFXSTREAM_PREFIX}/lib/libMoltenVK.dylib" AND VAN_TEST_GPUPROBE)
         van_add_test(NAME runtime-android-boot-darwin-vulkan SUITE integration TIMEOUT 3600
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
