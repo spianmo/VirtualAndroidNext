@@ -1,0 +1,65 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: glGetTexImage's read through a framebuffer takes the texture's size from the translator
+
+The translator's glGetTexImage, on a driver without glGetTexImage (a GLES
+driver: Mesa's, ANGLE's), reads the texture through a framebuffer and
+asked the driver for the level's size with glGetTexLevelParameteriv,
+which is OpenGL ES 3.1. A 3.0 driver (ANGLE's Metal back end) refuses it
+with GL_INVALID_OPERATION, the size stayed unset and nothing was read.
+The renderer reads a YUV color buffer's planes this way
+(YUVConverter::readPixels): for rcReadColorBufferYUV and for the copy of
+the color buffer into its Vulkan image (ColorBuffer::invalidateForVk),
+which so received zeros: a video decoded into a SurfaceTexture and drawn
+by the guest's ANGLE on Vulkan showed one flat colour. The size now comes
+from the translator's record of the texture's level 0 (TextureData),
+reduced to the level (a 3D texture's depth too, not an array's layers);
+the driver is asked only for a texture the translator has no size of,
+and without a size nothing is read.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env after 0006-fault-signals-as-inherited.patch.
+---
+diff --git a/host/gl/glestranslator/gles_v2/gles_v2_imp.cpp b/host/gl/glestranslator/gles_v2/gles_v2_imp.cpp
+--- a/host/gl/glestranslator/gles_v2/gles_v2_imp.cpp
++++ b/host/gl/glestranslator/gles_v2/gles_v2_imp.cpp
+@@ -4195,12 +4195,33 @@
+         gl.glGetIntegerv(GL_PACK_ALIGNMENT, &packAlignment);
+         gl.glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevFbo);
+ 
+-        GLint width;
+-        GLint height;
+-        GLint depth;
+-        gl.glGetTexLevelParameteriv(target, level, GL_TEXTURE_WIDTH, &width);
+-        gl.glGetTexLevelParameteriv(target, level, GL_TEXTURE_HEIGHT, &height);
+-        gl.glGetTexLevelParameteriv(target, level, GL_TEXTURE_DEPTH, &depth);
++        // The level's size, from the translator's record of the texture's
++        // level 0: glGetTexLevelParameteriv is OpenGL ES 3.1, which a 3.0
++        // driver (ANGLE's Metal back end) refuses, and the read then read
++        // nothing (a YUV color buffer's planes, read for its Vulkan image
++        // and for rcReadColorBufferYUV). The driver is asked only for a
++        // texture the translator has no size of; without a size nothing is
++        // read.
++        GLint width = 0;
++        GLint height = 0;
++        GLint depth = 0;
++        const TextureData* texData = getTextureTargetData(target);
++        if (texData && texData->width > 0 && texData->height > 0) {
++            width = std::max(1, static_cast<GLint>(texData->width >> level));
++            height = std::max(1, static_cast<GLint>(texData->height >> level));
++            depth = static_cast<GLint>(texData->depth);
++            if (target == GL_TEXTURE_3D) {
++                depth = std::max(1, depth >> level);
++            }
++        } else {
++            gl.glGetTexLevelParameteriv(target, level, GL_TEXTURE_WIDTH, &width);
++            gl.glGetTexLevelParameteriv(target, level, GL_TEXTURE_HEIGHT, &height);
++            gl.glGetTexLevelParameteriv(target, level, GL_TEXTURE_DEPTH, &depth);
++        }
++        if (width <= 0 || height <= 0) {
++            gl.glGetError();
++            return;
++        }
+ 
+         GLuint fbo;
+         gl.glGenFramebuffers(1, &fbo);

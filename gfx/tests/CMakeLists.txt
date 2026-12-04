@@ -108,7 +108,8 @@ if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=thread")
         "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tsan.supp:print_suppressions=0")
 endif()
 
-set(gfx_cases protocol gles1 processes display compose update_color_buffer_yuv teardown_open teardown_racing_opens
+set(gfx_cases protocol gles1 processes display compose update_color_buffer_yuv read_color_buffer_yuv teardown_open
+    teardown_racing_opens
     environment dma dma_bounds dma_buffers fault_signals sync_lifetime gpu_pause vulkan_missing vulkan_without_memory)
 if(VAN_PLATFORM STREQUAL "macos")
     # Metal's refusals and a failed command buffer (metal_refuse.h)
