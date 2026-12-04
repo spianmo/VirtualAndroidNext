@@ -12,7 +12,8 @@
 // as Unreal Engine 4 asks), each made current on a pbuffer with its
 // GL_VERSION, GL_SHADING_LANGUAGE_VERSION and GL_MAJOR/MINOR_VERSION; on a
 // context of ES 3.1 or later a compute shader fills a storage buffer that
-// is read back and checked.
+// is read back and checked, and on ES 3.0 or later a flat output must take
+// the last vertex's value (the provoking vertex).
 // Vulkan: the loader's instance version, an instance, the physical devices
 // (name, API version, driver), their memory types and queue families, a
 // device with one queue, and on it: host-visible memory written by the CPU,
@@ -129,6 +130,84 @@ static void check_compute(const char *name)
     glDeleteShader(sh);
 }
 
+static GLuint shader(GLenum type, const char *src)
+{
+    GLuint sh = glCreateShader(type);
+    glShaderSource(sh, 1, &src, NULL);
+    glCompileShader(sh);
+    return sh;
+}
+
+// ES 3.0's flat shading: a flat output takes the last vertex's value (the
+// provoking vertex), whatever the back end (ANGLE on Vulkan needs
+// VK_EXT_provoking_vertex, which MoltenVK gives through Metal's private
+// API). One triangle over an 8x8 framebuffer, vertex values 1, 2, 3: every
+// covered pixel must read 3
+static void check_flat(const char *name)
+{
+    static const char *vs = "#version 300 es\n"
+                            "layout(location = 0) in vec2 pos;\n"
+                            "flat out uint id;\n"
+                            "void main() { id = uint(gl_VertexID) + 1u; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+    static const char *fs = "#version 300 es\n"
+                            "precision mediump float;\n"
+                            "flat in uint id;\n"
+                            "out vec4 color;\n"
+                            "void main() { color = vec4(float(id) / 4.0, 0.0, 0.0, 1.0); }\n";
+    GLuint prog = glCreateProgram();
+    GLuint v = shader(GL_VERTEX_SHADER, vs), f = shader(GL_FRAGMENT_SHADER, fs);
+    glAttachShader(prog, v);
+    glAttachShader(prog, f);
+    glLinkProgram(prog);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        FAIL("context %s: flat shading program not linked\n", name);
+        return;
+    }
+    GLuint tex, fbo;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 8, 8);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glViewport(0, 0, 8, 8);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    static const float tri[] = {-1, -1, 3, -1, -1, 3};  // covers the framebuffer
+    GLuint vbo;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof tri, tri, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glUseProgram(prog);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    uint8_t px[8 * 8 * 4];
+    glReadPixels(0, 0, 8, 8, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    int last = 0, other = 0, first_value = px[0];
+    for (int i = 0; i < 64; i++) {
+        if (px[i * 4] >= 185 && px[i * 4] <= 197)  // 3 / 4 * 255 = 191
+            last++;
+        else
+            other++;
+    }
+    if (other)
+        FAIL("context %s: flat shading: %d of 64 pixels not the last vertex's (first pixel %d; "
+             "first vertex 64, second 128, last 191)\n",
+             name, other, first_value);
+    else
+        printf("gpuprobe: context %s: flat shading ok (last vertex provokes, %d pixels)\n", name, last);
+    glDeleteBuffers(1, &vbo);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &tex);
+    glDeleteProgram(prog);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
 // query 0: made current only (an ES 1 context: the host's GLES 1 strings
 // are not asked for, see the "es1" mode)
 static void try_context(EGLDisplay dpy, EGLConfig cfg, EGLSurface pb, const char *name,
@@ -158,6 +237,8 @@ static void try_context(EGLDisplay dpy, EGLConfig cfg, EGLSurface pb, const char
                sl ? sl : "(null)", major, minor, r ? r : "(null)");
         if (major > 3 || (major == 3 && minor >= 1))
             check_compute(name);
+        if (major >= 3)
+            check_flat(name);
     }
     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(dpy, ctx);
