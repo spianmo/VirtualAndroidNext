@@ -89,7 +89,8 @@
 # line with its Vulkan device, and the guest program of --gpuprobe (a guest
 # build of tests/guest/gpuprobe.c; default VAN_TEST_GPUPROBE) passing within
 # 120 s: an OpenGL ES 3.1 context for Unreal Engine 4's attribute list
-# (EGL_CONTEXT_FLAGS_KHR 0), its compute shader's result, a Vulkan device
+# (EGL_CONTEXT_FLAGS_KHR 0), its compute shader's result, flat shading by
+# the last vertex (the provoking vertex: MoltenVK's private Metal API), a Vulkan device
 # with its host-visible memory written by the CPU, copied by the GPU and
 # read back, and mapped and freed again. A bug report the guest
 # asks for (bugreportd: UwbServiceCore requested one soon after boot while
@@ -634,7 +635,8 @@ if [ "$vulkan" -eq 1 ]; then
 			</dev/null | tr -d '\r' >"$scratch/gpuprobe.txt" || true
 		responsive
 		for want in '^status 0$' '^gpuprobe: context khr3\.1\+flags0: OpenGL ES 3\.1 ' \
-			'^gpuprobe: context khr3\.1\+flags0: compute ok' '^gpuprobe: vulkan device 0 create: 0$' \
+			'^gpuprobe: context khr3\.1\+flags0: compute ok' '^gpuprobe: context khr3\.1\+flags0: flat shading ok' \
+			'^gpuprobe: vulkan device 0 create: 0$' \
 			'^gpuprobe: vulkan memory: GPU copy and fill of 1 MiB read back ok$' \
 			'^gpuprobe: vulkan memory: 64 MiB mapped, written and freed 8 times$' \
 			'^gpuprobe: vulkan memory: 16 allocations each of 1 B to 68 KiB mapped and kept apart$'; do
