@@ -286,9 +286,11 @@ otherwise warns that the prefix needs rebuilding.
   tagged (BT.601 limited range, dataspace `0x10C40000`, for a stream without
   colour information). Without it a video drawn by the guest's ANGLE on
   Vulkan as a SurfaceTexture's read white as 235 and red as (255,36,10),
-  while the emulation GLES drew it as sent. A guest app that asks for
-  BT.709 full range on one of these formats itself gets BT.601 limited
-  range too.
+  while the emulation GLES drew it as sent. The host cannot tell that
+  fallback from a request the guest meant, so a guest app that asks for
+  BT.709 full range itself, and a stream whose bitstream tags it full
+  range, get BT.601 limited range too (the emulation GLES draws such a
+  stream that way already: `YUVConverter` has no BT.709 full-range path).
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
