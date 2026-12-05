@@ -4059,7 +4059,12 @@ built on the build server) as `libvan_kernel.dylib`, nothing built, booted
 by `van-run` with `libvan_gfx.dylib` on ANGLE Metal
 (`-DVAN_GFXSTREAM_PREFIX` with ANGLE, `-DVAN_ANDROID_IMAGE`) with host
 pages of `--host-page` (default 16384); the same mode runs on Linux with
-the ELF and Mesa, where the host then enforces 16 KiB pages too.
+the ELF and Mesa, where the host then enforces 16 KiB pages too. With
+`-DVAN_TEST_GPUPROBE`, `runtime-android-boot-darwin` (not its `-smp`,
+suspend or tier variants) also requires an H.264 video decoded by the
+guest's software decoder and drawn by the emulation GLES as a
+SurfaceTexture's, every frame as sent (`gpuprobe video
+c2.android.avc.decoder`, as root; `--gpuprobe` without `--vulkan`).
 `runtime-android-suspend-darwin` (macOS) is that boot with `--suspend
 600`; `runtime-android-boot-darwin-vulkan` (macOS) with `--vulkan` (the
 `vulkan` and `host_codecs` launch options), on a gfxstream prefix with

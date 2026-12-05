@@ -1031,11 +1031,17 @@ set(VAN_TEST_GPUPROBE "" CACHE FILEPATH
 # the Mac's other GPU cases (van-mac-gpu, as runtime-vm-darwin's).
 if(VAN_PLATFORM STREQUAL "macos" AND TARGET van_kernel_package AND TARGET van-run AND TARGET vanimg
    AND TARGET van_gfx AND TARGET van_runtime_android AND VAN_ANDROID_IMAGE)
+    # with VAN_TEST_GPUPROBE also a video of the guest's software decoder
+    # drawn by the emulation GLES as a SurfaceTexture's, every frame as sent
+    set(gpuprobe_args)
+    if(VAN_TEST_GPUPROBE)
+        set(gpuprobe_args --gpuprobe "${VAN_TEST_GPUPROBE}")
+    endif()
     van_add_test(NAME runtime-android-boot-darwin SUITE integration TIMEOUT 3600
         COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/android-boot-test.sh"
             --kernel "$<TARGET_FILE:van_kernel_package>" --launcher "$<TARGET_FILE:van-run>"
             --image "${VAN_ANDROID_IMAGE}" --vanimg "$<TARGET_FILE:vanimg>" --gfx "$<TARGET_FILE:van_gfx>"
-            --selinux enforcing --timeout 2400 ${vkprobe_args}
+            --selinux enforcing --timeout 2400 ${vkprobe_args} ${gpuprobe_args}
         REQUIRES "${VAN_KERNEL_IMAGE}" "${VAN_ANDROID_IMAGE}/manifest.json"
         RESOURCE_LOCK van-mac-gpu)
     # on 4 vCPUs (SMP)
