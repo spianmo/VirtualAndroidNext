@@ -1,0 +1,70 @@
+SPDX-License-Identifier: Apache-2.0
+
+Subject: a goldfish gralloc guest's YCbCr conversion of BT.709 full range is converted as BT.601 limited range
+
+The guest's Vulkan driver (vulkan.ranchu) suggests the YCbCr model and
+range of a hardware buffer from the buffer's dataspace, which it asks its
+gralloc helper for. On goldfish gralloc the helper has no answer
+(UNKNOWN), which the driver takes as sRGB: every YUV buffer gets BT.709
+full range, whatever its decoder wrote (a decoder's output is tagged
+BT.601 limited range, dataspace 0x10C40000, for a stream without colour
+information). The guest's ANGLE creates its sampler's conversion from
+that suggestion, so a video drawn by it as a SurfaceTexture's read white
+as 235 and its colours shifted, while the emulation GLES (the renderer's
+YUVConverter, BT.601 limited range unless told otherwise) drew them as
+sent.
+
+vkCreateSamplerYcbcrConversion of a guest on goldfish gralloc now turns a
+conversion of a 4:2:0 YUV format (the formats of the buffers' AHB
+mapping) with BT.709 and full range into BT.601 and limited range, the
+convention of the renderer's own YUV color buffers (YUVConverter's
+default, the Vulkan compositor's conversion). Other models and ranges,
+other formats and a guest on minigbm (whose driver reads the dataspace)
+are passed on as they are. The first such conversion is logged.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to the pinned commit
+in gfx/source.env after 0007-tex-image-size-from-the-translator.patch.
+---
+diff --git a/host/vulkan/vk_decoder_global_state.cpp b/host/vulkan/vk_decoder_global_state.cpp
+--- a/host/vulkan/vk_decoder_global_state.cpp
++++ b/host/vulkan/vk_decoder_global_state.cpp
+@@ -56,6 +56,7 @@
+ #include "gfxstream/host/address_space_operations.h"
+ #include "gfxstream/host/astc_cpu_decompressor.h"
+ #include "gfxstream/host/graphics_driver_lock.h"
++#include "gfxstream/host/guest_operations.h"
+ #include "gfxstream/host/tracing.h"
+ #include "gfxstream/host/vm_operations.h"
+ #include "gfxstream/strings.h"
+@@ -10943,8 +10944,30 @@
+ 
+         auto device = unbox_VkDevice(boxed_device);
+         auto vk = dispatch_VkDevice(boxed_device);
++        // A guest on goldfish gralloc: its Vulkan driver cannot read a hardware
++        // buffer's dataspace (the gralloc helper answers UNKNOWN, which the
++        // driver takes as sRGB) and suggests BT.709 full range for every YUV
++        // buffer. Such a conversion is converted as the renderer treats its YUV
++        // color buffers (YUVConverter, the Vulkan compositor): BT.601 limited
++        // range, which is also what the guest's decoders write.
++        VkSamplerYcbcrConversionCreateInfo createInfo = *pCreateInfo;
++        if (get_gfxstream_guest_android_gralloc() == GOLDFISH_GRALLOC &&
++            createInfo.ycbcrModel == VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_709 &&
++            createInfo.ycbcrRange == VK_SAMPLER_YCBCR_RANGE_ITU_FULL &&
++            (createInfo.format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM ||
++             createInfo.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM ||
++             createInfo.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16)) {
++            createInfo.ycbcrModel = VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_601;
++            createInfo.ycbcrRange = VK_SAMPLER_YCBCR_RANGE_ITU_NARROW;
++            static std::once_flag logged;
++            std::call_once(logged, [&] {
++                GFXSTREAM_INFO("YCbCr conversion of %s: the guest's BT.709 full range (no "
++                               "dataspace on goldfish gralloc) converted as BT.601 limited range",
++                               string_VkFormat(createInfo.format));
++            });
++        }
+         VkResult res =
+-            vk->vkCreateSamplerYcbcrConversion(device, pCreateInfo, nullptr, pYcbcrConversion);
++            vk->vkCreateSamplerYcbcrConversion(device, &createInfo, nullptr, pYcbcrConversion);
+         if (res != VK_SUCCESS) {
+             return res;
+         }

@@ -1,0 +1,247 @@
+SPDX-License-Identifier: BSD-3-Clause
+
+Subject: Metal: a serial is complete when its own command buffer completed
+
+The command queue gives a command buffer its serial when the buffer is
+made, and counted a serial complete once any buffer with that serial or a
+higher one had completed. The contexts of a share group make their buffers
+in one order and commit them in another, so another context's newer buffer
+completing marked a context's open buffer complete before it was even
+committed: a resource that buffer used read as idle. readPixels then
+neither flushed nor waited and read what the GPU had not rendered (a
+SurfaceTexture's frames read back black in gfxstream until the context's
+16th render pass flushed its buffer), a sync object of that buffer read as
+signaled, and pooled buffers it used could be reused under it.
+
+The queue now lists every buffer made until it completes (not until a
+newer one completes), and records when it is committed: a serial is
+complete when its own buffer completed; a resource is in use while the
+last buffer that used it has not completed or a committed buffer with a
+lower serial runs; it has pending work while that buffer is not committed.
+The completion mark is the serial below the oldest buffer still listed.
+finishAllCommands no longer waits for a buffer never committed.
+
+VirtualAndroidNext (gfx/README.md, Patches); applies to WebKit's ANGLE at
+the revision in gfx/angle.env, after 0001.
+---
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/mtl_command_buffer.h
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/mtl_command_buffer.h
+@@ -107,17 +107,25 @@
+     void onCommandBufferCompleted(id<MTLCommandBuffer> buf,
+                                   uint64_t serial,
+                                   uint64_t timeElapsedEntry);
++    // The callers hold mLock.
++    bool isSerialCompletedLocked(uint64_t serial) const;
++    bool isResourceBeingUsedByGPULocked(const Resource *resource) const;
+     using ParentClass = WrappedObject<id<MTLCommandQueue>>;
+ 
+     struct CmdBufferQueueEntry
+     {
+         AutoObjCPtr<id<MTLCommandBuffer>> buffer;
+         uint64_t serial;
++        bool committed = false;
+     };
++    // Every command buffer made and not yet completed, in serial order. Serials
++    // are given when a buffer is made; the contexts of a share group commit
++    // theirs in any order.
+     std::deque<CmdBufferQueueEntry> mMetalCmdBuffers;
+ 
+     uint64_t mQueueSerialCounter = 1;
+     AtomicSerial mCommittedBufferSerial;
++    // Every command buffer with a serial up to this one has completed.
+     AtomicSerial mCompletedBufferSerial;
+     uint64_t mRenderEncoderCounter = 1;
+ 
+--- a/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/mtl_command_buffer.mm
++++ b/Source/ThirdParty/ANGLE/src/libANGLE/renderer/metal/mtl_command_buffer.mm
+@@ -516,7 +516,11 @@
+     }
+     for (CmdBufferQueueEntry &entry : commandBuffers)
+     {
+-        [entry.buffer waitUntilCompleted];
++        // A buffer never committed would never complete.
++        if (entry.buffer.get().status != MTLCommandBufferStatusNotEnqueued)
++        {
++            [entry.buffer waitUntilCompleted];
++        }
+     }
+ }
+ 
+@@ -541,7 +545,7 @@
+     // by another context that has not been flushed is not waited for (GL
+     // requires a flush + sync for cross-context use anyway).
+     mLock.lock();
+-    while (isResourceBeingUsedByGPU(resource) && !mMetalCmdBuffers.empty())
++    while (isResourceBeingUsedByGPULocked(resource) && !mMetalCmdBuffers.empty())
+     {
+         const uint64_t target = resource->getCommandBufferQueueSerial();
+         bool found = false;
+@@ -579,14 +583,50 @@
+     ASSERT(!isResourceBeingUsedByGPU(resource));
+ }
+ 
++// VirtualAndroid: the contexts of a share group make their command buffers
++// (and so their serials) in one order and commit them in another, so a
++// buffer that completes says nothing of a buffer with a lower serial that
++// another context is still recording. The serial of the newest completed
++// buffer is not a completion mark: a resource that context's open buffer
++// uses would read as idle, and its CPU access (readPixels) would neither
++// flush nor wait. A serial is complete when its own buffer completed.
+ bool CommandQueue::isResourceBeingUsedByGPU(const Resource *resource) const
+ {
+     if (!resource)
+     {
+         return false;
+     }
++    if (mCompletedBufferSerial.load() >= resource->getCommandBufferQueueSerial())
++    {
++        return false;
++    }
+ 
+-    return !isSerialCompleted(resource->getCommandBufferQueueSerial());
++    std::lock_guard<std::mutex> lg(mLock);
++    return isResourceBeingUsedByGPULocked(resource);
++}
++
++bool CommandQueue::isResourceBeingUsedByGPULocked(const Resource *resource) const
++{
++    if (!resource)
++    {
++        return false;
++    }
++    // In use while the last buffer that uses it has not completed, or while a
++    // committed buffer with a lower serial (another context's, which may use
++    // it too) runs.
++    const uint64_t serial = resource->getCommandBufferQueueSerial();
++    for (const CmdBufferQueueEntry &entry : mMetalCmdBuffers)
++    {
++        if (entry.serial > serial)
++        {
++            break;
++        }
++        if (entry.serial == serial || entry.committed)
++        {
++            return true;
++        }
++    }
++    return false;
+ }
+ 
+ bool CommandQueue::resourceHasPendingWorks(const Resource *resource) const
+@@ -595,26 +635,66 @@
+     {
+         return false;
+     }
++    const uint64_t serial = resource->getCommandBufferQueueSerial();
++    if (mCompletedBufferSerial.load() >= serial)
++    {
++        return false;
++    }
+ 
+-    return mCommittedBufferSerial.load() < resource->getCommandBufferQueueSerial();
++    // The last buffer that uses it has not been committed.
++    std::lock_guard<std::mutex> lg(mLock);
++    for (const CmdBufferQueueEntry &entry : mMetalCmdBuffers)
++    {
++        if (entry.serial == serial)
++        {
++            return !entry.committed;
++        }
++    }
++    return false;
+ }
+ 
+ bool CommandQueue::isSerialCompleted(uint64_t serial) const
+ {
+-    return mCompletedBufferSerial.load() >= serial;
++    if (mCompletedBufferSerial.load() >= serial)
++    {
++        return true;
++    }
++
++    std::lock_guard<std::mutex> lg(mLock);
++    return isSerialCompletedLocked(serial);
+ }
+ 
++bool CommandQueue::isSerialCompletedLocked(uint64_t serial) const
++{
++    if (mCompletedBufferSerial.load() >= serial)
++    {
++        return true;
++    }
++    if (serial >= mQueueSerialCounter)
++    {
++        return false;
++    }
++    for (const CmdBufferQueueEntry &entry : mMetalCmdBuffers)
++    {
++        if (entry.serial >= serial)
++        {
++            return entry.serial != serial;
++        }
++    }
++    return true;
++}
++
+ bool CommandQueue::waitUntilSerialCompleted(uint64_t serial, uint64_t timeoutNs) const
+ {
+     std::unique_lock<std::mutex> lk(mLock);
+-    if (isSerialCompleted(serial))
++    if (isSerialCompletedLocked(serial))
+     {
+         return true;
+     }
+ 
+     if (timeoutNs == 0 ||
+         !mCompletedBufferSerialCv.wait_for(lk, std::chrono::nanoseconds(timeoutNs),
+-                                           [&]() { return isSerialCompleted(serial); }))
++                                           [&]() { return isSerialCompletedLocked(serial); }))
+     {
+         return false;
+     }
+@@ -658,6 +738,15 @@
+ {
+     ANGLE_MTL_LOG("Committed MTLCommandBuffer %llu:%p", serial, buf);
+ 
++    std::lock_guard<std::mutex> lg(mLock);
++    for (CmdBufferQueueEntry &entry : mMetalCmdBuffers)
++    {
++        if (entry.serial == serial)
++        {
++            entry.committed = true;
++            break;
++        }
++    }
+     mCommittedBufferSerial.storeMaxValue(serial);
+ }
+ 
+@@ -695,17 +784,21 @@
+         return;
+     }
+ 
+-    while (!mMetalCmdBuffers.empty() && mMetalCmdBuffers.front().serial <= serial)
++    // Only this buffer: one with a lower serial may still be recorded by
++    // another context.
++    for (auto it = mMetalCmdBuffers.begin(); it != mMetalCmdBuffers.end(); ++it)
+     {
+-        CmdBufferQueueEntry metalBufferEntry = mMetalCmdBuffers.front();
+-        ANGLE_UNUSED_VARIABLE(metalBufferEntry);
+-        ANGLE_MTL_LOG("Popped MTLCommandBuffer %llu:%p", metalBufferEntry.serial,
+-                      metalBufferEntry.buffer.get());
+-
+-        mMetalCmdBuffers.pop_front();
++        if (it->serial == serial)
++        {
++            ANGLE_MTL_LOG("Popped MTLCommandBuffer %llu:%p", it->serial, it->buffer.get());
++            mMetalCmdBuffers.erase(it);
++            break;
++        }
+     }
+ 
+-    mCompletedBufferSerial.storeMaxValue(serial);
++    // Every buffer below the oldest one still listed has completed.
++    mCompletedBufferSerial.storeMaxValue(
++        mMetalCmdBuffers.empty() ? mQueueSerialCounter - 1 : mMetalCmdBuffers.front().serial - 1);
+     mCompletedBufferSerialCv.notify_all();
+ }
+ 

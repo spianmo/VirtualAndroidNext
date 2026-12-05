@@ -569,7 +569,10 @@ enum : uint32_t {
     OP_rcComposeWithoutPost = 10060,
     OP_glAttachShader = 2049,
     OP_glBindBuffer = 2051,
+    OP_glBindFramebuffer = 2052,
+    OP_glBindTexture = 2054,
     OP_glBufferData = 2060,
+    OP_glCheckFramebufferStatus = 2062,
     OP_glClear = 2063,
     OP_glClearColor = 2064,
     OP_glCompileShader = 2068,
@@ -578,15 +581,22 @@ enum : uint32_t {
     OP_glDisable = 2086,
     OP_glDrawArrays = 2088,
     OP_glEnable = 2090,
+    OP_glFinish = 2092,
     OP_glFlush = 2093,
+    OP_glFramebufferTexture2D = 2095,
     OP_glGenBuffers = 2097,
+    OP_glGenFramebuffers = 2099,
+    OP_glGenTextures = 2101,
+    OP_glGetError = 2108,
     OP_glGetProgramiv = 2112,
     OP_glGetProgramInfoLog = 2113,
     OP_glGetShaderiv = 2115,
     OP_glGetShaderInfoLog = 2116,
     OP_glGetUniformLocation = 2124,
     OP_glLinkProgram = 2137,
+    OP_glReadPixels = 2140,
     OP_glScissor = 2144,
+    OP_glTexImage2D = 2153,
     OP_glUniform1f = 2159,
     OP_glUseProgram = 2178,
     OP_glViewport = 2189,
@@ -1871,6 +1881,89 @@ TEST(read_color_buffer_yuv)
     }
     (void)gl.renderer_version();
     pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(10000) == 0);
+}
+
+// A context's readback of its own rendering while the other contexts of the
+// share group finish theirs (gfx/patches/angle/0002): a guest app draws a
+// video frame into a texture and reads it back while the renderer's other
+// contexts (the color buffers' YUV conversions, other guest connections)
+// complete newer GPU work. A clears its texture, B then clears and
+// finishes, and A's glReadPixels must read A's clear; eight rounds, each of
+// another colour than the one before (the texture starts green). Without the
+// patch A's open command buffer counted as complete once B's newer one
+// completed, and A read the texture as it was before (ANGLE Metal).
+TEST(read_pixels_other_context)
+{
+    constexpr uint32_t kSize = 16, GL_TEXTURE_2D = 0x0DE1, GL_FRAMEBUFFER = 0x8D40,
+                       GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    const uint64_t puid = open_process(proc);
+    std::unique_ptr<Conn> a = open_conn(puid, 64, 64);
+    std::unique_ptr<Conn> b = open_conn(puid, 64, 64);
+    // A: a green kSize x kSize texture as its framebuffer's colour
+    const auto gen = [](Gl& gl, uint32_t op) {
+        Packet p(op);
+        p.i32(1).out(4);
+        gl.send(p);
+        return gl.u32();
+    };
+    const uint32_t tex = gen(a->gl, OP_glGenTextures);
+    REQUIRE(tex);
+    a->gl.call(OP_glBindTexture, {GL_TEXTURE_2D, tex}, false);
+    std::vector<uint8_t> green(size_t{kSize} * kSize * 4);
+    for (size_t i = 0; i < green.size(); i += 4) {
+        green[i + 1] = 255;
+        green[i + 3] = 255;
+    }
+    Packet t(OP_glTexImage2D);
+    t.u32(GL_TEXTURE_2D).i32(0).i32(static_cast<int32_t>(GL_RGBA)).i32(kSize).i32(kSize).i32(0);
+    t.u32(GL_RGBA).u32(GL_UNSIGNED_BYTE).in(green.data(), static_cast<uint32_t>(green.size()));
+    a->gl.send(t);
+    const uint32_t fbo = gen(a->gl, OP_glGenFramebuffers);
+    REQUIRE(fbo);
+    a->gl.call(OP_glBindFramebuffer, {GL_FRAMEBUFFER, fbo}, false);
+    a->gl.call(OP_glFramebufferTexture2D, {GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0}, false);
+    REQUIRE(a->gl.call(OP_glCheckFramebufferStatus, {GL_FRAMEBUFFER}, true) == GL_FRAMEBUFFER_COMPLETE);
+    a->gl.call(OP_glViewport, {0, 0, kSize, kSize}, false);
+    const auto read = [&](Gl& gl) {
+        Packet p(OP_glReadPixels);
+        p.i32(0).i32(0).i32(kSize).i32(kSize).u32(GL_RGBA).u32(GL_UNSIGNED_BYTE).out(kSize * kSize * 4);
+        gl.send(p);
+        return gl.bytes(size_t{kSize} * kSize * 4);
+    };
+    CHECK(near(read(a->gl).data(), 0, 255, 0));
+    // every colour of 0 and 255 but green, then red again
+    static constexpr int kColours[8][3] = {{255, 0, 0},   {0, 0, 255},   {255, 255, 255}, {0, 0, 0},
+                                           {255, 0, 255}, {0, 255, 255}, {255, 255, 0},   {255, 0, 0}};
+    int right = 0;
+    for (int round = 0; round < 8; round++) {
+        const int* c = kColours[round];
+        // A's clear, recorded (an answer after it), not flushed
+        a->gl.clear(c[0] / 255.0f, c[1] / 255.0f, c[2] / 255.0f);
+        (void)a->gl.call(OP_glGetError, {}, true);
+        // B's clear, finished; its command buffer's completion seen
+        b->gl.clear(1.0f, 1.0f, 1.0f);
+        b->gl.call(OP_glFinish, {}, false);
+        (void)b->gl.call(OP_glGetError, {}, true);
+        std::this_thread::sleep_for(50ms);
+        const std::vector<uint8_t> px = read(a->gl);
+        const bool ok = near(px.data(), c[0], c[1], c[2]) && near(px.data() + px.size() - 4, c[0], c[1], c[2]);
+        if (!ok) {
+            std::fprintf(stderr, "round %d: A read (%u,%u,%u,%u) after its clear to (%d,%d,%d)\n", round, px[0],
+                         px[1], px[2], px[3], c[0], c[1], c[2]);
+        }
+        right += ok;
+    }
+    std::printf("read_pixels_other_context: %d of 8 readbacks after another context's finish as drawn\n", right);
+    CHECK(right == 8);
+    CHECK(a->gl.call(OP_glGetError, {}, true) == 0);
+    a->ref.close();
+    b->ref.close();
+    a->pipe.close();
+    b->pipe.close();
     proc.close();
     CHECK(g_api.teardown(10000) == 0);
 }

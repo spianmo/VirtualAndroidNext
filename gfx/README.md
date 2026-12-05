@@ -272,6 +272,23 @@ otherwise warns that the prefix needs rebuilding.
   buffer's Vulkan image, came back as zeros, so a video decoded into a
   SurfaceTexture and drawn by the guest's ANGLE on Vulkan was one flat
   colour.
+- `0008-ycbcr-of-goldfish-gralloc-as-bt601-limited.patch` (Apache-2.0):
+  `vkCreateSamplerYcbcrConversion` of a guest on goldfish gralloc (the
+  renderer's `GOLDFISH_GRALLOC`) turns a conversion of a 4:2:0 YUV format
+  (`G8_B8_R8_3PLANE_420`, `G8_B8R8_2PLANE_420`, `G10X6_B10X6R10X6_2PLANE_420`)
+  with BT.709 and full range into BT.601 and limited range, the convention
+  of the renderer's YUV color buffers (`YUVConverter`'s default, the Vulkan
+  compositor's conversion); other conversions pass as they are, and the
+  first one turned is logged (info). The image's guest Vulkan driver
+  (`vulkan.ranchu`) suggests a buffer's model and range from its dataspace,
+  which goldfish gralloc's helper does not know (UNKNOWN, taken as sRGB):
+  it suggests BT.709 full range for every YUV buffer, whatever the decoder
+  tagged (BT.601 limited range, dataspace `0x10C40000`, for a stream without
+  colour information). Without it a video drawn by the guest's ANGLE on
+  Vulkan as a SurfaceTexture's read white as 235 and red as (255,36,10),
+  while the emulation GLES drew it as sent. A guest app that asks for
+  BT.709 full range on one of these formats itself gets BT.601 limited
+  range too.
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
@@ -340,6 +357,22 @@ otherwise warns that the prefix needs rebuilding.
   resource's serial, not for the first listed ones, which another context
   may still be recording while it waits for this one under the share-group
   lock.
+- `angle/0002-metal-serial-complete-when-its-buffer-completed.patch`
+  (BSD-3-Clause, as the ANGLE files): a command buffer's serial counts as
+  complete once that buffer completed, not once any buffer with a higher
+  serial did. The contexts of a share group make their buffers (and get
+  their serials) in one order and commit them in another; the queue now
+  lists each buffer until it completes and records its commit: a resource
+  is in use while the last buffer that used it has not completed or a
+  committed buffer with a lower serial runs, has pending work while that
+  buffer is not committed, and a sync of a buffer is signaled once it
+  completed. Without it a context's open buffer counted as complete when
+  another context's newer one completed, so its `glReadPixels` neither
+  flushed nor waited and read the texture as it was before: a video drawn
+  as a SurfaceTexture's by the guest's emulation GLES read back black for
+  its first 14 frames (until the context's 16th render pass flushed its
+  buffer), while the renderer's helper context finished each frame's YUV
+  conversion.
 
 The download, the configure and the build are bounded
 (`VAN_GFX_FETCH_TIMEOUT`, `VAN_GFX_CONFIGURE_TIMEOUT`,
@@ -613,7 +646,8 @@ context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
   is submitted or the image is imported; a YUV color buffer's planes
   (a video's buffers, sampled by the guest's ANGLE as an external
   texture) are read back for that through the translator
-  (`patches/0007`).
+  (`patches/0007`), and the guest's sampler conversion of them is BT.601
+  limited range, as the emulation GLES converts them (`patches/0008`).
 - The guest's OpenGL ES 3.1: the image's ANGLE (`libGLESv2_angle.so`) on
   that Vulkan (runtime/README.md, Vulkan; images/README.md, the `vulkan`
   launch option), with its MSAA render-to-texture emulation off
@@ -641,6 +675,7 @@ context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-gles1` | integration | GL strings of an ES 1 context (`patches/0005`), its connection opened from a thread with the fault signals blocked (its render thread inherits the mask; a fault there repeats on macOS, as the render thread's did in `van-run`): each `rcGetGLString` asked as the guest's EGL does (its size without a buffer, then the string) is answered within 5 s; `GL_VERSION` reads `OpenGL ES-CM 1.1`, vendor, renderer and the GLES 1 extensions are there, `GL_SHADING_LANGUAGE_VERSION` and an unknown name are empty strings, the context's next `glGetError` (GLESv1) is `GL_INVALID_ENUM` once and it still answers `GL_VERSION`; on an ES 2 context `GL_SHADING_LANGUAGE_VERSION` is GLSL ES and an unknown name empty; the teardown joins the render thread. Without the patch the first empty answer never comes (macOS) or the process dies (Linux) |
 | `gfx-read-color-buffer-yuv` | integration | a YUV color buffer's planes read back as the guest reads them (`rcReadColorBufferYUV`) and as the renderer copies them into the color buffer's Vulkan image (`patches/0007`): a host video decoder's I420 picture in a YUV_420_888 color buffer (`van_gfx_update_color_buffer()`) and the guest's upload of a YV12 picture (`rcUpdateColorBuffer`), 64x32, read back byte for byte, and again after a second picture. Without the patch every byte reads 0 on macOS (ANGLE Metal); Mesa answers the size query |
+| `gfx-read-pixels-other-context` | integration | a context's `glReadPixels` of its own rendering after another context of the share group finished newer work (`patches/angle/0002`): A clears a texture it renders to (green before), B then clears and finishes (`glFinish`), and A's readback is A's clear, in 8 rounds of 8 colours. Without the patch every round after the first reads the first round's colour on macOS (ANGLE Metal); Mesa passes either way |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
 | `gfx-compose` | integration | host composition (`patches/0004`, on Apple hosts `apple/0004`): the renderer offers `ANDROID_EMU_host_composition_v2`; `rcComposeWithoutPost` of a version 2 buffer (a device layer with a gradient over the display, a red solid colour layer over its right half) composes the target and posts nothing for 500 ms; `rcCompose` of the same buffer posts the target: a frame of display size whose readback equals the composed target, as does `van_gfx_read_screen()` and on macOS the surface; buffers whose `numLayers` run past their end, that hold less than their header, or of version 3 are refused (0) and post nothing, and so are packets that carry less than their `bufferSize` (a 16-byte header of 8 layers declared as 464 bytes through `rcCompose`, `rcComposeWithoutPost` and `rcComposeAsync`; 1 GiB declared) or whose buffer size runs past the packet (4096 in a 32-byte packet), answered at once; a composition onto a target the renderer does not know answers 0 and logs the failed post; afterwards a one-layer composition posts the source within 2 per channel, and the renderer stops (the test's exit) |

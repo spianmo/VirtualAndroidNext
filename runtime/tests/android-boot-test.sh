@@ -10,13 +10,13 @@
 #                        --vanimg <vanimg> --gfx <libvan_gfx.so> [--mode engine|ptrace]
 #                        [--freestanding [--host-page N] [--vcpus N]]
 #                        [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
-#                        [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan --gpuprobe <file>]
+#                        [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan] [--gpuprobe <file>]
 #   android-boot-test.sh --kernel <freestanding image> --launcher <van-run>
 #                        --image <installed image dir> --vanimg <vanimg> --gfx <libvan_gfx>
 #                        [--host-page N] [--vcpus N] [--engine-profile <dir> [--profile-root <dir>]]
 #                        [--engine-units <page set> [--engine-units-map pinned|state]]
 #                        [--low-window] [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>]
-#                        [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan --gpuprobe <file>]
+#                        [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan] [--gpuprobe <file>]
 #
 # --kernel with --launcher boots a freestanding image built elsewhere (a
 # kernel package on macOS, the ELF on Linux) with the runtime's van-run
@@ -96,7 +96,9 @@
 # decoders (the host_codecs launch option too), an H.264 video decoded by
 # the host's decoder and by the guest's software one into buffers that the
 # guest's ANGLE draws as a SurfaceTexture's (an external texture): every
-# frame of each as sent (gpuprobe video, as root). A bug report the guest
+# frame of each as sent (gpuprobe video, as root). --gpuprobe without
+# --vulkan runs the video alone, decoded by the guest's software decoder
+# and drawn by the emulation GLES: every frame as sent. A bug report the guest
 # asks for (bugreportd: UwbServiceCore requested one soon after boot while
 # nothing answered the UWB HAL's port; any ANR may) redraws the status bar and
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
@@ -144,7 +146,7 @@ set -euo pipefail
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--engine-units <page set> [--engine-units-map pinned|state]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan --gpuprobe <file>]"
+usage="usage: android-boot-test.sh (--work <dir> [--mode engine|ptrace] [--freestanding [--host-page N] [--vcpus N]] | --kernel <image> --launcher <van-run> [--host-page N] [--vcpus N] [--host-windows on|off] [--working-set <file>] [--suspend S] [--engine-profile <dir> [--profile-root <dir>]] [--engine-units <page set> [--engine-units-map pinned|state]] [--low-window]) --image <dir> --vanimg <file> --gfx <file> [--selinux enforcing|permissive] [--timeout S] [--scratch <dir>] [--hw-timeout-multiplier N] [--vkprobe <file>] [--vulkan] [--gpuprobe <file>]"
 work= image= vanimg= gfx= mode=engine selinux=enforcing timeout_s=1500 scratch=${VAN_TEST_SCRATCH:-}
 freestanding=0 host_page=16384 kernel= launcher= host_windows=on working_set=none suspend_s=0 profile_dir=
 profile_root= units_file= units_map=pinned low_window=0 hw_timeout_multiplier=20 vkprobe=${VAN_TEST_VKPROBE:-}
@@ -210,8 +212,9 @@ case $hw_timeout_multiplier in ''|*[!0-9]*) echo "$usage" >&2; exit 2 ;; esac
 case $units_map in pinned|state) ;; *) echo "$usage" >&2; exit 2 ;; esac
 [ -z "$units_file" ] || [ -f "$units_file" ] || { echo "android-boot-test: no page set at $units_file" >&2; exit 2; }
 [ -z "$vkprobe" ] || [ -f "$vkprobe" ] || { echo "android-boot-test: no guest probe at $vkprobe" >&2; exit 2; }
-[ "$vulkan" -eq 0 ] || [ -f "$gpuprobe" ] ||
+[ "$vulkan" -eq 0 ] || [ -n "$gpuprobe" ] ||
 	{ echo "android-boot-test: --vulkan needs --gpuprobe <guest build of tests/guest/gpuprobe.c>" >&2; exit 2; }
+[ -z "$gpuprobe" ] || [ -f "$gpuprobe" ] || { echo "android-boot-test: no guest probe at $gpuprobe" >&2; exit 2; }
 [ "$prebuilt" -eq 1 ] || { [ "$suspend_s" -eq 0 ] && [ "$host_windows" = on ] && [ "$working_set" = none ] &&
 	[ -z "$profile_dir" ] && [ -z "$units_file" ] && [ "$low_window" -eq 0 ]; } ||
 	{ echo "android-boot-test: --suspend, --host-windows, --working-set, --engine-profile, --engine-units and --low-window need --kernel and --launcher" >&2; exit 2; }
@@ -629,11 +632,42 @@ if [ -n "$vkprobe" ]; then
 			webview+=("vkEnumerateInstanceVersion did not answer within 1 s: ${probe:-no output}")
 	fi
 fi
+# A video drawn as a SurfaceTexture's (gpuprobe video) by each decoder
+# given: every frame as sent. As root (su): the goldfish decoder's service
+# may not share memory with a shell process. Sets drawn to the count of
+# decoders whose video was.
+video_probe() {
+	local decoder out why
+	drawn=0
+	for decoder in "$@"; do
+		out=$scratch/video-$decoder.txt
+		timeout 240 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 220 \
+			shell "su 0 timeout 200 /data/local/tmp/gpuprobe video $decoder >/data/local/tmp/video.txt 2>&1; echo \"status \$?\"; cat /data/local/tmp/video.txt" \
+			</dev/null | tr -d '\r' >"$out" || true
+		responsive
+		if grep -q '^status 0$' "$out" && grep -q "^gpuprobe: video: decoder $decoder " "$out" &&
+			grep -q '^gpuprobe: video: 24 frames drawn through an external texture, each as sent$' "$out"; then
+			drawn=$((drawn + 1))
+		else
+			# the probe's first failure, else its status line (a probe
+			# killed or never run prints no FAIL or HANG line)
+			why=$(grep -E 'FAIL|HANG' "$out" | head -n 1 || true)
+			[ -n "$why" ] || why=$(grep -E '^status ' "$out" | head -n 1 || true)
+			webview+=("the video of $decoder was not drawn as sent: ${why:-no output} ($out)")
+		fi
+	done
+}
 gpu="skipped (no --vulkan)"
-if [ "$vulkan" -eq 1 ]; then
+[ -z "$gpuprobe" ] || [ "$vulkan" -eq 1 ] || gpu="skipped (no --vulkan; the video alone)"
+if [ -n "$gpuprobe" ]; then
 	if ! err=$(timeout 90 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" \
 		--timeout 60 push "$gpuprobe" /data/local/tmp/gpuprobe </dev/null 2>&1); then
 		webview+=("the GPU probe was not copied: $err")
+	elif [ "$vulkan" -eq 0 ]; then
+		# The emulation GLES (no --vulkan, no host decoders): the guest's
+		# software decoder
+		video_probe c2.android.avc.decoder
+		gpu="$gpu, a video drawn as sent from $drawn of 1 decoder"
 	else
 		# its output in a file, its status last (adb.py's shell gives no status)
 		timeout 200 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 180 \
@@ -652,24 +686,9 @@ if [ "$vulkan" -eq 1 ]; then
 		gpu=$(sed -n 's/^gpuprobe: context khr3\.1+flags0: \([^|]*\)|.*/\1/p' "$scratch/gpuprobe.txt" | head -n 1)
 		gpu="${gpu:-?}, $(sed -n 's/^gpuprobe: vulkan device 0: \([^|]*\)| api \([0-9.]*\).*/\1Vulkan \2/p' \
 			"$scratch/gpuprobe.txt" | head -n 1)"
-		# A video drawn as a SurfaceTexture's by the guest's ANGLE on
-		# Vulkan, decoded by the host's decoder and by the guest's
-		# software one: every frame as sent. As root (su): the goldfish
-		# decoder's service may not share memory with a shell process.
-		drawn=0
-		for decoder in c2.goldfish.h264.decoder c2.android.avc.decoder; do
-			out=$scratch/video-$decoder.txt
-			timeout 240 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 220 \
-				shell "su 0 timeout 200 /data/local/tmp/gpuprobe video $decoder >/data/local/tmp/video.txt 2>&1; echo \"status \$?\"; cat /data/local/tmp/video.txt" \
-				</dev/null | tr -d '\r' >"$out" || true
-			responsive
-			if grep -q '^status 0$' "$out" && grep -q "^gpuprobe: video: decoder $decoder " "$out" &&
-				grep -q '^gpuprobe: video: 24 frames drawn through an external texture, each as sent$' "$out"; then
-				drawn=$((drawn + 1))
-			else
-				webview+=("the video of $decoder was not drawn as sent: $(grep -E 'FAIL|HANG' "$out" | head -n 1) ($out)")
-			fi
-		done
+		# The video drawn by the guest's ANGLE on Vulkan, decoded by the
+		# host's decoder and by the guest's software one
+		video_probe c2.goldfish.h264.decoder c2.android.avc.decoder
 		gpu="$gpu, a video drawn as sent from $drawn of 2 decoders"
 	fi
 fi
