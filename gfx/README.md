@@ -39,7 +39,7 @@ Every other pipe service is on vsock port 5000 and is not this component's
 | `scripts/build-angle.sh` | fetch, patch, build ANGLE (Metal) with xcodebuild into a private prefix (macOS; `--sdk` for iOS) |
 | `scripts/build-moltenvk.sh` | fetch and build MoltenVK (Metal's private API on) into a private prefix (macOS; `--sdk` for iOS) |
 | `src/van_gfx.map`, `src/van_gfx.exp` | the exported symbols (`van_gfx_*`): ELF version script, Mach-O list |
-| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-moltenvk-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-gles1`, `gfx-vulkan`, `gfx-vulkan-missing`, `gfx-vulkan-without-memory`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-fault-signals`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
+| `tests/` | `gfx-services`, `gfx-frame-pacing`, `gfx-gpu-gate` (unit), `gfx-source-pin`, `gfx-build-script`, `gfx-angle-script`, `gfx-moltenvk-script`, `gfx-prefix-check` (tooling), `gfx-protocol`, `gfx-gles1`, `gfx-read-color-buffer-yuv`, `gfx-vulkan`, `gfx-vulkan-missing`, `gfx-vulkan-without-memory`, `gfx-processes`, `gfx-display`, `gfx-compose`, `gfx-teardown-open`, `gfx-teardown-racing-opens`, `gfx-environment`, `gfx-dma`, `gfx-dma-bounds`, `gfx-dma-buffers`, `gfx-fault-signals`, `gfx-gpu-pause`, `gfx-gpu-refusal`, `gfx-gpu-refusal-teardown`, `gfx-gpu-lost` (integration); `metal_refuse.{h,mm}`: Metal refusing command buffers as iOS does (a test library of macOS) |
 
 Targets: `van_gfx_services` (object library, every host), `van_gfx`
 (`libvan_gfx.so` on Linux, `libvan_gfx.dylib` on macOS and iOS, when
@@ -260,6 +260,18 @@ otherwise warns that the prefix needs rebuilding.
   ran no handler, so the runtime's report was missing, and on Darwin the
   thread took the fault again for ever (100 % CPU, the guest's call never
   answered; on Linux the process ended).
+- `0007-tex-image-size-from-the-translator.patch` (Apache-2.0): the
+  translator's `glGetTexImage` on a driver without one (a GLES driver),
+  which reads the texture through a framebuffer, takes the level's size
+  from its own record of the texture's level 0 instead of asking the
+  driver with `glGetTexLevelParameteriv` (OpenGL ES 3.1); it asks the
+  driver only for a texture it has no size of, and reads nothing without
+  a size. Without it ANGLE's Metal back end (ES 3.0) refused the query and
+  nothing was read: a YUV color buffer's planes, which the renderer reads
+  this way for `rcReadColorBufferYUV` and for the copy into the color
+  buffer's Vulkan image, came back as zeros, so a video decoded into a
+  SurfaceTexture and drawn by the guest's ANGLE on Vulkan was one flat
+  colour.
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
@@ -595,7 +607,13 @@ context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
 - GL stays ANGLE on Metal: the compositor and the guest's emulation GLES.
   A color buffer gets a Vulkan image beside its GL texture; pixels pass
   between them through the CPU (no memory sharing between MoltenVK and
-  ANGLE's Metal back end here).
+  ANGLE's Metal back end here): what the GL side was given (an upload, a
+  host video decoder's picture, a frame the emulation GLES swapped) is
+  copied into the Vulkan image when guest Vulkan work that uses the image
+  is submitted or the image is imported; a YUV color buffer's planes
+  (a video's buffers, sampled by the guest's ANGLE as an external
+  texture) are read back for that through the translator
+  (`patches/0007`).
 - The guest's OpenGL ES 3.1: the image's ANGLE (`libGLESv2_angle.so`) on
   that Vulkan (runtime/README.md, Vulkan; images/README.md, the `vulkan`
   launch option), with its MSAA render-to-texture emulation off
@@ -622,6 +640,7 @@ context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
 | `gfx-prefix-check` | tooling | `cmake/VanGfxPrefix.cmake` on made-up prefixes: the checkout's ids pass on Linux, macOS, iOS and the iOS Simulator, on Linux and macOS also without a recorded SDK; on macOS a stale or missing ANGLE patch id, an ANGLE without its notices, no ANGLE, a gfxstream id without `patches/apple/`, an `iphoneos` prefix or ANGLE for `iphoneos` fail, on iOS a macOS prefix (no `patches/ios/`), no ANGLE, an `iphonesimulator` prefix (and the reverse for the Simulator), ANGLE for the other SDK or no recorded SDK; the ids are the shell scripts' |
 | `gfx-protocol` | integration | no guest: `libvan_gfx` by `dlopen()`, devices' pipe core, hand-encoded renderControl/GLESv2 (from gfxstream's `renderControl.in`, `gles2.in`, checksums off). GLProcessPipe handshake, client flags, `rcSetPuid`, `rcGetRendererVersion`, `rcGetEGLVersion`, `rcGetGLString` (host features before a context; `GL_RENDERER` contains `VAN_GFX_EXPECT_RENDERER` with one current), `rcGetFBParam`, `rcChooseConfig`, context, window surface, color buffer, refcount pipe, a GLES2 clear with scissored quadrants, `rcReadColorBuffer` pixels, `rcUpdateColorBuffer` round trip, `rcFBPost` frames and `van_gfx_read_screen()` byte-identical, on macOS the surface of each post (`present_surface`: display size, three surfaces, `'BGRA'`, its pixels read on the CPU by the test equal to the upload and the GLES draw, the second post in another surface), no frame and no surface in 0.5 s without a post, native sync (`rcCreateSyncKHR`, trigger wait, timeline signal), orderly close, zero live pipes, teardown |
 | `gfx-gles1` | integration | GL strings of an ES 1 context (`patches/0005`), its connection opened from a thread with the fault signals blocked (its render thread inherits the mask; a fault there repeats on macOS, as the render thread's did in `van-run`): each `rcGetGLString` asked as the guest's EGL does (its size without a buffer, then the string) is answered within 5 s; `GL_VERSION` reads `OpenGL ES-CM 1.1`, vendor, renderer and the GLES 1 extensions are there, `GL_SHADING_LANGUAGE_VERSION` and an unknown name are empty strings, the context's next `glGetError` (GLESv1) is `GL_INVALID_ENUM` once and it still answers `GL_VERSION`; on an ES 2 context `GL_SHADING_LANGUAGE_VERSION` is GLSL ES and an unknown name empty; the teardown joins the render thread. Without the patch the first empty answer never comes (macOS) or the process dies (Linux) |
+| `gfx-read-color-buffer-yuv` | integration | a YUV color buffer's planes read back as the guest reads them (`rcReadColorBufferYUV`) and as the renderer copies them into the color buffer's Vulkan image (`patches/0007`): a host video decoder's I420 picture in a YUV_420_888 color buffer (`van_gfx_update_color_buffer()`) and the guest's upload of a YV12 picture (`rcUpdateColorBuffer`), 64x32, read back byte for byte, and again after a second picture. Without the patch every byte reads 0 on macOS (ANGLE Metal); Mesa answers the size query |
 | `gfx-processes` | integration | 8 guest processes die with live contexts, surfaces and buffers (GLProcessPipe closed before or after the GL pipe); the renderer keeps serving |
 | `gfx-display` | integration | `van_gfx_set_display()`: refused while a guest connection is open, for a display `van_gfx_init()` refuses and without a renderer; once the first guest's connections closed, the next guest's `rcGetFBParam` gives the new size and density, a post of a color buffer of that size reaches `present` (and on macOS a surface) at that size with the uploaded pixels, and `van_gfx_read_screen()` reads that size (a buffer of the old size is too small) |
 | `gfx-compose` | integration | host composition (`patches/0004`, on Apple hosts `apple/0004`): the renderer offers `ANDROID_EMU_host_composition_v2`; `rcComposeWithoutPost` of a version 2 buffer (a device layer with a gradient over the display, a red solid colour layer over its right half) composes the target and posts nothing for 500 ms; `rcCompose` of the same buffer posts the target: a frame of display size whose readback equals the composed target, as does `van_gfx_read_screen()` and on macOS the surface; buffers whose `numLayers` run past their end, that hold less than their header, or of version 3 are refused (0) and post nothing, and so are packets that carry less than their `bufferSize` (a 16-byte header of 8 layers declared as 464 bytes through `rcCompose`, `rcComposeWithoutPost` and `rcComposeAsync`; 1 GiB declared) or whose buffer size runs past the packet (4096 in a 32-byte packet), answered at once; a composition onto a target the renderer does not know answers 0 and logs the failed post; afterwards a one-layer composition posts the source within 2 per channel, and the renderer stops (the test's exit) |

@@ -4,7 +4,8 @@
 // bionic), built with the NDK:
 //
 //   <ndk>/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android30-clang \
-//       -O2 -o gpuprobe runtime/tests/guest/gpuprobe.c -ldl -lEGL -lGLESv3
+//       -O2 -o gpuprobe runtime/tests/guest/gpuprobe.c -ldl -lEGL -lGLESv3 \
+//       -lmediandk -landroid -lnativewindow
 //
 // EGL: its version, vendor and extensions, then eglCreateContext with the
 // attribute lists engines pass (EGL_CONTEXT_CLIENT_VERSION, the
@@ -22,21 +23,34 @@
 // Vulkan step runs on a thread of its own, given up after 20 s (a driver
 // without its host answers nothing).
 //
-//   gpuprobe [egl|vulkan|es1]
+// Video (only when asked for): a video drawn as a SurfaceTexture's, through
+// an external texture (below, before probe_video), within 180 s.
+//
+//   gpuprobe [egl|vulkan|es1|video [<decoder>]]
 //
 // "egl" or "vulkan" runs one half; "es1" makes an ES 1 context current and
-// asks for its GL_VERSION (nothing else). Lines are "gpuprobe: <key>:
-// <value>"; a check that fails prints "gpuprobe: FAIL: ...". Exit status 0,
-// 1 after a hang, 2 after a failed check.
+// asks for its GL_VERSION (nothing else); "video" the video alone, with the
+// decoder of that name (default: the first for video/avc; the image's
+// c2.goldfish decoders accept only a client their service may share memory
+// with: root, or an app). Lines are "gpuprobe: <key>: <value>"; a check that
+// fails prints "gpuprobe: FAIL: ...". Exit status 0, 1 after a hang, 2
+// after a failed check.
 #define VK_NO_PROTOTYPES 1
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl31.h>
+// after GLES3: it needs the GL types
+#include <GLES2/gl2ext.h>
+#include <android/hardware_buffer.h>
 #include <dlfcn.h>
+#include <media/NdkImageReader.h>
+#include <media/NdkMediaCodec.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -680,9 +694,558 @@ static void probe_vulkan(void)
     pthread_join(t, NULL);
 }
 
+// Video through an external texture, as a SurfaceTexture shows it (a game's
+// video background): an H.264 stream of VFRAMES frames of VW x VH (four
+// solid quadrants, the second half of the frames with the colours moved one
+// quadrant on, written here: make_stream), decoded by the given decoder
+// (default: the first for video/avc) into the buffers of an AImageReader
+// (GPU-sampled, as a SurfaceTexture's), each frame's buffer bound as an EGL
+// image to a GL_TEXTURE_EXTERNAL_OES texture, drawn by a samplerExternalOES
+// shader and read back. As SurfaceTexture's GLConsumer, one EGL image per
+// buffer, made the first time the buffer comes and bound again each time
+// it comes back. Every frame must show its own quadrants: at each
+// quadrant's centre every channel within 80 of the colour's (whatever
+// matrix and range the driver converts with). A line per frame (its
+// buffer, the colours found and their pixels), then the decoder's buffers
+// and the result. The codec services call back into this process (binder
+// threads, from libbinder_ndk).
+#define VW 320
+#define VH 240
+#define VFRAMES 24
+#define VOUT 64
+#define VFRAME_US 33333
+
+static const struct {
+    uint8_t y, u, v;  // BT.601, limited range
+    uint8_t r, g, b;
+    const char *name;
+} vcolors[4] = {
+    {81, 90, 240, 255, 0, 0, "red"},
+    {145, 54, 34, 0, 255, 0, "green"},
+    {41, 240, 110, 0, 0, 255, "blue"},
+    {235, 128, 128, 255, 255, 255, "white"},
+};
+
+// the colour of quadrant q (0 top left, 1 top right, 2 bottom left, 3 bottom
+// right) of frame f
+static int vcolor(int f, int q) { return f < VFRAMES / 2 ? q : (q + 1) % 4; }
+
+static atomic_int video_done;
+
+struct access_unit {
+    uint8_t *data;
+    size_t size;
+    uint32_t flags;
+    int64_t pts;
+};
+static const char *video_decoder;
+
+static int64_t now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+// The H.264 stream, written here: every frame an IDR picture whose
+// macroblocks are all I_PCM (their samples carried as they are), so no
+// encoder is needed and every decoder must give the samples back exactly.
+// Baseline profile, CAVLC, pic_order_cnt_type 2 (output in decoding order).
+struct bits {
+    uint8_t *b;
+    size_t n, cap;
+    uint32_t acc;
+    int nacc;
+};
+
+static void put(struct bits *w, uint32_t v, int count)
+{
+    for (int i = count - 1; i >= 0; i--) {
+        w->acc = (w->acc << 1) | ((v >> i) & 1);
+        if (++w->nacc == 8) {
+            if (w->n == w->cap) {
+                w->cap = w->cap ? 2 * w->cap : 4096;
+                w->b = realloc(w->b, w->cap);
+            }
+            w->b[w->n++] = (uint8_t)w->acc;
+            w->acc = 0;
+            w->nacc = 0;
+        }
+    }
+}
+
+static void put_ue(struct bits *w, uint32_t v)
+{
+    int len = 0;
+    while ((v + 1) >> (len + 1))
+        len++;
+    put(w, 0, len);
+    put(w, v + 1, len + 1);
+}
+
+static void put_se(struct bits *w, int32_t v) { put_ue(w, v > 0 ? 2 * (uint32_t)v - 1 : 2 * (uint32_t)-v); }
+
+static void put_trailing(struct bits *w)
+{
+    put(w, 1, 1);
+    while (w->nacc)
+        put(w, 0, 1);
+}
+
+// a NAL unit with its start code, the payload with emulation prevention
+static void nal(struct access_unit *au, int ref_idc, int type, const struct bits *w)
+{
+    size_t cap = au->size + 5 + w->n + w->n / 2 + 1;
+    au->data = realloc(au->data, cap);
+    uint8_t *o = au->data + au->size;
+    *o++ = 0, *o++ = 0, *o++ = 0, *o++ = 1;
+    *o++ = (uint8_t)(ref_idc << 5 | type);
+    int zeros = 0;
+    for (size_t i = 0; i < w->n; i++) {
+        if (zeros == 2 && w->b[i] <= 3) {
+            *o++ = 3;
+            zeros = 0;
+        }
+        *o++ = w->b[i];
+        zeros = w->b[i] == 0 ? zeros + 1 : 0;
+    }
+    au->size = (size_t)(o - au->data);
+}
+
+// aus[0]: SPS and PPS (codec config), aus[1 + f]: frame f
+static int make_stream(struct access_unit *aus)
+{
+    memset(aus, 0, sizeof *aus * (VFRAMES + 1));
+    struct bits w = {0};
+    put(&w, 66, 8);  // profile_idc: Baseline
+    put(&w, 0xc0, 8);  // constraint_set0 and 1
+    put(&w, 30, 8);  // level_idc 3.0
+    put_ue(&w, 0);  // seq_parameter_set_id
+    put_ue(&w, 0);  // log2_max_frame_num_minus4
+    put_ue(&w, 2);  // pic_order_cnt_type
+    put_ue(&w, 1);  // max_num_ref_frames
+    put(&w, 0, 1);  // gaps_in_frame_num_value_allowed_flag
+    put_ue(&w, VW / 16 - 1);
+    put_ue(&w, VH / 16 - 1);
+    put(&w, 1, 1);  // frame_mbs_only_flag
+    put(&w, 1, 1);  // direct_8x8_inference_flag
+    put(&w, 0, 1);  // frame_cropping_flag
+    put(&w, 0, 1);  // vui_parameters_present_flag
+    put_trailing(&w);
+    nal(&aus[0], 3, 7, &w);
+    w.n = 0;
+    put_ue(&w, 0);  // pic_parameter_set_id
+    put_ue(&w, 0);  // seq_parameter_set_id
+    put(&w, 0, 1);  // entropy_coding_mode_flag: CAVLC
+    put(&w, 0, 1);  // bottom_field_pic_order_in_frame_present_flag
+    put_ue(&w, 0);  // num_slice_groups_minus1
+    put_ue(&w, 0);  // num_ref_idx_l0_default_active_minus1
+    put_ue(&w, 0);  // num_ref_idx_l1_default_active_minus1
+    put(&w, 0, 1);  // weighted_pred_flag
+    put(&w, 0, 2);  // weighted_bipred_idc
+    put_se(&w, 0);  // pic_init_qp_minus26
+    put_se(&w, 0);  // pic_init_qs_minus26
+    put_se(&w, 0);  // chroma_qp_index_offset
+    put(&w, 1, 1);  // deblocking_filter_control_present_flag
+    put(&w, 0, 1);  // constrained_intra_pred_flag
+    put(&w, 0, 1);  // redundant_pic_cnt_present_flag
+    put_trailing(&w);
+    nal(&aus[0], 3, 8, &w);
+    aus[0].flags = AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG;
+    for (int f = 0; f < VFRAMES; f++) {
+        w.n = 0;
+        put_ue(&w, 0);  // first_mb_in_slice
+        put_ue(&w, 7);  // slice_type: I (all slices of the picture)
+        put_ue(&w, 0);  // pic_parameter_set_id
+        put(&w, 0, 4);  // frame_num (IDR)
+        put_ue(&w, (uint32_t)f & 1);  // idr_pic_id: differs from the last IDR's
+        put(&w, 0, 1);  // no_output_of_prior_pics_flag
+        put(&w, 0, 1);  // long_term_reference_flag
+        put_se(&w, 0);  // slice_qp_delta
+        put_ue(&w, 1);  // disable_deblocking_filter_idc
+        for (int my = 0; my < VH / 16; my++)
+            for (int mx = 0; mx < VW / 16; mx++) {
+                put_ue(&w, 25);  // mb_type: I_PCM
+                while (w.nacc)
+                    put(&w, 0, 1);  // pcm_alignment_zero_bit
+                for (int y = my * 16; y < my * 16 + 16; y++)
+                    for (int x = mx * 16; x < mx * 16 + 16; x++)
+                        put(&w, vcolors[vcolor(f, (y >= VH / 2) * 2 + (x >= VW / 2))].y, 8);
+                for (int plane = 0; plane < 2; plane++)
+                    for (int y = my * 8; y < my * 8 + 8; y++)
+                        for (int x = mx * 8; x < mx * 8 + 8; x++) {
+                            int c = vcolor(f, (y >= VH / 4) * 2 + (x >= VW / 4));
+                            put(&w, plane ? vcolors[c].v : vcolors[c].u, 8);
+                        }
+            }
+        put_trailing(&w);
+        nal(&aus[1 + f], 3, 5, &w);
+        aus[1 + f].pts = (int64_t)f * VFRAME_US;
+    }
+    free(w.b);
+    size_t bytes = 0;
+    for (int i = 0; i <= VFRAMES; i++)
+        bytes += aus[i].size;
+    printf("gpuprobe: video: %d frames of %dx%d (H.264 Baseline, I_PCM), %zu bytes\n", VFRAMES, VW,
+           VH, bytes);
+    return VFRAMES + 1;
+}
+
+struct video_gl {
+    EGLDisplay dpy;
+    GLuint prog, tex, fbo, out, vbo;
+    struct {
+        AHardwareBuffer *buffer;
+        EGLImageKHR image;
+    } images[32];
+    int nimages;
+};
+
+static int buffer_index(struct video_gl *g, AHardwareBuffer *b)
+{
+    for (int i = 0; i < g->nimages; i++)
+        if (g->images[i].buffer == b)
+            return i;
+    return -1;
+}
+
+static EGLImageKHR image_of(struct video_gl *g, AHardwareBuffer *b)
+{
+    for (int i = 0; i < g->nimages; i++)
+        if (g->images[i].buffer == b)
+            return g->images[i].image;
+    if (g->nimages == 32)
+        return EGL_NO_IMAGE_KHR;
+    static PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC get_client_buffer;
+    static PFNEGLCREATEIMAGEKHRPROC create_image;
+    if (!get_client_buffer) {
+        get_client_buffer = (PFNEGLGETNATIVECLIENTBUFFERANDROIDPROC)eglGetProcAddress(
+            "eglGetNativeClientBufferANDROID");
+        create_image = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    }
+    if (!get_client_buffer || !create_image)
+        return EGL_NO_IMAGE_KHR;
+    const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+    EGLImageKHR img = create_image(g->dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
+                                   get_client_buffer(b), attrs);
+    if (img == EGL_NO_IMAGE_KHR)
+        return img;
+    AHardwareBuffer_acquire(b);
+    g->images[g->nimages].buffer = b;
+    g->images[g->nimages].image = img;
+    g->nimages++;
+    return img;
+}
+
+// draws the buffer through an external texture, reads the quadrants'
+// centres: the colour index of each, -1 for none
+static int draw_frame(struct video_gl *g, AHardwareBuffer *b, int quad[4], uint8_t px[4][4])
+{
+    static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target;
+    if (!target)
+        target = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress(
+            "glEGLImageTargetTexture2DOES");
+    EGLImageKHR img = image_of(g, b);
+    if (img == EGL_NO_IMAGE_KHR || !target) {
+        FAIL("video: no EGL image of the buffer (0x%04x)\n", eglGetError());
+        return -1;
+    }
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, g->tex);
+    target(GL_TEXTURE_EXTERNAL_OES, (GLeglImageOES)img);
+    glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+    glViewport(0, 0, VOUT, VOUT);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(g->prog);
+    glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    static uint8_t all[VOUT * VOUT * 4];
+    glReadPixels(0, 0, VOUT, VOUT, GL_RGBA, GL_UNSIGNED_BYTE, all);
+    GLenum e = glGetError();
+    if (e != GL_NO_ERROR) {
+        FAIL("video: GL error 0x%x drawing the frame\n", e);
+        return -1;
+    }
+    for (int q = 0; q < 4; q++) {
+        // row r of the readback is the image's row r * VH / VOUT: the
+        // external texture's t = 0 is the buffer's first row (the top)
+        int x = VOUT / 4 + (q & 1) * VOUT / 2, y = VOUT / 4 + (q >> 1) * VOUT / 2;
+        const uint8_t *p = all + (y * VOUT + x) * 4;
+        memcpy(px[q], p, 4);
+        quad[q] = -1;
+        for (int c = 0; c < 4; c++) {
+            int dr = abs(p[0] - vcolors[c].r), dg = abs(p[1] - vcolors[c].g),
+                db = abs(p[2] - vcolors[c].b);
+            if (dr <= 80 && dg <= 80 && db <= 80)
+                quad[q] = c;
+        }
+    }
+    return 0;
+}
+
+static int video_gl_init(struct video_gl *g)
+{
+    static const char *vs = "attribute vec2 pos;\n"
+                            "varying vec2 tc;\n"
+                            "void main() { tc = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }\n";
+    static const char *fs = "#extension GL_OES_EGL_image_external : require\n"
+                            "precision mediump float;\n"
+                            "uniform samplerExternalOES t;\n"
+                            "varying vec2 tc;\n"
+                            "void main() { gl_FragColor = texture2D(t, tc); }\n";
+    GLuint v = shader(GL_VERTEX_SHADER, vs), f = shader(GL_FRAGMENT_SHADER, fs);
+    g->prog = glCreateProgram();
+    glAttachShader(g->prog, v);
+    glAttachShader(g->prog, f);
+    glBindAttribLocation(g->prog, 0, "pos");
+    glLinkProgram(g->prog);
+    GLint ok = 0;
+    glGetProgramiv(g->prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512] = "";
+        glGetShaderInfoLog(f, sizeof log, NULL, log);
+        FAIL("video: external texture program not linked: %s\n", log);
+        return -1;
+    }
+    glGenTextures(1, &g->tex);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, g->tex);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glGenTextures(1, &g->out);
+    glBindTexture(GL_TEXTURE_2D, g->out);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, VOUT, VOUT);
+    glGenFramebuffers(1, &g->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, g->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->out, 0);
+    static const float tri[] = {-1, -1, 3, -1, -1, 3};  // covers the framebuffer
+    glGenBuffers(1, &g->vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof tri, tri, GL_STATIC_DRAW);
+    return 0;
+}
+
+static void quad_names(char *s, size_t n, const int quad[4], uint8_t px[4][4])
+{
+    s[0] = 0;
+    for (int q = 0; q < 4; q++) {
+        size_t l = strlen(s);
+        snprintf(s + l, n - l, "%s%s (%u,%u,%u)", q ? ", " : "",
+                 quad[q] >= 0 ? vcolors[quad[q]].name : "none", px[q][0], px[q][1], px[q][2]);
+    }
+}
+
+static void decode_and_draw(struct video_gl *g, struct access_unit *aus, int n)
+{
+    AImageReader *reader = NULL;
+    if (AImageReader_newWithUsage(VW, VH, AIMAGE_FORMAT_PRIVATE,
+                                  AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, 4, &reader) != AMEDIA_OK) {
+        FAIL("video: no image reader\n");
+        return;
+    }
+    ANativeWindow *win = NULL;
+    AImageReader_getWindow(reader, &win);
+    AMediaCodec *dec = video_decoder ? AMediaCodec_createCodecByName(video_decoder)
+                                     : AMediaCodec_createDecoderByType("video/avc");
+    if (!dec) {
+        FAIL("video: no decoder %s\n", video_decoder ? video_decoder : "for video/avc");
+        AImageReader_delete(reader);
+        return;
+    }
+    char name[96] = "?", *got = NULL;
+    if (AMediaCodec_getName(dec, &got) == AMEDIA_OK && got) {
+        snprintf(name, sizeof name, "%s", got);
+        AMediaCodec_releaseName(dec, got);
+    }
+    AMediaFormat *fmt = AMediaFormat_new();
+    AMediaFormat_setString(fmt, "mime", "video/avc");
+    AMediaFormat_setInt32(fmt, "width", VW);
+    AMediaFormat_setInt32(fmt, "height", VH);
+    AMediaFormat_setInt32(fmt, "max-input-size", VW * VH * 2);
+    media_status_t st = AMediaCodec_configure(dec, fmt, win, NULL, 0);
+    AMediaFormat_delete(fmt);
+    if (st != AMEDIA_OK || AMediaCodec_start(dec) != AMEDIA_OK) {
+        FAIL("video: decoder %s not configured (%d)\n", name, st);
+        AMediaCodec_delete(dec);
+        AImageReader_delete(reader);
+        return;
+    }
+    int fed = 0, drawn = 0, right = 0, eos = 0, first_wrong = -1, buffers_seen = 0;
+    char first[200] = "", last[200] = "", wrong[200] = "";
+    AHardwareBuffer_Desc desc = {0};
+    int64_t deadline = now_ms() + 90000;
+    while (!eos && now_ms() < deadline) {
+        if (fed <= n) {
+            ssize_t i = AMediaCodec_dequeueInputBuffer(dec, 0);
+            if (i >= 0) {
+                size_t size = 0;
+                uint8_t *b = AMediaCodec_getInputBuffer(dec, (size_t)i, &size);
+                if (fed < n && b && size >= aus[fed].size) {
+                    memcpy(b, aus[fed].data, aus[fed].size);
+                    AMediaCodec_queueInputBuffer(dec, (size_t)i, 0, aus[fed].size,
+                                                 (uint64_t)aus[fed].pts, aus[fed].flags);
+                } else {
+                    AMediaCodec_queueInputBuffer(dec, (size_t)i, 0, 0, 0,
+                                                 AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                    fed = n;
+                }
+                fed++;
+            }
+        }
+        AMediaCodecBufferInfo info;
+        ssize_t o = AMediaCodec_dequeueOutputBuffer(dec, &info, 0);
+        if (o < 0) {
+            usleep(5000);
+            continue;
+        }
+        eos = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
+        int render = !eos || info.size > 0;
+        AMediaCodec_releaseOutputBuffer(dec, (size_t)o, render);
+        if (!render)
+            continue;
+        AImage *img = NULL;
+        for (int64_t until = now_ms() + 2000; now_ms() < until;) {
+            if (AImageReader_acquireNextImage(reader, &img) == AMEDIA_OK)
+                break;
+            img = NULL;
+            usleep(2000);
+        }
+        if (!img) {
+            if (!eos)
+                FAIL("video: no image within 2 s of the decoder's frame at %lld us\n",
+                     (long long)info.presentationTimeUs);
+            continue;
+        }
+        int64_t ts = 0;
+        AImage_getTimestamp(img, &ts);
+        int f = (int)((ts / 1000 + VFRAME_US / 2) / VFRAME_US);
+        AHardwareBuffer *hb = NULL;
+        AImage_getHardwareBuffer(img, &hb);
+        int quad[4];
+        uint8_t px[4][4];
+        if (hb && desc.format == 0)
+            AHardwareBuffer_describe(hb, &desc);
+
+        if (hb && draw_frame(g, hb, quad, px) == 0) {
+            int ok = 1;
+            for (int q = 0; q < 4; q++)
+                ok &= quad[q] == vcolor(f, q);
+            char s[200];
+            quad_names(s, sizeof s, quad, px);
+            printf("gpuprobe: video: frame %d (buffer %d)%s: %s\n", f, buffer_index(g, hb),
+                   ok ? "" : " (wrong)", s);
+            if (!drawn)
+                snprintf(first, sizeof first, "frame %d: %s", f, s);
+            snprintf(last, sizeof last, "frame %d: %s", f, s);
+            if (!ok && first_wrong < 0) {
+                first_wrong = f;
+                snprintf(wrong, sizeof wrong, "%s", s);
+            }
+            drawn++;
+            right += ok;
+        }
+        AImage_delete(img);
+    }
+    buffers_seen = g->nimages;
+    printf("gpuprobe: video: decoder %s into %d buffers of format 0x%x (usage 0x%llx); first %s; "
+           "last %s\n",
+           name, buffers_seen, desc.format, (unsigned long long)desc.usage, first,
+           last);
+    if (!eos)
+        FAIL("video: the decoder did not finish in 90 s (%d of %d units in, %d frames drawn)\n",
+             fed, n, drawn);
+    else if (drawn < VFRAMES)
+        FAIL("video: %d of %d frames drawn\n", drawn, VFRAMES);
+    if (first_wrong >= 0) {
+        int want[4];
+        for (int q = 0; q < 4; q++)
+            want[q] = vcolor(first_wrong, q);
+        FAIL("video: %d of %d frames drawn wrong; frame %d drawn %s, sent %s, %s, %s, %s\n",
+             drawn - right, drawn, first_wrong, wrong, vcolors[want[0]].name,
+             vcolors[want[1]].name, vcolors[want[2]].name, vcolors[want[3]].name);
+    } else if (drawn == VFRAMES) {
+        printf("gpuprobe: video: %d frames drawn through an external texture, each as sent\n",
+               drawn);
+    }
+    AMediaCodec_stop(dec);
+    AMediaCodec_delete(dec);
+    AImageReader_delete(reader);
+}
+
+static void *video_thread(void *arg)
+{
+    (void)arg;
+    struct video_gl g = {0};
+    g.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    EGLint maj = 0, min = 0;
+    const EGLint want[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_SURFACE_TYPE,
+                           EGL_PBUFFER_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE,
+                           8, EGL_ALPHA_SIZE, 8, EGL_NONE};
+    const EGLint pba[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+    const EGLint cv3[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    EGLConfig cfg;
+    EGLint n = 0;
+    EGLSurface pb = EGL_NO_SURFACE;
+    EGLContext ctx = EGL_NO_CONTEXT;
+    struct access_unit aus[VFRAMES + 1];
+    int naus = 0;
+    if (!eglInitialize(g.dpy, &maj, &min) || !eglChooseConfig(g.dpy, want, &cfg, 1, &n) || n < 1 ||
+        (pb = eglCreatePbufferSurface(g.dpy, cfg, pba)) == EGL_NO_SURFACE ||
+        (ctx = eglCreateContext(g.dpy, cfg, EGL_NO_CONTEXT, cv3)) == EGL_NO_CONTEXT ||
+        !eglMakeCurrent(g.dpy, pb, pb, ctx)) {
+        FAIL("video: no ES 3 context on a pbuffer (0x%04x)\n", eglGetError());
+        goto out;
+    }
+    printf("gpuprobe: video: context %s | %s\n", (const char *)glGetString(GL_VERSION),
+           (const char *)glGetString(GL_RENDERER));
+    if (video_gl_init(&g) != 0)
+        goto out;
+    naus = make_stream(aus);
+    if (naus > 0)
+        decode_and_draw(&g, aus, naus);
+    for (int i = 0; i < naus; i++)
+        free(aus[i].data);
+out:
+    fflush(stdout);
+    atomic_store_explicit(&video_done, 1, memory_order_release);
+    return NULL;
+}
+
+static void probe_video(void)
+{
+    // the codec services call back into this process (its buffers' pool,
+    // the output buffers' allocator): binder threads to answer them, from
+    // the platform's libbinder_ndk (not in the NDK's API)
+    void *binder = dlopen("libbinder_ndk.so", RTLD_NOW);
+    bool (*max_threads)(uint32_t) =
+        binder ? (bool (*)(uint32_t))dlsym(binder, "ABinderProcess_setThreadPoolMaxThreadCount") : NULL;
+    void (*start_pool)(void) =
+        binder ? (void (*)(void))dlsym(binder, "ABinderProcess_startThreadPool") : NULL;
+    if (!max_threads || !start_pool) {
+        FAIL("video: no binder thread pool (libbinder_ndk: %s)\n", dlerror());
+        return;
+    }
+    max_threads(4);
+    start_pool();
+    pthread_t t;
+    if (pthread_create(&t, NULL, video_thread, NULL) != 0) {
+        printf("gpuprobe: video: no thread\n");
+        return;
+    }
+    for (int i = 0; i < 18000 && !atomic_load_explicit(&video_done, memory_order_acquire); i++)
+        usleep(10000);
+    if (!atomic_load_explicit(&video_done, memory_order_acquire)) {
+        printf("gpuprobe: video: HANG: not done in 180 s\n");
+        hung = 1;
+        return;
+    }
+    pthread_join(t, NULL);
+}
+
 int main(int argc, char **argv)
 {
-    int egl = 1, vk = 1, es1 = 0;
+    int egl = 1, vk = 1, es1 = 0, video = 0;
     if (argc > 1 && strcmp(argv[1], "egl") == 0)
         vk = 0;
     if (argc > 1 && strcmp(argv[1], "vulkan") == 0)
@@ -691,7 +1254,14 @@ int main(int argc, char **argv)
         vk = 0;
         es1 = 1;
     }
+    if (argc > 1 && strcmp(argv[1], "video") == 0) {
+        egl = vk = 0;
+        video = 1;
+        video_decoder = argc > 2 ? argv[2] : NULL;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    if (video)
+        probe_video();
     if (egl)
         probe_egl(es1);
     if (vk)

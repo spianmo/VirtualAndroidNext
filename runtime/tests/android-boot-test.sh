@@ -92,7 +92,11 @@
 # (EGL_CONTEXT_FLAGS_KHR 0), its compute shader's result, flat shading by
 # the last vertex (the provoking vertex: MoltenVK's private Metal API), a Vulkan device
 # with its host-visible memory written by the CPU, copied by the GPU and
-# read back, and mapped and freed again. A bug report the guest
+# read back, and mapped and freed again; and, with the host's video
+# decoders (the host_codecs launch option too), an H.264 video decoded by
+# the host's decoder and by the guest's software one into buffers that the
+# guest's ANGLE draws as a SurfaceTexture's (an external texture): every
+# frame of each as sent (gpuprobe video, as root). A bug report the guest
 # asks for (bugreportd: UwbServiceCore requested one soon after boot while
 # nothing answered the UWB HAL's port; any ANR may) redraws the status bar and
 # holds SurfaceFlinger for minutes, so the screencap stage waits until no
@@ -270,7 +274,9 @@ rm -rf "$logs"
 multiplier=()
 [ "$hw_timeout_multiplier" -eq 0 ] || multiplier=(--hw-timeout-multiplier "$hw_timeout_multiplier")
 launch_options=()
-[ "$vulkan" -eq 0 ] || launch_options=(--vulkan)
+# --vulkan: with the host's video decoders too (as the app where the
+# iPhone decodes H.264 and HEVC in hardware), for the video probe
+[ "$vulkan" -eq 0 ] || launch_options=(--vulkan --host-codecs)
 timeout 600 "$vanimg" prepare "$image" --out "$vm" --skin 720x1280 --no-boot-anim \
 	${multiplier[@]+"${multiplier[@]}"} ${launch_options[@]+"${launch_options[@]}"} --selinux "$selinux" --reset-data \
 	</dev/null >"$scratch/prepare.log"
@@ -646,6 +652,25 @@ if [ "$vulkan" -eq 1 ]; then
 		gpu=$(sed -n 's/^gpuprobe: context khr3\.1+flags0: \([^|]*\)|.*/\1/p' "$scratch/gpuprobe.txt" | head -n 1)
 		gpu="${gpu:-?}, $(sed -n 's/^gpuprobe: vulkan device 0: \([^|]*\)| api \([0-9.]*\).*/\1Vulkan \2/p' \
 			"$scratch/gpuprobe.txt" | head -n 1)"
+		# A video drawn as a SurfaceTexture's by the guest's ANGLE on
+		# Vulkan, decoded by the host's decoder and by the guest's
+		# software one: every frame as sent. As root (su): the goldfish
+		# decoder's service may not share memory with a shell process.
+		drawn=0
+		for decoder in c2.goldfish.h264.decoder c2.android.avc.decoder; do
+			out=$scratch/video-$decoder.txt
+			timeout 240 python3 -I -B "$root/runtime/scripts/adb.py" --runtime-log "$logs/runtime.log" --timeout 220 \
+				shell "su 0 timeout 200 /data/local/tmp/gpuprobe video $decoder >/data/local/tmp/video.txt 2>&1; echo \"status \$?\"; cat /data/local/tmp/video.txt" \
+				</dev/null | tr -d '\r' >"$out" || true
+			responsive
+			if grep -q '^status 0$' "$out" && grep -q "^gpuprobe: video: decoder $decoder " "$out" &&
+				grep -q '^gpuprobe: video: 24 frames drawn through an external texture, each as sent$' "$out"; then
+				drawn=$((drawn + 1))
+			else
+				webview+=("the video of $decoder was not drawn as sent: $(grep -E 'FAIL|HANG' "$out" | head -n 1) ($out)")
+			fi
+		done
+		gpu="$gpu, a video drawn as sent from $drawn of 2 decoders"
 	fi
 fi
 # the logcat of the app's run, before its stop (a file: grep -q's early

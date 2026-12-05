@@ -562,6 +562,7 @@ enum : uint32_t {
     OP_rcSetPuid = 10033,
     OP_rcUpdateColorBufferDMA = 10034,
     OP_rcCreateColorBufferDMA = 10035,
+    OP_rcReadColorBufferYUV = 10046,
     OP_rcReadColorBufferDMA = 10064,
     OP_rcCompose = 10037,
     OP_rcComposeAsync = 10058,
@@ -1796,6 +1797,82 @@ TEST(update_color_buffer_yuv)
     proc.close();
     CHECK(g_api.teardown(10000) == 0);
     CHECK(g_api.update_color_buffer(cb, kYw, kYh, i420.data(), i420.size()) == -1);  // no renderer
+}
+
+// A YUV color buffer's planes read back as the guest's CPU reads them
+// (rcReadColorBufferYUV) and as the renderer copies them into the color
+// buffer's Vulkan image (both read the planes' textures through the
+// translator's glGetTexImage): byte for byte what was written, for a host
+// video decoder's I420 picture in a YUV_420_888 color buffer and for a
+// YV12 picture the guest uploads (patches/0007: on ANGLE's Metal back end,
+// an OpenGL ES 3.0 driver, nothing was read)
+TEST(read_color_buffer_yuv)
+{
+    constexpr uint32_t kW = 64, kH = 32;
+    constexpr uint32_t kFrameworkYv12 = 1, kFrameworkYuv420888 = 2;
+    REQUIRE(start_renderer() == 0);
+    GuestPipe proc;
+    GuestPipe pipe;
+    Gl gl(pipe);
+    open_gl(pipe, gl, open_process(proc));
+    // one picture: Y a gradient, the chroma planes two others (64 x 32:
+    // no padding in either layout, 3072 bytes)
+    const size_t ys = size_t{kW} * kH, cs = size_t{kW / 2} * (kH / 2);
+    std::vector<uint8_t> picture(ys + 2 * cs);
+    for (uint32_t y = 0; y < kH; y++) {
+        for (uint32_t x = 0; x < kW; x++) picture[size_t{y} * kW + x] = static_cast<uint8_t>(16 + (3 * x + 5 * y) % 220);
+    }
+    for (size_t i = 0; i < cs; i++) {
+        picture[ys + i] = static_cast<uint8_t>(40 + (i * 7) % 100);
+        picture[ys + cs + i] = static_cast<uint8_t>(150 + (i * 11) % 90);
+    }
+    const auto read_yuv = [&](uint32_t cb) {
+        const uint32_t size = static_cast<uint32_t>(picture.size());
+        Packet p(OP_rcReadColorBufferYUV);
+        p.u32(cb).u32(0).u32(0).u32(kW).u32(kH).out(size).u32(size);
+        gl.send(p);
+        return gl.bytes(size);
+    };
+    const auto same = [&](const char* what, const std::vector<uint8_t>& got) {
+        size_t first = got.size();
+        for (size_t i = 0; i < got.size() && first == got.size(); i++) {
+            if (got[i] != picture[i]) first = i;
+        }
+        if (first < got.size()) {
+            std::fprintf(stderr, "%s: byte %zu of %zu read %u, written %u\n", what, first, got.size(),
+                         got[first], picture[first]);
+        }
+        return first == got.size();
+    };
+    for (const uint32_t framework_format : {kFrameworkYuv420888, kFrameworkYv12}) {
+        const uint32_t cb = gl.call(OP_rcCreateColorBufferDMA, {kW, kH, GL_RGBA, framework_format}, true);
+        REQUIRE(cb);
+        GuestPipe ref;
+        REQUIRE(ref.connect("refcount"));
+        REQUIRE(ref.write_all(&cb, 4));
+        if (framework_format == kFrameworkYuv420888) {
+            // a host video decoder's picture
+            CHECK(g_api.update_color_buffer(cb, kW, kH, picture.data(), picture.size()) == 0);
+            CHECK(same("YUV_420_888", read_yuv(cb)));
+        } else {
+            // the guest's upload of its YV12 buffer (Y, V, U)
+            CHECK(gl.update_color_buffer(cb, kW, kH, picture) == 0);
+            CHECK(same("YV12", read_yuv(cb)));
+        }
+        // a second picture replaces the first
+        for (auto& b : picture) b = static_cast<uint8_t>(255 - b);
+        if (framework_format == kFrameworkYuv420888) {
+            CHECK(g_api.update_color_buffer(cb, kW, kH, picture.data(), picture.size()) == 0);
+        } else {
+            CHECK(gl.update_color_buffer(cb, kW, kH, picture) == 0);
+        }
+        CHECK(same("second picture", read_yuv(cb)));
+        ref.close();
+    }
+    (void)gl.renderer_version();
+    pipe.close();
+    proc.close();
+    CHECK(g_api.teardown(10000) == 0);
 }
 
 TEST(teardown_open)
