@@ -21,14 +21,16 @@ engine/   A64 userspace engine                   -> (platform only)
 devices/  ranchu board device models             -> (platform only)
 images/   catalog, profiles, installer           -> (platform only)
 pack/     native-code packs: dylib, code signing -> (platform only)
+gfx/      gfxstream host renderer; ANGLE/MoltenVK -> (platform only)
+services/ AndroidPipe services, host media decode -> (platform only)
 kernel/   pinned Linux + generated patch series  (Kbuild, built on the build server)
 tools/    developer tools; tools/lint repository checks
 tests/    repository-wide checks
 docs/     architecture, testing, roadmap, optimization history
 ```
 
-- No dependency cycles and no edges between `engine`, `devices`, `images` and
-  `pack`.
+- No dependency cycles and no edges between `engine`, `devices`, `images`,
+  `pack`, `gfx` and `services`.
 - Each component owns its CMake targets and source lists.
 - Test-only hooks live in test targets, never in production targets.
 

@@ -18,4 +18,10 @@ xcuserdata/
 DerivedData/
 .DS_Store
 .idea/
+.openidea/
 .vscode/
+*.xcresult
+*.xcarchive
+
+# Coding sessions and their worktrees
+.claude/

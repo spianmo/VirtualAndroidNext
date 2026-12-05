@@ -1,0 +1,38 @@
+VirtualAndroidNext
+Copyright (C) 2026 The VirtualAndroidNext Authors
+
+This product includes software developed by others. The full texts of the
+licences are in `LICENSES/`; the per-location mapping is in
+`LICENSES/README.md`.
+
+- Linux kernel: the pinned Linux 6.18.y LTS source (`kernel/source.env`) and
+  the arm64 User-Mode Linux subarchitecture patches in `kernel/patches/`,
+  derived from Linux, under GPL-2.0-only. The kernel is built by the user on an
+  aarch64 Linux host; this repository carries the patches and the build files,
+  not a kernel tree.
+- gfxstream: the pinned revision (`gfx/source.env`) and the patches in
+  `gfx/patches/`, under Apache-2.0. Its licence and third-party notices are
+  installed beside the built renderer and embedded in the application's
+  `Acknowledgements/`.
+- ANGLE: WebKit's subset of ANGLE at the revision in `gfx/angle.env` (the
+  same tree the UTM project publishes), under BSD-3-Clause, with its
+  third-party notices.
+- MoltenVK: version 1.4.2 (`gfx/moltenvk.env`), under Apache-2.0, built with
+  Metal's private API; its notices accompany it.
+- libslirp: fetched at build time by `third_party/libslirp/fetch.sh` (not
+  stored in this repository), under BSD-3-Clause and MIT; compiled into the
+  guest's network.
+- Android emulator system images are not part of this project. They are
+  downloaded by the user from Google's Android SDK repository under Google's
+  licence terms, shown in the application before each download, and are never
+  redistributed.
+- Parts ported from the author's earlier VirtualAndroid project keep that
+  project's licence: the application's host bridges are Apache-2.0 (the
+  licence text is in `LICENSES/Apache-2.0.txt`) and the emulated Wi-Fi device
+  is GPL-2.0-or-later, as `LICENSES/README.md` states.
+
+The application embeds the notices of everything it links, generated from the
+built prefixes by `app/scripts/notices.py`.
+
+Android is a trademark of Google LLC. This project is not affiliated with or
+endorsed by Google.

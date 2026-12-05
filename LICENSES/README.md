@@ -19,6 +19,12 @@ the GPL-2.0 text), except where a file's SPDX header says otherwise.
 Every first-party source file starts with an `SPDX-License-Identifier` line;
 `repository-license-headers` checks it.
 
+Third-party source under BSD-2-Clause, BSD-3-Clause or MIT (ANGLE, MoltenVK's
+dependencies, libslirp) is fetched at build time and not stored here; their
+licence texts and copyright notices are installed beside each built prefix and
+embedded in the application's `Acknowledgements/` by `app/scripts/notices.py`,
+which is where the published binaries carry them.
+
 Guest system images are not part of the project. They are downloaded by the
 user under Google's Android SDK licence terms, which the application shows
 before each download, and are never redistributed.
