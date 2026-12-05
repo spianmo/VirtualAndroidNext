@@ -667,7 +667,11 @@ if [ "$vulkan" -eq 1 ]; then
 				grep -q '^gpuprobe: video: 24 frames drawn through an external texture, each as sent$' "$out"; then
 				drawn=$((drawn + 1))
 			else
-				webview+=("the video of $decoder was not drawn as sent: $(grep -E 'FAIL|HANG' "$out" | head -n 1) ($out)")
+				# the probe's first failure, else its status line (a probe
+				# killed or never run prints no FAIL or HANG line)
+				why=$(grep -E 'FAIL|HANG' "$out" | head -n 1 || true)
+				[ -n "$why" ] || why=$(grep -E '^status ' "$out" | head -n 1 || true)
+				webview+=("the video of $decoder was not drawn as sent: ${why:-no output} ($out)")
 			fi
 		done
 		gpu="$gpu, a video drawn as sent from $drawn of 2 decoders"
