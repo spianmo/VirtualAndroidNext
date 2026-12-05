@@ -272,6 +272,23 @@ otherwise warns that the prefix needs rebuilding.
   buffer's Vulkan image, came back as zeros, so a video decoded into a
   SurfaceTexture and drawn by the guest's ANGLE on Vulkan was one flat
   colour.
+- `0008-ycbcr-of-goldfish-gralloc-as-bt601-limited.patch` (Apache-2.0):
+  `vkCreateSamplerYcbcrConversion` of a guest on goldfish gralloc (the
+  renderer's `GOLDFISH_GRALLOC`) turns a conversion of a 4:2:0 YUV format
+  (`G8_B8_R8_3PLANE_420`, `G8_B8R8_2PLANE_420`, `G10X6_B10X6R10X6_2PLANE_420`)
+  with BT.709 and full range into BT.601 and limited range, the convention
+  of the renderer's YUV color buffers (`YUVConverter`'s default, the Vulkan
+  compositor's conversion); other conversions pass as they are, and the
+  first one turned is logged (info). The image's guest Vulkan driver
+  (`vulkan.ranchu`) suggests a buffer's model and range from its dataspace,
+  which goldfish gralloc's helper does not know (UNKNOWN, taken as sRGB):
+  it suggests BT.709 full range for every YUV buffer, whatever the decoder
+  tagged (BT.601 limited range, dataspace `0x10C40000`, for a stream without
+  colour information). Without it a video drawn by the guest's ANGLE on
+  Vulkan as a SurfaceTexture's read white as 235 and red as (255,36,10),
+  while the emulation GLES drew it as sent. A guest app that asks for
+  BT.709 full range on one of these formats itself gets BT.601 limited
+  range too.
 - `apple/0001-angle-next-to-the-renderer.patch` (Apache-2.0; Apple hosts
   only, its code is under `__APPLE__`), after the author's earlier
   libva_gfx: EGL and GLES come from ANGLE's `libGLESv2.dylib` (which
@@ -629,7 +646,8 @@ context, and ANGLE's Metal back end stops at ES 3.0, at ANGLE main too):
   is submitted or the image is imported; a YUV color buffer's planes
   (a video's buffers, sampled by the guest's ANGLE as an external
   texture) are read back for that through the translator
-  (`patches/0007`).
+  (`patches/0007`), and the guest's sampler conversion of them is BT.601
+  limited range, as the emulation GLES converts them (`patches/0008`).
 - The guest's OpenGL ES 3.1: the image's ANGLE (`libGLESv2_angle.so`) on
   that Vulkan (runtime/README.md, Vulkan; images/README.md, the `vulkan`
   launch option), with its MSAA render-to-texture emulation off

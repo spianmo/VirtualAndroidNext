@@ -4072,7 +4072,8 @@ MoltenVK and with `-DVAN_TEST_GPUPROBE` (a guest build of
 `tests/guest/gpuprobe.c`): besides the GPU probe, an H.264 video decoded
 by the host's decoder and by the guest's software one and drawn by the
 guest's ANGLE on Vulkan as a SurfaceTexture's, every frame as sent
-(`gpuprobe video`, as root). `-DVAN_ANDROID_TIER_IMAGES=<store directories>` (a list of
+(`gpuprobe video`, as root). As sent: every channel within 8 of the
+colour as BT.601 limited range gives it, on both paths. `-DVAN_ANDROID_TIER_IMAGES=<store directories>` (a list of
 installed images of the older supported levels, 33 to 36;
 images/README.md, Support) registers the same test of each:
 `runtime-android-boot-api<level>` (the freestanding kernel of

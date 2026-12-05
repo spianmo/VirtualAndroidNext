@@ -704,16 +704,18 @@ static void probe_vulkan(void)
 // shader and read back. As SurfaceTexture's GLConsumer, one EGL image per
 // buffer, made the first time the buffer comes and bound again each time
 // it comes back. Every frame must show its own quadrants: at each
-// quadrant's centre every channel within 80 of the colour's (whatever
-// matrix and range the driver converts with). A line per frame (its
-// buffer, the colours found and their pixels), then the decoder's buffers
-// and the result. The codec services call back into this process (binder
-// threads, from libbinder_ndk).
+// quadrant's centre every channel within VTOLERANCE of the colour's as
+// BT.601 limited range gives it (the stream carries no colour information
+// and its decoders tag it so; another matrix or range is off by 20 or
+// more). A line per frame (its buffer, the colours found and their
+// pixels), then the decoder's buffers and the result. The codec services
+// call back into this process (binder threads, from libbinder_ndk).
 #define VW 320
 #define VH 240
 #define VFRAMES 24
 #define VOUT 64
 #define VFRAME_US 33333
+#define VTOLERANCE 8
 
 static const struct {
     uint8_t y, u, v;  // BT.601, limited range
@@ -978,7 +980,7 @@ static int draw_frame(struct video_gl *g, AHardwareBuffer *b, int quad[4], uint8
         for (int c = 0; c < 4; c++) {
             int dr = abs(p[0] - vcolors[c].r), dg = abs(p[1] - vcolors[c].g),
                 db = abs(p[2] - vcolors[c].b);
-            if (dr <= 80 && dg <= 80 && db <= 80)
+            if (dr <= VTOLERANCE && dg <= VTOLERANCE && db <= VTOLERANCE)
                 quad[q] = c;
         }
     }
